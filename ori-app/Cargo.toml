@@ -1,0 +1,15 @@
+[package]
+name = "ori-app"
+description = "Ori: a free plasmid map viewer and cloning toolkit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ori-core = { path = "../ori-core" }
+dioxus = { version = "0.7.10", features = [] }
+
+[features]
+default = ["web"]
+web = ["dioxus/web"]
+desktop = ["dioxus/desktop"]

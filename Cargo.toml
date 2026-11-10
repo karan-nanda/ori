@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["ori-app","ori-core"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+# Faster dev builds of the WebAssembly app (dx uses the `wasm-dev` profile),
+# so interaction stays smooth while iterating.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

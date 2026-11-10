@@ -1,0 +1,6 @@
+[application]
+name = "ori"
+default_platform = "web"
+
+[web.app]
+title = "Ori · plasmid editor"

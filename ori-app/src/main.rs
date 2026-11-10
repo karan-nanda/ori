@@ -1,0 +1,609 @@
+//! Ori: a free, local-first plasmid map viewer and cloning toolkit.
+//!
+//! All analysis lives in `ori-core`; this crate is only UI. Files never
+//! leave the browser: parsing and analysis run in WebAssembly.
+
+use std::rc::Rc;
+
+use dioxus::html::HasFileData;
+use dioxus::prelude::*;
+use ori_core::edit::{EditError, EditReport};
+use ori_core::enzymes::{self, CutSite, Enzyme};
+use ori_core::orf::{self, Orf};
+use ori_core::plasmid::{Plasmid, Strand};
+use ori_core::primer::{self, BindingSite};
+
+mod details;
+mod gel;
+mod map;
+mod panels;
+
+const CSS: Asset = asset!("/assets/main.css");
+const PUC19: &[u8] = include_bytes!("../../samples/pUC19.gb");
+const PBR322: &[u8] = include_bytes!("../../samples/pBR322.gb");
+
+fn main() {
+    dioxus::launch(App);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Features,
+    Enzymes,
+    Primers,
+    Digest,
+}
+
+/// Which restriction sites to draw on the map (SnapGene defaults to unique cutters).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EnzymeFilter {
+    Unique,
+    UpToTwo,
+    None,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Sel {
+    Feature(usize),
+    Orf(Orf),
+    Site { enzyme: &'static str, site_start: usize },
+    Region { start: usize, end: usize, label: String },
+}
+
+pub type SiteTable = Vec<(&'static Enzyme, Vec<CutSite>)>;
+
+/// What the pointer is over (map shape, label or list row).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Hover {
+    /// `data-key` of the hovered item; drives CSS highlighting everywhere.
+    pub key: String,
+    pub title: String,
+    pub detail: String,
+}
+
+/// Stable DOM key for a selectable item, shared by map shapes and list rows.
+pub fn sel_key(s: &Sel) -> String {
+    match s {
+        Sel::Feature(i) => format!("f{i}"),
+        Sel::Orf(o) => format!("o{}-{}-{}", o.start, o.end, if o.strand == Strand::Reverse { "r" } else { "f" }),
+        Sel::Site { enzyme, site_start } => format!("s{enzyme}-{site_start}"),
+        Sel::Region { start, end, .. } => format!("r{start}-{end}"),
+    }
+}
+
+/// Global app state, shared through context. Signals and memos are Copy.
+#[derive(Clone, Copy)]
+pub struct Ori {
+    pub plasmid: Signal<Option<Rc<Plasmid>>>,
+    pub selection: Signal<Option<Sel>>,
+    pub hover: Signal<Option<Hover>>,
+    pub tab: Signal<Tab>,
+    pub enzyme_filter: Signal<EnzymeFilter>,
+    pub show_orfs: Signal<bool>,
+    pub min_orf_aa: Signal<usize>,
+    pub show_small: Signal<bool>,
+    pub digest_set: Signal<Vec<&'static str>>,
+    pub primer_query: Signal<String>,
+    pub error: Signal<Option<String>>,
+    /// Bumped on every load (not on edits): keys the map so edits keep zoom.
+    pub doc: Signal<u64>,
+    pub undo: Signal<Vec<Rc<Plasmid>>>,
+    pub redo: Signal<Vec<Rc<Plasmid>>>,
+    /// Edited since load/export.
+    pub dirty: Signal<bool>,
+    /// One-line message after an edit ("Inserted 6 bp · trimmed: tet").
+    pub notice: Signal<Option<String>>,
+    pub sites: Memo<Rc<SiteTable>>,
+    pub orfs: Memo<Rc<Vec<Orf>>>,
+    pub primer_hits: Memo<Rc<Vec<BindingSite>>>,
+}
+
+impl Ori {
+    pub fn load(mut self, data: &[u8], name: &str) {
+        match Plasmid::parse(data, name) {
+            Ok(p) => {
+                self.plasmid.set(Some(Rc::new(p)));
+                self.selection.set(None);
+                self.hover.set(None);
+                self.digest_set.set(vec![]);
+                self.primer_query.set(String::new());
+                self.error.set(None);
+                self.undo.set(vec![]);
+                self.redo.set(vec![]);
+                self.notice.set(None);
+                self.set_dirty(false);
+                let d = *self.doc.peek();
+                self.doc.set(d + 1);
+            }
+            Err(e) => self.error.set(Some(format!("Couldn't open {name}: {e}"))),
+        }
+    }
+
+    pub fn select(mut self, s: Sel) {
+        self.selection.set(Some(s));
+    }
+
+    fn set_dirty(mut self, d: bool) {
+        self.dirty.set(d);
+        // Warn before closing the tab with unsaved edits.
+        document::eval(if d {
+            "window.onbeforeunload = e => { e.preventDefault(); return ''; }"
+        } else {
+            "window.onbeforeunload = null"
+        });
+    }
+
+    /// Apply a sequence edit as one undoable step. The inserted bases (if any)
+    /// become the new selection.
+    pub fn edit(mut self, what: &str, f: impl FnOnce(&mut Plasmid) -> Result<EditReport, EditError>) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        let mut p = (*old).clone();
+        match f(&mut p) {
+            Ok(r) => {
+                let mut msg = what.to_string();
+                if !r.removed.is_empty() {
+                    msg += &format!(" · removed: {}", r.removed.join(", "));
+                }
+                if !r.trimmed.is_empty() {
+                    msg += &format!(" · trimmed: {}", r.trimmed.join(", "));
+                }
+                self.commit(old, p);
+                let (s, e) = r.inserted;
+                self.selection.set((e > s).then(|| Sel::Region { start: s, end: e, label: "Inserted".into() }));
+                self.notice.set(Some(msg));
+            }
+            Err(e) => self.notice.set(Some(format!("Couldn't edit: {e}"))),
+        }
+    }
+
+    /// Change annotations only (sequence untouched), as one undoable step.
+    pub fn annotate(mut self, what: &str, f: impl FnOnce(&mut Plasmid) -> Option<Sel>) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        let mut p = (*old).clone();
+        let sel = f(&mut p);
+        self.commit(old, p);
+        self.selection.set(sel);
+        self.notice.set(Some(what.to_string()));
+    }
+
+    fn commit(mut self, old: Rc<Plasmid>, new: Plasmid) {
+        self.undo.write().push(old);
+        self.redo.write().clear();
+        self.plasmid.set(Some(Rc::new(new)));
+        self.hover.set(None);
+        self.set_dirty(true);
+    }
+
+    pub fn undo(mut self) {
+        let Some(prev) = self.undo.write().pop() else { return };
+        if let Some(cur) = self.plasmid.peek().clone() {
+            self.redo.write().push(cur);
+        }
+        self.plasmid.set(Some(prev));
+        self.selection.set(None);
+        self.notice.set(Some("Undone".into()));
+        self.set_dirty(true);
+    }
+
+    pub fn redo(mut self) {
+        let Some(next) = self.redo.write().pop() else { return };
+        if let Some(cur) = self.plasmid.peek().clone() {
+            self.undo.write().push(cur);
+        }
+        self.plasmid.set(Some(next));
+        self.selection.set(None);
+        self.notice.set(Some("Redone".into()));
+        self.set_dirty(true);
+    }
+
+    /// Save as a file download (GenBank or FASTA).
+    pub fn export(mut self, genbank: bool) {
+        let Some(p) = self.plasmid.peek().clone() else { return };
+        let (text, ext) = if genbank {
+            (ori_core::genbank::to_genbank(&p), "gb")
+        } else {
+            (ori_core::genbank::to_fasta(&p), "fasta")
+        };
+        let stem: String =
+            p.name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+        download(&format!("{stem}.{ext}"), &text);
+        if genbank {
+            self.set_dirty(false);
+        }
+        self.notice.set(Some(format!("Downloaded {stem}.{ext}")));
+    }
+}
+
+pub fn use_ori() -> Ori {
+    use_context::<Ori>()
+}
+
+/// A resolved selection: what to highlight and show in the details panel.
+pub struct Region {
+    pub start: usize,
+    pub end: usize,
+    pub strand: Strand,
+    pub label: String,
+    pub kind: String,
+    /// Translate in the details panel (CDS / ORF).
+    pub coding: bool,
+}
+
+pub fn resolve(p: &Plasmid, sel: &Sel) -> Option<Region> {
+    match sel {
+        Sel::Feature(i) => p.features.get(*i).map(|f| Region {
+            start: f.start,
+            end: f.end,
+            strand: f.strand,
+            label: f.label.clone(),
+            kind: f.kind.clone(),
+            coding: f.kind == "CDS",
+        }),
+        Sel::Orf(o) => Some(Region {
+            start: o.start,
+            end: o.end,
+            strand: o.strand,
+            label: format!("ORF ({} aa)", o.aa_len),
+            kind: "ORF".into(),
+            coding: true,
+        }),
+        Sel::Site { enzyme, site_start } => {
+            let e = Enzyme::by_name(enzyme)?;
+            Some(Region {
+                start: *site_start,
+                end: (site_start + e.site.len()) % p.len().max(1),
+                strand: Strand::None,
+                label: format!("{} site", e.name),
+                kind: "restriction site".into(),
+                coding: false,
+            })
+        }
+        Sel::Region { start, end, label } => Some(Region {
+            start: *start,
+            end: *end,
+            strand: Strand::None,
+            label: label.clone(),
+            kind: "region".into(),
+            coding: false,
+        }),
+    }
+}
+
+pub fn feature_color(kind: &str) -> &'static str {
+    match kind {
+        "CDS" | "gene" | "mRNA" => "#3b7dd8",
+        "promoter" | "regulatory" | "enhancer" => "#2f9e44",
+        "terminator" | "polyA_signal" => "#e03131",
+        "rep_origin" | "oriT" => "#f08c00",
+        "primer_bind" => "#8a5a2b",
+        "protein_bind" | "misc_binding" | "RBS" => "#0c8599",
+        "repeat_region" | "LTR" | "mobile_element" => "#9c36b5",
+        "sig_peptide" | "mat_peptide" => "#6741d9",
+        _ => "#868e96",
+    }
+}
+
+/// 1-based, inclusive coordinates for display (what biologists expect).
+pub fn fmt_range(start: usize, end: usize) -> String {
+    format!("{}..{}", start + 1, if end == 0 { 0 } else { end })
+}
+
+pub fn strand_symbol(s: Strand) -> &'static str {
+    match s {
+        Strand::Forward => "→",
+        Strand::Reverse => "←",
+        Strand::None => "·",
+    }
+}
+
+/// Indices of features worth drawing: drop tiny ones unless asked, and drop
+/// `gene` features duplicated by a CDS over the same span (common in NCBI files).
+pub fn visible_features(p: &Plasmid, show_small: bool) -> Vec<usize> {
+    p.features
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| show_small || p.region_len(f.start, f.end) >= 20)
+        .filter(|(_, f)| {
+            !(f.kind == "gene"
+                && p.features.iter().any(|g| g.kind == "CDS" && g.start == f.start && g.end == f.end))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Trigger a browser download. Data goes through the eval channel, so no escaping.
+pub fn download(name: &str, text: &str) {
+    let ev = document::eval(
+        r#"
+        const name = await dioxus.recv();
+        const text = await dioxus.recv();
+        const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+        const a = Object.assign(document.createElement("a"), { href: url, download: name });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        "#,
+    );
+    let _ = ev.send(name.to_string());
+    let _ = ev.send(text.to_string());
+}
+
+pub fn copy_to_clipboard(text: &str) {
+    // Only ever called with sequence/protein letters, but escape anyway.
+    let safe: String = text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '*').collect();
+    document::eval(&format!("navigator.clipboard.writeText('{safe}')"));
+}
+
+#[component]
+fn App() -> Element {
+    let plasmid = use_signal(|| None::<Rc<Plasmid>>);
+    let min_orf_aa = use_signal(|| 100usize);
+    let primer_query = use_signal(String::new);
+
+    let sites = use_memo(move || {
+        Rc::new(match &*plasmid.read() {
+            Some(p) => enzymes::find_all(&p.seq, p.circular),
+            None => vec![],
+        })
+    });
+    let orfs = use_memo(move || {
+        let min = min_orf_aa();
+        Rc::new(match &*plasmid.read() {
+            Some(p) => orf::find_orfs(&p.seq, p.circular, min),
+            None => vec![],
+        })
+    });
+    let primer_hits = use_memo(move || {
+        let q = ori_core::dna::clean(primer_query.read().as_bytes());
+        Rc::new(match &*plasmid.read() {
+            Some(p) if q.len() >= 10 => primer::find_binding_sites(p, &q, q.len().min(15), q.len()),
+            _ => vec![],
+        })
+    });
+
+    let ori = use_context_provider(|| Ori {
+        plasmid,
+        selection: Signal::new(None),
+        hover: Signal::new(None),
+        tab: Signal::new(Tab::Features),
+        enzyme_filter: Signal::new(EnzymeFilter::Unique),
+        show_orfs: Signal::new(false),
+        min_orf_aa,
+        show_small: Signal::new(false),
+        digest_set: Signal::new(vec![]),
+        primer_query,
+        error: Signal::new(None),
+        doc: Signal::new(0),
+        undo: Signal::new(vec![]),
+        redo: Signal::new(vec![]),
+        dirty: Signal::new(false),
+        notice: Signal::new(None),
+        sites,
+        orfs,
+        primer_hits,
+    });
+
+    // Shareable demo links: ?sample=puc19 or ?sample=pbr322
+    use_future(move || async move {
+        let search = document::eval("return window.location.search").join::<String>().await.unwrap_or_default();
+        let search = search.to_ascii_lowercase();
+        if search.contains("sample=puc19") {
+            ori.load(PUC19, "pUC19.gb");
+        } else if search.contains("sample=pbr322") {
+            ori.load(PBR322, "pBR322.gb");
+        }
+    });
+
+    // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y / Ctrl+S, except while typing in a field.
+    use_future(move || async move {
+        let mut keys = document::eval(
+            r#"
+            document.addEventListener("keydown", e => {
+                const t = e.target;
+                if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+                if (!(e.ctrlKey || e.metaKey)) return;
+                const k = e.key.toLowerCase();
+                if (k === "z" && !e.shiftKey) { e.preventDefault(); dioxus.send("undo"); }
+                else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); dioxus.send("redo"); }
+                else if (k === "s") { e.preventDefault(); dioxus.send("save"); }
+            });
+            await new Promise(() => {});
+            "#,
+        );
+        while let Ok(k) = keys.recv::<String>().await {
+            match k.as_str() {
+                "undo" => ori.undo(),
+                "redo" => ori.redo(),
+                "save" => ori.export(true),
+                _ => {}
+            }
+        }
+    });
+
+    let mut dragging = use_signal(|| false);
+
+    rsx! {
+        document::Title { "Ori · plasmid editor" }
+        document::Stylesheet { href: CSS }
+        div {
+            class: if dragging() { "app dragging" } else { "app" },
+            ondragover: move |e| {
+                e.prevent_default();
+                dragging.set(true);
+            },
+            ondragleave: move |_| dragging.set(false),
+            ondrop: move |e| {
+                e.prevent_default();
+                dragging.set(false);
+                let files = e.files();
+                spawn(async move {
+                    if let Some(f) = files.into_iter().next() {
+                        match f.read_bytes().await {
+                            Ok(b) => ori.load(&b, &f.name()),
+                            Err(err) => ori.error.clone().set(Some(format!("{err}"))),
+                        }
+                    }
+                });
+            },
+            Header {}
+            if let Some(msg) = ori.error.read().clone() {
+                div { class: "error", "{msg}" }
+            }
+            if ori.plasmid.read().is_some() {
+                main { class: "workspace",
+                    section { class: "map-pane",
+                        map::PlasmidMap {}
+                        Notice {}
+                        details::Details {}
+                    }
+                    aside { class: "side-pane", panels::Panels {} }
+                }
+            } else {
+                Welcome {}
+            }
+        }
+    }
+}
+
+#[component]
+fn Header() -> Element {
+    let ori = use_ori();
+    let info = ori.plasmid.read().as_ref().map(|p| {
+        let gc = ori_core::dna::gc_fraction(&p.seq) * 100.0;
+        (p.name.clone(), p.len(), if p.circular { "circular" } else { "linear" }, gc)
+    });
+    let loaded = info.is_some();
+    let (can_undo, can_redo, dirty) = (!ori.undo.read().is_empty(), !ori.redo.read().is_empty(), *ori.dirty.read());
+    rsx! {
+        header { class: "topbar",
+            div { class: "brand",
+                span { class: "logo", "◯" }
+                span { "Ori" }
+            }
+            if let Some((name, len, topo, gc)) = info {
+                div { class: "seqinfo",
+                    strong { "{name}" }
+                    if dirty {
+                        span { class: "dirty", title: "Unsaved edits (Ctrl+S saves GenBank)", "● edited" }
+                    }
+                    span { "{len} bp" }
+                    span { "{topo}" }
+                    span { "GC {gc:.1}%" }
+                }
+            }
+            div { class: "actions",
+                if loaded {
+                    div { class: "btn-group",
+                        button {
+                            class: "ghost icon",
+                            title: "Undo (Ctrl+Z)",
+                            disabled: !can_undo,
+                            onclick: move |_| ori.undo(),
+                            "↶"
+                        }
+                        button {
+                            class: "ghost icon",
+                            title: "Redo (Ctrl+Shift+Z)",
+                            disabled: !can_redo,
+                            onclick: move |_| ori.redo(),
+                            "↷"
+                        }
+                    }
+                    div { class: "btn-group",
+                        button {
+                            class: if dirty { "primary" } else { "ghost" },
+                            title: "Download as GenBank (Ctrl+S)",
+                            onclick: move |_| ori.export(true),
+                            "Save .gb"
+                        }
+                        button {
+                            class: "ghost",
+                            title: "Download as FASTA",
+                            onclick: move |_| ori.export(false),
+                            "FASTA"
+                        }
+                    }
+                }
+                OpenButton {}
+                button { class: "ghost", onclick: move |_| ori.load(PUC19, "pUC19.gb"), "pUC19" }
+                button { class: "ghost", onclick: move |_| ori.load(PBR322, "pBR322.gb"), "pBR322" }
+            }
+        }
+    }
+}
+
+#[component]
+fn OpenButton() -> Element {
+    let ori = use_ori();
+    rsx! {
+        label { class: "button primary",
+            "Open file…"
+            input {
+                r#type: "file",
+                accept: ".gb,.gbk,.genbank,.gbff,.ape,.fa,.fasta,.fna,.fas,.txt,.seq",
+                style: "display:none",
+                onchange: move |e| {
+                    let files = e.files();
+                    spawn(async move {
+                        if let Some(f) = files.into_iter().next() {
+                            match f.read_bytes().await {
+                                Ok(b) => ori.load(&b, &f.name()),
+                                Err(err) => ori.error.clone().set(Some(format!("{err}"))),
+                            }
+                        }
+                    });
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn Welcome() -> Element {
+    let ori = use_ori();
+    let mut pasted = use_signal(String::new);
+    rsx! {
+        div { class: "welcome",
+            h1 { "Plasmid maps, digests and primers." }
+            p { class: "lede",
+                "Drop a GenBank or FASTA file anywhere on this page. Everything runs in your browser: your sequences never leave your computer."
+            }
+            div { class: "welcome-actions",
+                OpenButton {}
+                span { class: "muted", "or try" }
+                button { class: "ghost", onclick: move |_| ori.load(PUC19, "pUC19.gb"), "pUC19" }
+                button { class: "ghost", onclick: move |_| ori.load(PBR322, "pBR322.gb"), "pBR322" }
+            }
+            div { class: "paste",
+                textarea {
+                    placeholder: "…or paste a raw DNA sequence",
+                    rows: "5",
+                    value: "{pasted}",
+                    oninput: move |e| pasted.set(e.value()),
+                }
+                button {
+                    class: "primary",
+                    disabled: pasted.read().trim().is_empty(),
+                    onclick: move |_| ori.load(pasted.read().as_bytes(), "pasted_sequence"),
+                    "Load sequence"
+                }
+            }
+        }
+    }
+}
+
+/// Result of the last edit, e.g. "Deleted 1..50 (50 bp) · trimmed: bla".
+#[component]
+fn Notice() -> Element {
+    let mut ori = use_ori();
+    let Some(msg) = ori.notice.read().clone() else { return rsx! {} };
+    let can_undo = !ori.undo.read().is_empty();
+    rsx! {
+        div { class: "notice", key: "{msg}",
+            span { "{msg}" }
+            if can_undo && msg != "Undone" {
+                button { class: "link", onclick: move |_| ori.undo(), "Undo" }
+            }
+            button { class: "link", title: "Dismiss", onclick: move |_| ori.notice.set(None), "✕" }
+        }
+    }
+}

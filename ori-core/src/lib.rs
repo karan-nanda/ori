@@ -1,0 +1,12 @@
+//! ori-core: the analysis engine behind the Ori plasmid editor.
+//! No UI code lives here, so everything is unit-tested on its own and
+//! reusable from the web app, the desktop app, or a CLI.
+
+pub mod digest;
+pub mod dna;
+pub mod edit;
+pub mod enzymes;
+pub mod genbank;
+pub mod orf;
+pub mod plasmid;
+pub mod primer;

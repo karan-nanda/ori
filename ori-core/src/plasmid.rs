@@ -1,0 +1,285 @@
+//! The in-memory plasmid model and loaders.
+//!
+//! Coordinates are 0-based, half-open `[start, end)`. On a circular
+//! sequence a region may wrap through the origin, in which case
+//! `end <= start` (e.g. `start=4300, end=50` on a 4361 bp plasmid).
+
+use gb_io::seq::{Location, Topology};
+
+use crate::dna;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strand {
+    Forward,
+    Reverse,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Feature {
+    pub kind: String,
+    pub label: String,
+    pub start: usize,
+    pub end: usize,
+    pub strand: Strand,
+    pub qualifiers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plasmid {
+    pub name: String,
+    pub description: String,
+    pub seq: Vec<u8>,
+    pub circular: bool,
+    pub features: Vec<Feature>,
+}
+
+#[derive(Debug)]
+pub struct LoadError(pub String);
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for LoadError {}
+
+impl Plasmid {
+    pub fn len(&self) -> usize {
+        self.seq.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seq.is_empty()
+    }
+
+    /// Length of a region, accounting for wrap-around.
+    pub fn region_len(&self, start: usize, end: usize) -> usize {
+        region_len(self.len(), self.circular, start, end)
+    }
+
+    /// Extract `[start, end)` (wrapping through the origin if circular).
+    pub fn subseq(&self, start: usize, end: usize) -> Vec<u8> {
+        if end > start || !self.circular {
+            self.seq[start..end.max(start)].to_vec()
+        } else {
+            let mut v = self.seq[start..].to_vec();
+            v.extend_from_slice(&self.seq[..end]);
+            v
+        }
+    }
+
+    /// Sequence of a feature as read 5'->3' on its own strand.
+    pub fn feature_seq(&self, f: &Feature) -> Vec<u8> {
+        let s = self.subseq(f.start, f.end);
+        if f.strand == Strand::Reverse { dna::revcomp(&s) } else { s }
+    }
+
+    /// Auto-detect GenBank / FASTA / raw sequence.
+    pub fn parse(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
+        let text_start = data.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
+        let head = &data[text_start..];
+        if head.starts_with(b"LOCUS") {
+            Self::from_genbank(data)
+        } else if head.starts_with(b">") {
+            Self::from_fasta(data, fallback_name)
+        } else {
+            let seq = dna::clean(data);
+            validate_seq(&seq)?;
+            Ok(Plasmid {
+                name: fallback_name.to_string(),
+                description: String::new(),
+                seq,
+                circular: true,
+                features: vec![],
+            })
+        }
+    }
+
+    pub fn from_fasta(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
+        let text = String::from_utf8_lossy(data);
+        let mut lines = text.lines().skip_while(|l| l.trim().is_empty());
+        let header = lines.next().unwrap_or("").trim_start_matches('>').trim();
+        let mut seq = Vec::new();
+        for line in lines {
+            if line.starts_with('>') {
+                break; // first record only
+            }
+            seq.extend(dna::clean(line.as_bytes()));
+        }
+        validate_seq(&seq)?;
+        let (name, description) = match header.split_once(char::is_whitespace) {
+            Some((n, d)) => (n.to_string(), d.trim().to_string()),
+            None if !header.is_empty() => (header.to_string(), String::new()),
+            None => (fallback_name.to_string(), String::new()),
+        };
+        // FASTA has no topology; plasmids are circular far more often than not.
+        Ok(Plasmid { name, description, seq, circular: true, features: vec![] })
+    }
+
+    pub fn from_genbank(data: &[u8]) -> Result<Plasmid, LoadError> {
+        let records = gb_io::reader::parse_slice(data)
+            .map_err(|e| LoadError(format!("GenBank parse error: {e}")))?;
+        let rec = records.into_iter().next().ok_or_else(|| LoadError("no GenBank record found".into()))?;
+        let seq = dna::clean(&rec.seq);
+        validate_seq(&seq)?;
+        let n = seq.len();
+        let circular = rec.topology == Topology::Circular;
+
+        let features = rec
+            .features
+            .iter()
+            .filter(|f| f.kind != "source")
+            .filter_map(|f| {
+                let (start, end) = f.location.find_bounds().ok()?;
+                let (start, end) = (start.rem_euclid(n as i64) as usize, end as usize);
+                // gb-io returns end exclusive; a wrapped join gives end < start.
+                let end = if end > n { end % n } else { end };
+                let qualifiers: Vec<(String, String)> = f
+                    .qualifiers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), clean_qualifier(k, v.as_deref().unwrap_or(""))))
+                    .collect();
+                Some(Feature {
+                    label: feature_label(&f.kind, &qualifiers),
+                    kind: f.kind.to_string(),
+                    start,
+                    end,
+                    strand: strand_of(&f.location),
+                    qualifiers,
+                })
+            })
+            .collect();
+
+        Ok(Plasmid {
+            name: rec.name.clone().unwrap_or_else(|| "untitled".into()),
+            description: rec.definition.clone().unwrap_or_default(),
+            seq,
+            circular,
+            features,
+        })
+    }
+}
+
+pub fn region_len(n: usize, circular: bool, start: usize, end: usize) -> usize {
+    if end > start {
+        end - start
+    } else if circular {
+        n - start + end
+    } else {
+        0
+    }
+}
+
+fn validate_seq(seq: &[u8]) -> Result<(), LoadError> {
+    if seq.is_empty() {
+        return Err(LoadError("no sequence found".into()));
+    }
+    if let Some(&bad) = seq.iter().find(|&&b| !b"ACGTURYSWKMBDHVN".contains(&b)) {
+        return Err(LoadError(format!("unexpected character {:?} in sequence", bad as char)));
+    }
+    Ok(())
+}
+
+fn strand_of(loc: &Location) -> Strand {
+    match loc {
+        Location::Complement(_) => Strand::Reverse,
+        Location::Join(parts) | Location::Order(parts) => {
+            if !parts.is_empty() && parts.iter().all(|p| matches!(p, Location::Complement(_))) {
+                Strand::Reverse
+            } else {
+                Strand::Forward
+            }
+        }
+        _ => Strand::Forward,
+    }
+}
+
+/// Multi-line qualifier values arrive with their line breaks; protein
+/// translations lose all whitespace, everything else collapses to single spaces.
+fn clean_qualifier(key: &str, v: &str) -> String {
+    if key == "translation" {
+        v.chars().filter(|c| !c.is_whitespace()).collect()
+    } else {
+        v.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Pick a human-friendly label, in the order most tools use.
+fn feature_label(kind: &str, quals: &[(String, String)]) -> String {
+    for key in ["label", "gene", "product", "standard_name", "note", "bound_moiety"] {
+        if let Some((_, v)) = quals.iter().find(|(k, v)| k == key && !v.is_empty()) {
+            let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+            return if v.chars().count() > 40 { format!("{}…", v.chars().take(39).collect::<String>()) } else { v };
+        }
+    }
+    kind.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: &str = "\
+LOCUS       pTEST                     20 bp    DNA     circular SYN 01-JAN-2026
+DEFINITION  test plasmid.
+FEATURES             Location/Qualifiers
+     source          1..20
+                     /organism=\"synthetic\"
+     CDS             3..11
+                     /gene=\"fwdgene\"
+     promoter        complement(12..18)
+                     /label=\"revprom\"
+     misc_feature    join(18..20,1..2)
+                     /note=\"wraps the origin\"
+ORIGIN
+        1 aaatgaaata gcccgggaat
+//
+";
+
+    #[test]
+    fn genbank_features_and_strands() {
+        let p = Plasmid::parse(GB.as_bytes(), "x").unwrap();
+        assert_eq!(p.name, "pTEST");
+        assert!(p.circular);
+        assert_eq!(p.len(), 20);
+        assert_eq!(p.features.len(), 3);
+
+        let cds = &p.features[0];
+        assert_eq!((cds.label.as_str(), cds.start, cds.end, cds.strand), ("fwdgene", 2, 11, Strand::Forward));
+        assert_eq!(p.feature_seq(cds), b"ATGAAATAG");
+
+        let prom = &p.features[1];
+        assert_eq!((prom.start, prom.end, prom.strand), (11, 18, Strand::Reverse));
+
+        let wrap = &p.features[2];
+        assert_eq!((wrap.start, wrap.end), (17, 2));
+        assert_eq!(p.region_len(wrap.start, wrap.end), 5);
+        assert_eq!(p.subseq(wrap.start, wrap.end), b"AATAA");
+    }
+
+    #[test]
+    fn fasta_and_raw() {
+        let p = Plasmid::parse(b">pX my vector\nACGT\nacgt\n", "f").unwrap();
+        assert_eq!((p.name.as_str(), p.description.as_str()), ("pX", "my vector"));
+        assert_eq!(p.seq, b"ACGTACGT");
+
+        let p = Plasmid::parse(b"  1 acgt acgt\n 9 ggcc", "pasted").unwrap();
+        assert_eq!(p.seq, b"ACGTACGTGGCC");
+        assert!(Plasmid::parse(b"ACGTXQ", "bad").is_err());
+    }
+
+    #[test]
+    fn real_pbr322_loads() {
+        let data = include_bytes!("../../samples/pBR322.gb");
+        let p = Plasmid::parse(data, "x").unwrap();
+        assert_eq!(p.len(), 4361);
+        assert!(p.circular);
+        let tet = p.features.iter().find(|f| f.kind == "CDS" && f.label == "tet").unwrap();
+        // tetracycline resistance protein: 1191 bp, starts ATG, ends in a stop codon.
+        let s = p.feature_seq(tet);
+        assert_eq!(s.len(), 1191);
+        assert_eq!(&s[..3], b"ATG");
+        assert!(dna::is_stop(&s[s.len() - 3..]));
+    }
+}

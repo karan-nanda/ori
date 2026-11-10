@@ -1,0 +1,525 @@
+//! Right-hand tool panels.
+
+use dioxus::prelude::*;
+use ori_core::digest;
+use ori_core::enzymes::{Enzyme, Overhang};
+use ori_core::primer::{self, TmConditions};
+
+use crate::{
+    EnzymeFilter, Hover, Sel, Tab, sel_key, copy_to_clipboard, feature_color, fmt_range, gel, resolve, strand_symbol, use_ori,
+    visible_features,
+};
+
+#[component]
+pub fn Panels() -> Element {
+    let mut ori = use_ori();
+    let tab = *ori.tab.read();
+    rsx! {
+        nav { class: "tabs",
+            for (t , name) in [
+                (Tab::Features, "Features"),
+                (Tab::Enzymes, "Enzymes"),
+                (Tab::Primers, "Primers"),
+                (Tab::Digest, "Digest"),
+            ]
+            {
+                button {
+                    class: if t == tab { "tab active" } else { "tab" },
+                    onclick: move |_| ori.tab.set(t),
+                    "{name}"
+                }
+            }
+        }
+        div { class: "panel",
+            match tab {
+                Tab::Features => rsx! { FeaturesPanel {} },
+                Tab::Enzymes => rsx! { EnzymesPanel {} },
+                Tab::Primers => rsx! { PrimersPanel {} },
+                Tab::Digest => rsx! { DigestPanel {} },
+            }
+        }
+    }
+}
+
+#[component]
+fn FeaturesPanel() -> Element {
+    let mut ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let show_small = *ori.show_small.read();
+    let vis = visible_features(&p, show_small);
+    let hidden = p.features.len() - vis.len();
+    let orfs = ori.orfs.read().clone();
+    let show_orfs = *ori.show_orfs.read();
+    let min_aa = *ori.min_orf_aa.read();
+
+    rsx! {
+        div { class: "panel-controls",
+            label { class: "check",
+                input {
+                    r#type: "checkbox",
+                    checked: show_small,
+                    onchange: move |e| ori.show_small.set(e.checked()),
+                }
+                "Show features under 20 bp"
+                if hidden > 0 && !show_small {
+                    span { class: "muted", " ({hidden} hidden)" }
+                }
+            }
+        }
+        if p.features.is_empty() {
+            p { class: "muted",
+                "This file has no annotations. Turn on ORFs below to find the protein-coding regions."
+            }
+        }
+        table { class: "list",
+            tbody {
+                for i in vis {
+                    {
+                        let f = &p.features[i];
+                        let color = feature_color(&f.kind);
+                        let range = fmt_range(f.start, f.end);
+                        let len = p.region_len(f.start, f.end);
+                        let sym = strand_symbol(f.strand);
+                        let (label, kind) = (f.label.clone(), f.kind.clone());
+                        let key = sel_key(&Sel::Feature(i));
+                        let tip = Hover { key: key.clone(), title: label.clone(), detail: format!("{kind} · {range} · {len} bp") };
+                        rsx! {
+                            tr {
+                                "data-key": "{key}",
+                                onmouseenter: move |_| ori.hover.set(Some(tip.clone())),
+                                onmouseleave: move |_| ori.hover.set(None),
+                                onclick: move |_| ori.select(Sel::Feature(i)),
+                                td {
+                                    span { class: "swatch", style: "background:{color}" }
+                                }
+                                td { class: "name", "{label}" }
+                                td { class: "muted", "{kind}" }
+                                td { class: "num", "{range}" }
+                                td { class: "num", "{len} bp" }
+                                td { "{sym}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        h3 { "Open reading frames" }
+        div { class: "panel-controls",
+            label { class: "check",
+                input {
+                    r#type: "checkbox",
+                    checked: show_orfs,
+                    onchange: move |e| ori.show_orfs.set(e.checked()),
+                }
+                "Show on map"
+            }
+            label {
+                "min length "
+                input {
+                    r#type: "number",
+                    class: "small",
+                    min: "10",
+                    step: "10",
+                    value: "{min_aa}",
+                    onchange: move |e| {
+                        if let Ok(v) = e.value().parse::<usize>() {
+                            ori.min_orf_aa.set(v.max(10));
+                        }
+                    },
+                }
+                " aa"
+            }
+        }
+        table { class: "list",
+            tbody {
+                for o in orfs.iter().copied() {
+                    {
+                        let range = fmt_range(o.start, o.end);
+                        let sym = strand_symbol(o.strand);
+                        let key = sel_key(&Sel::Orf(o));
+                        let tip = Hover { key: key.clone(), title: format!("ORF · {} aa", o.aa_len), detail: range.clone() };
+                        rsx! {
+                            tr {
+                                "data-key": "{key}",
+                                onmouseenter: move |_| ori.hover.set(Some(tip.clone())),
+                                onmouseleave: move |_| ori.hover.set(None),
+                                onclick: move |_| {
+                                    ori.show_orfs.set(true);
+                                    ori.select(Sel::Orf(o));
+                                },
+                                td {
+                                    span { class: "swatch", style: "background:#b197fc" }
+                                }
+                                td { class: "name", "ORF" }
+                                td { class: "num", "{range}" }
+                                td { class: "num", "{o.aa_len} aa" }
+                                td { "{sym}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn overhang_text(e: &Enzyme) -> String {
+    match e.overhang() {
+        Overhang::Blunt => "blunt".into(),
+        Overhang::FivePrime(k) => format!("5′ +{k}"),
+        Overhang::ThreePrime(k) => format!("3′ +{k}"),
+    }
+}
+
+#[component]
+fn EnzymesPanel() -> Element {
+    let mut ori = use_ori();
+    let sites = ori.sites.read().clone();
+    let filter = *ori.enzyme_filter.read();
+    let digest_set = ori.digest_set.read().clone();
+    let mut cutters: Vec<_> = sites.iter().filter(|(_, c)| !c.is_empty()).collect();
+    cutters.sort_by_key(|(e, c)| (c.len(), e.name));
+    let non_cutters: Vec<&str> = sites.iter().filter(|(_, c)| c.is_empty()).map(|(e, _)| e.name).collect();
+    let non_cutters = non_cutters.join(", ");
+
+    rsx! {
+        div { class: "panel-controls",
+            span { "Show on map:" }
+            for (f , name) in [
+                (EnzymeFilter::Unique, "unique cutters"),
+                (EnzymeFilter::UpToTwo, "1–2 cutters"),
+                (EnzymeFilter::None, "none"),
+            ]
+            {
+                label { class: "check",
+                    input {
+                        r#type: "radio",
+                        name: "enzfilter",
+                        checked: f == filter,
+                        onchange: move |_| ori.enzyme_filter.set(f),
+                    }
+                    "{name}"
+                }
+            }
+        }
+        table { class: "list",
+            thead {
+                tr {
+                    th { "Enzyme" }
+                    th { "Site" }
+                    th { "Ends" }
+                    th { class: "num", "Cuts" }
+                    th { "Position(s)" }
+                    th { "" }
+                }
+            }
+            tbody {
+                for (e , cuts) in cutters {
+                    {
+                        let e: &'static Enzyme = e;
+                        let positions = cuts.iter().take(6).map(|c| c.cut.to_string()).collect::<Vec<_>>().join(", ")
+                            + if cuts.len() > 6 { ", …" } else { "" };
+                        let first = cuts[0].site_start;
+                        let in_digest = digest_set.contains(&e.name);
+                        let ends = overhang_text(e);
+                        let n_cuts = cuts.len();
+                        let key = sel_key(&Sel::Site { enzyme: e.name, site_start: first });
+                        let tip = Hover { key: key.clone(), title: e.name.to_string(), detail: format!("{} · {n_cuts} site(s)", e.site) };
+                        rsx! {
+                            tr {
+                                class: if n_cuts == 1 { "unique" } else { "" },
+                                "data-key": "{key}",
+                                onmouseenter: move |_| ori.hover.set(Some(tip.clone())),
+                                onmouseleave: move |_| ori.hover.set(None),
+                                onclick: move |_| ori.select(Sel::Site { enzyme: e.name, site_start: first }),
+                                td { class: "name", "{e.name}" }
+                                td { class: "mono", "{e.site}" }
+                                td { class: "muted", "{ends}" }
+                                td { class: "num", "{n_cuts}" }
+                                td { class: "num", "{positions}" }
+                                td {
+                                    button {
+                                        class: if in_digest { "chip on" } else { "chip" },
+                                        title: "Add to virtual digest",
+                                        onclick: move |ev| {
+                                            ev.stop_propagation();
+                                            let mut set = ori.digest_set.write();
+                                            if let Some(i) = set.iter().position(|n| *n == e.name) {
+                                                set.remove(i);
+                                            } else {
+                                                set.push(e.name);
+                                            }
+                                        },
+                                        if in_digest { "✓ digest" } else { "+ digest" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !non_cutters.is_empty() {
+            h3 { "Don't cut" }
+            p { class: "muted small-text", "{non_cutters}" }
+        }
+    }
+}
+
+#[component]
+fn PrimersPanel() -> Element {
+    let mut ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let cond = TmConditions::default();
+
+    // Seed the PCR region from the current selection when the panel opens.
+    let initial = ori
+        .selection
+        .peek()
+        .as_ref()
+        .and_then(|s| resolve(&p, s))
+        .map(|r| (r.start + 1, if r.end == 0 { p.len() } else { r.end }, r.label));
+    let mut pcr_start = use_signal(|| initial.as_ref().map(|r| r.0.to_string()).unwrap_or_default());
+    let mut pcr_end = use_signal(|| initial.as_ref().map(|r| r.1.to_string()).unwrap_or_default());
+    let pcr_label = initial.map(|r| r.2);
+    let mut target_tm = use_signal(|| 60.0f64);
+
+    let query = ori.primer_query.read().clone();
+    let cleaned = ori_core::dna::clean(query.as_bytes());
+    let q_tm = primer::tm(&cleaned, cond);
+    let q_gc = ori_core::dna::gc_fraction(&cleaned) * 100.0;
+    let hits = ori.primer_hits.read().clone();
+
+    let design = {
+        let s = pcr_start.read().trim().parse::<usize>().ok();
+        let e = pcr_end.read().trim().parse::<usize>().ok();
+        match (s, e) {
+            (Some(s), Some(e)) if s >= 1 && e <= p.len() && s != e + 1 => {
+                primer::design_pcr(&p, s - 1, e % p.len(), *target_tm.read(), cond).ok_or("Region must be at least 40 bp.")
+            }
+            (None, None) => Err(""),
+            _ => Err("Enter a start and end between 1 and the plasmid length."),
+        }
+    };
+
+    rsx! {
+        h3 { "Primer check" }
+        p { class: "muted small-text",
+            "Paste a primer to get its Tm and see where it binds (the 3′-most 15 nt must match; 5′ tails are fine)."
+        }
+        input {
+            class: "mono wide",
+            placeholder: "e.g. GTAAAACGACGGCCAGT",
+            value: "{query}",
+            oninput: move |e| ori.primer_query.set(e.value()),
+        }
+        if !cleaned.is_empty() {
+            div { class: "stats",
+                span { "{cleaned.len()} nt" }
+                span { "GC {q_gc:.0}%" }
+                match q_tm {
+                    Some(t) => rsx! {
+                        span { "Tm {t:.1} °C" }
+                    },
+                    None => rsx! {
+                        span { class: "warn", "Tm needs A/C/G/T only" }
+                    },
+                }
+                if cleaned.len() >= 10 {
+                    span { class: if hits.is_empty() { "warn" } else { "" },
+                        "{hits.len()} binding site(s)"
+                    }
+                }
+            }
+            for h in hits.iter().copied() {
+                div {
+                    class: "hit",
+                    onclick: move |_| ori.select(Sel::Region {
+                        start: h.start,
+                        end: h.end,
+                        label: format!("primer binding site ({} mismatches)", h.mismatches),
+                    }),
+                    "{strand_symbol(h.strand)} {fmt_range(h.start, h.end)}"
+                    if h.mismatches > 0 {
+                        span { class: "muted", " · {h.mismatches} mismatches (5′ end)" }
+                    } else {
+                        span { class: "muted", " · perfect match" }
+                    }
+                }
+            }
+        }
+
+        h3 { "Design PCR primers" }
+        if let Some(l) = pcr_label {
+            p { class: "muted small-text", "Seeded from selection: {l}" }
+        }
+        div { class: "form-row",
+            label {
+                "Start "
+                input {
+                    r#type: "number",
+                    class: "small",
+                    value: "{pcr_start}",
+                    oninput: move |e| pcr_start.set(e.value()),
+                }
+            }
+            label {
+                "End "
+                input {
+                    r#type: "number",
+                    class: "small",
+                    value: "{pcr_end}",
+                    oninput: move |e| pcr_end.set(e.value()),
+                }
+            }
+            label {
+                "Target Tm "
+                input {
+                    r#type: "number",
+                    class: "small",
+                    step: "0.5",
+                    value: "{target_tm}",
+                    oninput: move |e| {
+                        if let Ok(v) = e.value().parse() {
+                            target_tm.set(v);
+                        }
+                    },
+                }
+                " °C"
+            }
+        }
+        match design {
+            Ok(d) => {
+                let f = String::from_utf8_lossy(&d.forward.seq).to_string();
+                let r = String::from_utf8_lossy(&d.reverse.seq).to_string();
+                let (f2, r2) = (f.clone(), r.clone());
+                rsx! {
+                    div { class: "primer-card",
+                        div { class: "primer-title",
+                            "Forward →"
+                            button { class: "ghost", onclick: move |_| copy_to_clipboard(&f2), "Copy" }
+                        }
+                        code { "5′-{f}-3′" }
+                        div { class: "stats",
+                            span { "{d.forward.seq.len()} nt" }
+                            span { "Tm {d.forward.tm:.1} °C" }
+                            span { "GC {d.forward.gc * 100.0:.0}%" }
+                            if !d.forward.gc_clamp {
+                                span { class: "warn", "no 3′ GC clamp" }
+                            }
+                        }
+                    }
+                    div { class: "primer-card",
+                        div { class: "primer-title",
+                            "Reverse ←"
+                            button { class: "ghost", onclick: move |_| copy_to_clipboard(&r2), "Copy" }
+                        }
+                        code { "5′-{r}-3′" }
+                        div { class: "stats",
+                            span { "{d.reverse.seq.len()} nt" }
+                            span { "Tm {d.reverse.tm:.1} °C" }
+                            span { "GC {d.reverse.gc * 100.0:.0}%" }
+                            if !d.reverse.gc_clamp {
+                                span { class: "warn", "no 3′ GC clamp" }
+                            }
+                        }
+                    }
+                    p { class: "stats",
+                        span { "Product {d.product_len} bp" }
+                        span { "ΔTm {(d.forward.tm - d.reverse.tm).abs():.1} °C" }
+                    }
+                }
+            }
+            Err(msg) if !msg.is_empty() => rsx! {
+                p { class: "warn", "{msg}" }
+            },
+            Err(_) => rsx! {
+                p { class: "muted small-text", "Select a feature on the map, or type a region (1-based, inclusive)." }
+            },
+        }
+        p { class: "muted small-text footnote",
+            "Tm: SantaLucia 1998 nearest-neighbour, 50 mM Na⁺, 250 nM primer. Polymerase vendors' calculators (e.g. for Q5 or Phusion) use buffer-specific corrections and can read 3–8 °C higher."
+        }
+    }
+}
+
+#[component]
+fn DigestPanel() -> Element {
+    let mut ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let chosen: Vec<&'static Enzyme> = ori.digest_set.read().iter().filter_map(|n| Enzyme::by_name(n)).collect();
+    let sites = ori.sites.read().clone();
+    let mut cutters: Vec<(&'static str, usize)> =
+        sites.iter().filter(|(_, c)| !c.is_empty()).map(|(e, c)| (e.name, c.len())).collect();
+    cutters.sort_by_key(|&(n, c)| (c, n));
+    let d = digest::digest(&p, &chosen);
+    let names = chosen.iter().map(|e| e.name).collect::<Vec<_>>().join(" + ");
+    let n = p.len();
+
+    rsx! {
+        p { class: "muted small-text", "Pick enzymes (cut count in brackets):" }
+        div { class: "chips",
+            for (name , count) in cutters {
+                {
+                    let on = chosen.iter().any(|e| e.name == name);
+                    rsx! {
+                        button {
+                            class: if on { "chip on" } else { "chip" },
+                            onclick: move |_| {
+                                let mut set = ori.digest_set.write();
+                                if let Some(i) = set.iter().position(|n| *n == name) {
+                                    set.remove(i);
+                                } else {
+                                    set.push(name);
+                                }
+                            },
+                            "{name} ({count})"
+                        }
+                    }
+                }
+            }
+        }
+        if chosen.is_empty() {
+            p { class: "muted", "No enzymes chosen: showing uncut plasmid." }
+        } else {
+            h3 { "{names}" }
+        }
+        div { class: "digest-body",
+            gel::Gel { fragments: d.fragments.iter().map(|f| f.len).collect::<Vec<_>>(), uncut: d.uncut_circular }
+            table { class: "list",
+                thead {
+                    tr {
+                        th { class: "num", "Size" }
+                        th { "Ends" }
+                        th { "Region" }
+                    }
+                }
+                tbody {
+                    for f in d.fragments.clone() {
+                        {
+                            let ends = format!("{} – {}", f.left.unwrap_or("end"), f.right.unwrap_or("end"));
+                            let range = if d.uncut_circular { "whole plasmid".to_string() } else { fmt_range(f.start, f.end) };
+                            let (s, e, len) = (f.start, f.end, f.len);
+                            rsx! {
+                                tr {
+                                    onclick: move |_| {
+                                        if len < n {
+                                            ori.select(Sel::Region {
+                                                start: s,
+                                                end: e,
+                                                label: format!("{len} bp fragment"),
+                                            })
+                                        }
+                                    },
+                                    td { class: "num", "{len} bp" }
+                                    td { class: "muted", "{ends}" }
+                                    td { class: "num", "{range}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

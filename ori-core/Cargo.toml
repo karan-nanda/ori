@@ -1,0 +1,9 @@
+[package]
+name = "ori-core"
+description = "Plasmid analysis: GenBank I/O, restriction sites, ORFs, primers, digests"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+gb-io = "0.9"
