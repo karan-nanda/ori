@@ -101,7 +101,7 @@ pub struct PcrDesign {
 }
 
 /// Shortest primer (15..=35 nt) starting at the 5' end of `template` whose Tm reaches `target`.
-fn grow_primer(template: &[u8], target: f64, cond: TmConditions) -> Option<Primer> {
+pub fn grow_primer(template: &[u8], target: f64, cond: TmConditions) -> Option<Primer> {
     const MIN: usize = 15;
     const MAX: usize = 35;
     let mut best: Option<Primer> = None;

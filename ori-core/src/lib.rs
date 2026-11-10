@@ -2,6 +2,7 @@
 //! No UI code lives here, so everything is unit-tested on its own and
 //! reusable from the web app, the desktop app, or a CLI.
 
+pub mod assembly;
 pub mod digest;
 pub mod dna;
 pub mod edit;

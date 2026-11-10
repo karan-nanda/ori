@@ -7,12 +7,14 @@ use std::rc::Rc;
 
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
+use ori_core::assembly::Fragment;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
 
+mod assembly_panel;
 mod details;
 mod gel;
 mod map;
@@ -33,6 +35,25 @@ pub enum Tab {
     Enzymes,
     Primers,
     Digest,
+    Assembly,
+}
+
+/// Fragments staged for assembly, plus the method settings. Lives in context
+/// so switching tabs doesn't throw the user's work away.
+#[derive(Clone, PartialEq)]
+pub struct AssemblyState {
+    pub parts: Vec<Fragment>,
+    /// Gibson when true, Golden Gate when false.
+    pub gibson: bool,
+    pub homology: usize,
+    pub enzyme: &'static str,
+    pub target_tm: f64,
+}
+
+impl Default for AssemblyState {
+    fn default() -> Self {
+        Self { parts: vec![], gibson: true, homology: 25, enzyme: "BsaI", target_tm: 60.0 }
+    }
 }
 
 /// Which restriction sites to draw on the map (SnapGene defaults to unique cutters).
@@ -95,6 +116,7 @@ pub struct Ori {
     pub min_orf_aa: Signal<usize>,
     pub show_small: Signal<bool>,
     pub digest_set: Signal<Vec<&'static str>>,
+    pub assembly: Signal<AssemblyState>,
     pub primer_query: Signal<String>,
     pub error: Signal<Option<String>>,
     /// Bumped on every load (not on edits): keys the map so edits keep zoom.
@@ -113,22 +135,27 @@ pub struct Ori {
 impl Ori {
     pub fn load(mut self, data: &[u8], name: &str) {
         match Plasmid::parse(data, name) {
-            Ok(p) => {
-                self.plasmid.set(Some(Rc::new(p)));
-                self.selection.set(None);
-                self.hover.set(None);
-                self.digest_set.set(vec![]);
-                self.primer_query.set(String::new());
-                self.error.set(None);
-                self.undo.set(vec![]);
-                self.redo.set(vec![]);
-                self.notice.set(None);
-                self.set_dirty(false);
-                let d = *self.doc.peek();
-                self.doc.set(d + 1);
-            }
+            Ok(p) => self.open(p, false, None),
             Err(e) => self.error.set(Some(format!("Couldn't open {name}: {e}"))),
         }
+    }
+
+    /// Show a plasmid we built ourselves (an assembly), which has never been
+    /// saved, so it starts dirty. Staged assembly fragments are kept: that's
+    /// how a fragment from one file gets combined with another.
+    pub fn open(mut self, p: Plasmid, dirty: bool, notice: Option<String>) {
+        self.plasmid.set(Some(Rc::new(p)));
+        self.selection.set(None);
+        self.hover.set(None);
+        self.digest_set.set(vec![]);
+        self.primer_query.set(String::new());
+        self.error.set(None);
+        self.undo.set(vec![]);
+        self.redo.set(vec![]);
+        self.notice.set(notice);
+        self.set_dirty(dirty);
+        let d = *self.doc.peek();
+        self.doc.set(d + 1);
     }
 
     pub fn select(mut self, s: Sel) {
@@ -382,6 +409,7 @@ fn App() -> Element {
         min_orf_aa,
         show_small: Signal::new(false),
         digest_set: Signal::new(vec![]),
+        assembly: Signal::new(AssemblyState::default()),
         primer_query,
         error: Signal::new(None),
         doc: Signal::new(0),

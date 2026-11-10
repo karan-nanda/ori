@@ -12,9 +12,12 @@ Working and tested:
 - **editing** with annotations kept in sync, undo/redo, GenBank and FASTA export
 - **base-level sequence view** under the map: both strands, cut sites, feature bars, CDS translations.
   Click a base, drag or Shift-click to extend. Map selections scroll it to the selection.
+- **Gibson / Golden Gate assembly**: stage fragments, design the primers, check the junctions,
+  and open the assembled plasmid. Staged fragments survive opening another file, so pieces from
+  several plasmids can be combined.
 
 Tests:
-- `cargo test -p ori-core`: 35 pass
+- `cargo test -p ori-core`: 48 pass
 - `cargo test -p ori-app --no-default-features`: 12 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -22,12 +25,13 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 ## Next steps (in order)
 
-1. **Gibson / Golden Gate assembly.** Pick a vector (opened at a site or region) and one or more inserts. Ori designs the primers with overlaps (Gibson) or BsaI/BsmBI overhangs (Golden Gate) and produces the assembled plasmid with features carried over.
-   - Reuse `primer::design_pcr`, `Plasmid::replace` and `enzymes::find_sites`.
-2. **SnapGene `.dna` import.** Many labs only have `.dna` files.
-3. **Linear map** for linear sequences. Today everything is drawn as a circle.
-4. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+1. **SnapGene `.dna` import.** Many labs only have `.dna` files.
+2. **Linear map** for linear sequences. Today everything is drawn as a circle.
+3. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
+4. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
+   stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
+   warning; domestication (removing internal type IIS sites by silent mutation).
 
 Smaller loose ends:
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
@@ -36,6 +40,9 @@ Smaller loose ends:
 - The sequence view renders every row (no virtualisation). Fine for plasmids; 100 kb+ would want it.
 - Clicking a translation selects the whole CDS. Selecting the clicked codon would be nicer.
 - `ori-core/Cargo.lock` is a stray; the workspace uses the root `Cargo.lock`.
+- GenBank export truncates the LOCUS name to 16 characters, so `SYNPBR322_assembly` reopens as
+  `SYNPBR322_assemb`. That matches the strict spec, but most tools now allow longer names.
+- Assembly always puts the fragments in the staged order; there's no "find the best order" step.
 
 ## Running it
 
@@ -59,6 +66,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive2.py` | fixed-size labels, drag-select |
 | `drive3.py` | edit, undo/redo, annotate, save/reopen |
 | `drive4.py` | sequence view: wrap, click/shift/drag select, map sync, delete, re-wrap |
+| `drive5.py` | assembly: stage fragments, Gibson + Golden Gate, build and round-trip |
 
 The tests use the installed Edge (`channel="msedge"`), so no browser download is needed.
 
@@ -66,6 +74,9 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
 
 - **`ori-core`**: all the biology. It has no UI.
   - `plasmid.rs`: model and loaders
+  - `assembly.rs`: Gibson / Golden Gate. `design()` is pure: fragments in, assembled plasmid +
+    primers + junction warnings out. Both methods assemble to the plain concatenation of the
+    fragments; only the junction chemistry differs. The module header explains the primer tails.
   - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`
   - `genbank.rs`: export
   - also `enzymes`, `orf`, `primer`, `digest`, `dna`
@@ -80,13 +91,18 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
   - `details.rs`: the selection card and `EditBox`.
   - `seqview.rs`: the base-level view. `layout()` is pure and unit-tested. Everything is placed in
     character columns via `--cw` (one monospace char in px, observed with `onresize` on a hidden span).
-  - `panels.rs`: the Features, Enzymes, Primers and Digest tabs.
+  - `panels.rs`: the Features, Enzymes, Primers, Digest and Assembly tabs.
+  - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
+    tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
 
 ## Gotchas
 
 - Measure font metrics with `onresize`, not once in `onmounted`: the stylesheet can apply after mount, which gave a 1.4x-too-wide `--cw`.
 - Playwright `mouse.click` doesn't scroll. Scroll the sequence view into view before clicking bases.
+- Playwright `inner_text()` fails on SVG nodes ("not an HTMLElement"); use `text_content()`.
+- In Dioxus, a `<select>` needs `selected` on the matching `option`. Setting only `value` on the
+  select leaves the first option showing, so the control silently lies about the chosen value.
 - In this Windows setup, bash heredocs that contain quotes or `\n` break. Write scripts to a file and run them instead.
 - gb-io keeps line breaks inside multi-line qualifiers. `clean_qualifier` in `plasmid.rs` normalises them. Without that, GenBank export doesn't re-import.
 - pBR322 has both a gene and a CDS named `tet`. Anything that lists features by label should de-duplicate.

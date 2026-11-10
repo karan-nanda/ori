@@ -21,6 +21,7 @@ pub fn Panels() -> Element {
                 (Tab::Enzymes, "Enzymes"),
                 (Tab::Primers, "Primers"),
                 (Tab::Digest, "Digest"),
+                (Tab::Assembly, "Assembly"),
             ]
             {
                 button {
@@ -36,6 +37,7 @@ pub fn Panels() -> Element {
                 Tab::Enzymes => rsx! { EnzymesPanel {} },
                 Tab::Primers => rsx! { PrimersPanel {} },
                 Tab::Digest => rsx! { DigestPanel {} },
+                Tab::Assembly => rsx! { crate::assembly_panel::AssemblyPanel {} },
             }
         }
     }
