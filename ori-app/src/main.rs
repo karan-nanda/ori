@@ -17,6 +17,7 @@ mod details;
 mod gel;
 mod map;
 mod panels;
+mod seqview;
 
 const CSS: Asset = asset!("/assets/main.css");
 const PUC19: &[u8] = include_bytes!("../../samples/pUC19.gb");
@@ -40,6 +41,17 @@ pub enum EnzymeFilter {
     Unique,
     UpToTwo,
     None,
+}
+
+impl EnzymeFilter {
+    /// Show enzymes cutting at most this many times.
+    pub fn max_cuts(self) -> usize {
+        match self {
+            EnzymeFilter::Unique => 1,
+            EnzymeFilter::UpToTwo => 2,
+            EnzymeFilter::None => 0,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -453,6 +465,7 @@ fn App() -> Element {
                     section { class: "map-pane",
                         map::PlasmidMap {}
                         Notice {}
+                        seqview::SeqView {}
                         details::Details {}
                     }
                     aside { class: "side-pane", panels::Panels {} }

@@ -244,3 +244,36 @@ button.link { border: 0; background: none; padding: 0 4px; color: var(--accent);
 .edit-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
 .warn { color: #e03131; }
 .edit-row textarea.bases::placeholder { text-transform: none; font-family: inherit; }
+
+/* ---------- base-level sequence view ---------- */
+.seqview { position: relative; margin-top: 16px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 0 6px; animation: rise-in .24s var(--ease, ease) both; }
+.seqview-head { display: flex; align-items: baseline; gap: 12px; padding: 0 16px 8px; }
+.seqview-head h3 { margin: 0; }
+.seq-measure { position: absolute; display: inline-block; visibility: hidden; pointer-events: none; font: 13px var(--mono); white-space: pre; }
+.seq-scroll { position: relative; max-height: 440px; overflow-y: auto; overflow-x: hidden; padding: 0 16px;
+  font: 13px/17px var(--mono); }
+.seq-row { display: flex; padding: 6px 0 8px; border-bottom: 1px solid var(--surface-2); }
+.seq-row:last-child { border-bottom: 0; }
+.seq-pos { flex: 0 0 calc(var(--cw) * 8); padding-right: var(--cw); text-align: right; color: var(--muted);
+  font-variant-numeric: tabular-nums; }
+.seq-body { position: relative; flex: none; }
+.seq-cuts { position: relative; }
+.cut { position: absolute; font: 10.5px/14px system-ui, sans-serif; color: var(--muted); white-space: nowrap;
+  cursor: pointer; border-left: 1px solid currentColor; padding-left: 2px; }
+.cut.unique { color: var(--unique); }
+.cut:hover { color: var(--accent); }
+.dna { position: relative; cursor: text; user-select: none;
+  background-image: repeating-linear-gradient(to right, transparent 0 calc(var(--cw) * 10 - 1px),
+    var(--surface-2) calc(var(--cw) * 10 - 1px) calc(var(--cw) * 10)); }
+.dna > * { pointer-events: none; }
+.strand { position: relative; white-space: pre; }
+.strand.bottom { color: var(--muted); }
+.seq-sel { position: absolute; top: 0; bottom: 0; background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent); border-radius: 2px; }
+.cut-line { position: absolute; top: 0; height: 50%; border-left: 1.5px solid var(--unique); opacity: .7; }
+.aa { white-space: pre; font-weight: 600; cursor: pointer; border-radius: 3px; }
+.seq-bars { position: relative; margin-top: 3px; }
+.seq-bar { position: absolute; height: 13px; border-radius: 3px; padding: 0 4px; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; color: #fff; font: 600 10.5px/13px system-ui, sans-serif;
+  cursor: pointer; transition: box-shadow 140ms ease, filter 140ms ease; }

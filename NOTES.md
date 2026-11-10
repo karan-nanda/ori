@@ -1,6 +1,6 @@
 # Where to pick up
 
-Last updated: 2026-11-09
+Last updated: 2026-11-10
 
 ## State right now
 
@@ -10,29 +10,32 @@ Working and tested:
 - drag-to-select on the ring
 - enzymes, ORFs, primers with Tm, digest and gel
 - **editing** with annotations kept in sync, undo/redo, GenBank and FASTA export
+- **base-level sequence view** under the map: both strands, cut sites, feature bars, CDS translations.
+  Click a base, drag or Shift-click to extend. Map selections scroll it to the selection.
 
 Tests:
 - `cargo test -p ori-core`: 35 pass
-- `cargo test -p ori-app --no-default-features`: 4 pass
+- `cargo test -p ori-app --no-default-features`: 12 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
-**Nothing is committed yet.** The repo has no commits; every file is untracked. Commit before starting the next feature.
+Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
 ## Next steps (in order)
 
-1. **Base-level view.** When zoomed in, or in a panel under the map, show the A/C/G/T letters with both strands, a translation and position numbers, and let the user click or shift-click to select exact bases. Editing works today but needs precise selection.
-   - Hook it up through the existing `Sel::Region` and `ori.selection`. The edit box in `details.rs` already works on any region.
-2. **Gibson / Golden Gate assembly.** Pick a vector (opened at a site or region) and one or more inserts. Ori designs the primers with overlaps (Gibson) or BsaI/BsmBI overhangs (Golden Gate) and produces the assembled plasmid with features carried over.
+1. **Gibson / Golden Gate assembly.** Pick a vector (opened at a site or region) and one or more inserts. Ori designs the primers with overlaps (Gibson) or BsaI/BsmBI overhangs (Golden Gate) and produces the assembled plasmid with features carried over.
    - Reuse `primer::design_pcr`, `Plasmid::replace` and `enzymes::find_sites`.
-3. **SnapGene `.dna` import.** Many labs only have `.dna` files.
-4. **Linear map** for linear sequences. Today everything is drawn as a circle.
-5. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+2. **SnapGene `.dna` import.** Many labs only have `.dna` files.
+3. **Linear map** for linear sequences. Today everything is drawn as a circle.
+4. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
 
 Smaller loose ends:
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
 - The undo history stores whole plasmid copies. That's fine for plasmids, but would get heavy for 100 kb+ sequences.
 - The notice bar under the map stays until dismissed.
+- The sequence view renders every row (no virtualisation). Fine for plasmids; 100 kb+ would want it.
+- Clicking a translation selects the whole CDS. Selecting the clicked codon would be nicer.
+- `ori-core/Cargo.lock` is a stray; the workspace uses the root `Cargo.lock`.
 
 ## Running it
 
@@ -55,6 +58,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive.py` | zoom and pan frame timing |
 | `drive2.py` | fixed-size labels, drag-select |
 | `drive3.py` | edit, undo/redo, annotate, save/reopen |
+| `drive4.py` | sequence view: wrap, click/shift/drag select, map sync, delete, re-wrap |
 
 The tests use the installed Edge (`channel="msedge"`), so no browser download is needed.
 
@@ -74,10 +78,15 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
     - Highlighting is generated CSS on `data-key`.
     - Zoom is a CSS transform. `--inv` keeps labels a constant size.
   - `details.rs`: the selection card and `EditBox`.
+  - `seqview.rs`: the base-level view. `layout()` is pure and unit-tested. Everything is placed in
+    character columns via `--cw` (one monospace char in px, observed with `onresize` on a hidden span).
   - `panels.rs`: the Features, Enzymes, Primers and Digest tabs.
   - `gel.rs`: the gel image.
 
 ## Gotchas
+
+- Measure font metrics with `onresize`, not once in `onmounted`: the stylesheet can apply after mount, which gave a 1.4x-too-wide `--cw`.
+- Playwright `mouse.click` doesn't scroll. Scroll the sequence view into view before clicking bases.
 
 - In this Windows setup, bash heredocs that contain quotes or `\n` break. Write scripts to a file and run them instead.
 - gb-io keeps line breaks inside multi-line qualifiers. `clean_qualifier` in `plasmid.rs` normalises them. Without that, GenBank export doesn't re-import.

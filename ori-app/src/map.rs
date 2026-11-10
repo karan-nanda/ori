@@ -15,7 +15,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ori_core::plasmid::{Plasmid, Strand};
 
-use crate::{EnzymeFilter, Hover, Sel, feature_color, fmt_range, resolve, sel_key, use_ori, visible_features};
+use crate::{Hover, Sel, feature_color, fmt_range, resolve, sel_key, use_ori, visible_features};
 
 const W: f64 = 1000.0;
 const H: f64 = 760.0;
@@ -279,11 +279,7 @@ fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
     }
 
     // Restriction sites, labelled after features (lower priority).
-    let max_cuts = match *ori.enzyme_filter.read() {
-        EnzymeFilter::Unique => 1,
-        EnzymeFilter::UpToTwo => 2,
-        EnzymeFilter::None => 0,
-    };
+    let max_cuts = ori.enzyme_filter.read().max_cuts();
     let mut ticks = vec![];
     for (e, cuts) in sites.iter().filter(|(_, c)| !c.is_empty() && c.len() <= max_cuts) {
         for c in cuts {
@@ -724,7 +720,9 @@ fn HighlightStyle() -> Element {
         css += &format!(
             "path[data-key=\"{k}\"]{{stroke:var(--text);stroke-width:2.2}}\
              text[data-key=\"{k}\"]{{fill:var(--accent);font-weight:700}}\
-             tr[data-key=\"{k}\"]{{background:var(--accent-soft)}}"
+             tr[data-key=\"{k}\"]{{background:var(--accent-soft)}}\
+             .seq-bar[data-key=\"{k}\"]{{box-shadow:0 0 0 2px var(--text)}}\
+             .aa[data-key=\"{k}\"]{{background:var(--accent-soft)}}"
         );
     }
     if let Some(k) = hov {
@@ -732,7 +730,8 @@ fn HighlightStyle() -> Element {
             "path[data-key=\"{k}\"]{{filter:brightness(1.25) drop-shadow(0 0 3px var(--glow))}}\
              text[data-key=\"{k}\"]{{fill:var(--accent)}}\
              polyline[data-key=\"{k}\"]{{stroke:var(--accent);opacity:1}}\
-             tr[data-key=\"{k}\"]{{background:var(--surface-2)}}"
+             tr[data-key=\"{k}\"]{{background:var(--surface-2)}}\
+             .seq-bar[data-key=\"{k}\"]{{filter:brightness(1.2)}}"
         );
     }
     rsx! {
