@@ -87,7 +87,6 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
 
 - Measure font metrics with `onresize`, not once in `onmounted`: the stylesheet can apply after mount, which gave a 1.4x-too-wide `--cw`.
 - Playwright `mouse.click` doesn't scroll. Scroll the sequence view into view before clicking bases.
-
 - In this Windows setup, bash heredocs that contain quotes or `\n` break. Write scripts to a file and run them instead.
 - gb-io keeps line breaks inside multi-line qualifiers. `clean_qualifier` in `plasmid.rs` normalises them. Without that, GenBank export doesn't re-import.
 - pBR322 has both a gene and a CDS named `tet`. Anything that lists features by label should de-duplicate.
