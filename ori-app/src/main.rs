@@ -13,6 +13,7 @@ use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
+use ori_core::snapgene::{self, SavedPrimer};
 
 mod assembly_panel;
 mod details;
@@ -118,6 +119,8 @@ pub struct Ori {
     pub digest_set: Signal<Vec<&'static str>>,
     pub assembly: Signal<AssemblyState>,
     pub primer_query: Signal<String>,
+    /// Primers stored in the file we loaded (SnapGene keeps them there).
+    pub saved_primers: Signal<Vec<SavedPrimer>>,
     pub error: Signal<Option<String>>,
     /// Bumped on every load (not on edits): keys the map so edits keep zoom.
     pub doc: Signal<u64>,
@@ -135,7 +138,20 @@ pub struct Ori {
 impl Ori {
     pub fn load(mut self, data: &[u8], name: &str) {
         match Plasmid::parse(data, name) {
-            Ok(p) => self.open(p, false, None),
+            Ok(p) => {
+                // A SnapGene file also carries the primers the author saved,
+                // which `open` would otherwise clear.
+                let primers = snapgene::saved_primers(data);
+                let notice = snapgene::is_snapgene(data).then(|| {
+                    let mut s = format!("Imported {name} from SnapGene · {} feature(s)", p.features.len());
+                    if !primers.is_empty() {
+                        s += &format!(" · {} saved primer(s)", primers.len());
+                    }
+                    s
+                });
+                self.open(p, false, notice);
+                self.saved_primers.set(primers);
+            }
             Err(e) => self.error.set(Some(format!("Couldn't open {name}: {e}"))),
         }
     }
@@ -149,6 +165,7 @@ impl Ori {
         self.hover.set(None);
         self.digest_set.set(vec![]);
         self.primer_query.set(String::new());
+        self.saved_primers.set(vec![]);
         self.error.set(None);
         self.undo.set(vec![]);
         self.redo.set(vec![]);
@@ -411,6 +428,7 @@ fn App() -> Element {
         digest_set: Signal::new(vec![]),
         assembly: Signal::new(AssemblyState::default()),
         primer_query,
+        saved_primers: Signal::new(vec![]),
         error: Signal::new(None),
         doc: Signal::new(0),
         undo: Signal::new(vec![]),
@@ -580,7 +598,7 @@ fn OpenButton() -> Element {
             "Open file…"
             input {
                 r#type: "file",
-                accept: ".gb,.gbk,.genbank,.gbff,.ape,.fa,.fasta,.fna,.fas,.txt,.seq",
+                accept: ".dna,.gb,.gbk,.genbank,.gbff,.ape,.fa,.fasta,.fna,.fas,.txt,.seq",
                 style: "display:none",
                 onchange: move |e| {
                     let files = e.files();
@@ -606,7 +624,7 @@ fn Welcome() -> Element {
         div { class: "welcome",
             h1 { "Plasmid maps, digests and primers." }
             p { class: "lede",
-                "Drop a GenBank or FASTA file anywhere on this page. Everything runs in your browser: your sequences never leave your computer."
+                "Drop a SnapGene (.dna), GenBank or FASTA file anywhere on this page. Everything runs in your browser: your sequences never leave your computer."
             }
             div { class: "welcome-actions",
                 OpenButton {}

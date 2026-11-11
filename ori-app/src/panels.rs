@@ -304,7 +304,43 @@ fn PrimersPanel() -> Element {
         }
     };
 
+    let saved = ori.saved_primers.read().clone();
+
     rsx! {
+        if !saved.is_empty() {
+            h3 { "Primers in this file" }
+            p { class: "muted small-text", "Saved with the file. Click one to see where it binds." }
+            table { class: "list",
+                tbody {
+                    for (i , pr) in saved.iter().enumerate() {
+                        {
+                            let seq = String::from_utf8_lossy(&pr.seq).into_owned();
+                            let tm = primer::tm(&pr.seq, cond);
+                            let (name, nt, tip) = (pr.name.clone(), pr.seq.len(), pr.description.clone());
+                            let pick = seq.clone();
+                            rsx! {
+                                tr {
+                                    key: "{i}",
+                                    title: "{tip}",
+                                    class: if seq == query { "active" } else { "" },
+                                    onclick: move |_| ori.primer_query.set(pick.clone()),
+                                    td { class: "name", "{name}" }
+                                    td { class: "mono small-text", "{seq}" }
+                                    td { class: "num", "{nt} nt" }
+                                    td { class: "num muted",
+                                        match tm {
+                                            Some(t) => rsx! { "Tm {t:.0} °C" },
+                                            None => rsx! {},
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         h3 { "Primer check" }
         p { class: "muted small-text",
             "Paste a primer to get its Tm and see where it binds (the 3′-most 15 nt must match; 5′ tails are fine)."

@@ -75,11 +75,14 @@ impl Plasmid {
         if f.strand == Strand::Reverse { dna::revcomp(&s) } else { s }
     }
 
-    /// Auto-detect GenBank / FASTA / raw sequence.
+    /// Auto-detect SnapGene / GenBank / FASTA / raw sequence.
     pub fn parse(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
         let text_start = data.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
         let head = &data[text_start..];
-        if head.starts_with(b"LOCUS") {
+        if crate::snapgene::is_snapgene(data) {
+            // Binary, so it's sniffed before any leading whitespace is skipped.
+            crate::snapgene::parse(data, fallback_name)
+        } else if head.starts_with(b"LOCUS") {
             Self::from_genbank(data)
         } else if head.starts_with(b">") {
             Self::from_fasta(data, fallback_name)
@@ -171,7 +174,7 @@ pub fn region_len(n: usize, circular: bool, start: usize, end: usize) -> usize {
     }
 }
 
-fn validate_seq(seq: &[u8]) -> Result<(), LoadError> {
+pub(crate) fn validate_seq(seq: &[u8]) -> Result<(), LoadError> {
     if seq.is_empty() {
         return Err(LoadError("no sequence found".into()));
     }
@@ -197,7 +200,7 @@ fn strand_of(loc: &Location) -> Strand {
 
 /// Multi-line qualifier values arrive with their line breaks; protein
 /// translations lose all whitespace, everything else collapses to single spaces.
-fn clean_qualifier(key: &str, v: &str) -> String {
+pub(crate) fn clean_qualifier(key: &str, v: &str) -> String {
     if key == "translation" {
         v.chars().filter(|c| !c.is_whitespace()).collect()
     } else {
@@ -206,7 +209,7 @@ fn clean_qualifier(key: &str, v: &str) -> String {
 }
 
 /// Pick a human-friendly label, in the order most tools use.
-fn feature_label(kind: &str, quals: &[(String, String)]) -> String {
+pub(crate) fn feature_label(kind: &str, quals: &[(String, String)]) -> String {
     for key in ["label", "gene", "product", "standard_name", "note", "bound_moiety"] {
         if let Some((_, v)) = quals.iter().find(|(k, v)| k == key && !v.is_empty()) {
             let v = v.split_whitespace().collect::<Vec<_>>().join(" ");

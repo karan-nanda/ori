@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 gb-io = "0.9"
+quick-xml = { version = "0.39", default-features = false }

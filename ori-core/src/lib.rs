@@ -11,3 +11,4 @@ pub mod genbank;
 pub mod orf;
 pub mod plasmid;
 pub mod primer;
+pub mod snapgene;

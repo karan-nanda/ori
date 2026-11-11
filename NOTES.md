@@ -15,9 +15,12 @@ Working and tested:
 - **Gibson / Golden Gate assembly**: stage fragments, design the primers, check the junctions,
   and open the assembled plasmid. Staged fragments survive opening another file, so pieces from
   several plasmids can be combined.
+- **SnapGene `.dna` import**: features (including ones through the origin), the description, and
+  the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
+  GenBank and FASTA.
 
 Tests:
-- `cargo test -p ori-core`: 48 pass
+- `cargo test -p ori-core`: 55 pass
 - `cargo test -p ori-app --no-default-features`: 12 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -25,11 +28,11 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 ## Next steps (in order)
 
-1. **SnapGene `.dna` import.** Many labs only have `.dna` files.
-2. **Linear map** for linear sequences. Today everything is drawn as a circle.
-3. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+1. **Linear map** for linear sequences. Today everything is drawn as a circle, and `.dna` files
+   are often linear, so this matters more now.
+2. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
-4. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
+3. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
    stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
    warning; domestication (removing internal type IIS sites by silent mutation).
 
@@ -43,6 +46,11 @@ Smaller loose ends:
 - GenBank export truncates the LOCUS name to 16 characters, so `SYNPBR322_assembly` reopens as
   `SYNPBR322_assemb`. That matches the strict spec, but most tools now allow longer names.
 - Assembly always puts the fragments in the staged order; there's no "find the best order" step.
+- A SnapGene feature with no `directionality` imports as `Strand::None` and draws as a blunt arc,
+  but GenBank can't say "no strand" (a plain location means the top strand), so it comes back as
+  forward after an export and re-import. That's the format, not a bug.
+- Only the first 4 of the ~20 SnapGene packet types are read. Alignments, the edit history and
+  custom enzyme sets are skipped, and several of those are xz-compressed if they're ever wanted.
 
 ## Running it
 
@@ -67,8 +75,20 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive3.py` | edit, undo/redo, annotate, save/reopen |
 | `drive4.py` | sequence view: wrap, click/shift/drag select, map sync, delete, re-wrap |
 | `drive5.py` | assembly: stage fragments, Gibson + Golden Gate, build and round-trip |
+| `drive6.py` | SnapGene import: features, saved primers, GenBank round-trip |
 
 The tests use the installed Edge (`channel="msedge"`), so no browser download is needed.
+
+The `.dna` reader has one more check, which needs the network but not the browser:
+
+```sh
+python tools/snapgene_check.py
+```
+
+It downloads files SnapGene itself wrote (the fixtures Biopython uses) and asserts what Ori makes
+of them. The unit tests build their own `.dna` files, so on their own they only prove the reader
+agrees with the writer in its own test module. Nothing is vendored into the repo.
+`cargo run -p ori-core --example dump -- file.dna` prints one file the same way, for reading by eye.
 
 ## How the code is laid out
 
@@ -77,6 +97,9 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
   - `assembly.rs`: Gibson / Golden Gate. `design()` is pure: fragments in, assembled plasmid +
     primers + junction warnings out. Both methods assemble to the plain concatenation of the
     fragments; only the junction chemistry differs. The module header explains the primer tails.
+  - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
+    here. The module header documents the packet layout and the two awkward parts: qualifier text
+    is HTML inside XML, and a feature through the origin is a descending range.
   - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`
   - `genbank.rs`: export
   - also `enzymes`, `orf`, `primer`, `digest`, `dna`
@@ -106,3 +129,8 @@ The tests use the installed Edge (`channel="msedge"`), so no browser download is
 - In this Windows setup, bash heredocs that contain quotes or `\n` break. Write scripts to a file and run them instead.
 - gb-io keeps line breaks inside multi-line qualifiers. `clean_qualifier` in `plasmid.rs` normalises them. Without that, GenBank export doesn't re-import.
 - pBR322 has both a gene and a CDS named `tet`. Anything that lists features by label should de-duplicate.
+- quick-xml emits `&lt;` and friends as their own `Event::GeneralRef`, which splits the text
+  around them. Element text has to be accumulated across events, or you get only the first piece.
+- Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
+  one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
+  it to be visible.
