@@ -334,19 +334,21 @@ pub fn resolve(p: &Plasmid, sel: &Sel) -> Option<Region> {
     }
 }
 
-/// Fill colour by feature kind. One hue per role, all at a similar lightness
-/// so no single feature shouts on the map, and all legible on either theme.
+/// Fill colour by feature kind. One hue per role, held to a narrow band of
+/// lightness and saturation so no single feature shouts on the map and white
+/// label text stays readable on all of them. Deliberately muted, like an
+/// annotated figure in a paper rather than a set of UI accent colours.
 pub fn feature_color(kind: &str) -> &'static str {
     match kind {
-        "CDS" | "gene" | "mRNA" => "#3b82f6",
-        "promoter" | "regulatory" | "enhancer" => "#10b981",
-        "terminator" | "polyA_signal" => "#ef4444",
-        "rep_origin" | "oriT" => "#f59e0b",
-        "primer_bind" => "#92400e",
-        "protein_bind" | "misc_binding" | "RBS" => "#06b6d4",
-        "repeat_region" | "LTR" | "mobile_element" => "#a855f7",
-        "sig_peptide" | "mat_peptide" => "#6366f1",
-        _ => "#94a3b8",
+        "CDS" | "gene" | "mRNA" => "#4878a6",                        // dusty blue
+        "promoter" | "regulatory" | "enhancer" => "#4f8a5b",         // sage
+        "terminator" | "polyA_signal" => "#a8503c",                  // brick
+        "rep_origin" | "oriT" => "#b4842c",                          // ochre
+        "primer_bind" => "#6f5b45",                                   // taupe
+        "protein_bind" | "misc_binding" | "RBS" => "#3f8481",        // teal
+        "repeat_region" | "LTR" | "mobile_element" => "#86568f",     // plum
+        "sig_peptide" | "mat_peptide" => "#6a6fa0",                  // slate violet
+        _ => "#8d887c",                                               // warm grey
     }
 }
 
@@ -663,16 +665,16 @@ fn Welcome() -> Element {
             div { class: "welcome-features",
                 for (title , body) in [
                     (
-                        "Reads your files",
-                        "SnapGene .dna, GenBank and FASTA — features through the origin, saved primers and topology included.",
+                        "Files",
+                        "SnapGene .dna, GenBank and FASTA, including features that run through the origin, saved primers and topology.",
                     ),
                     (
-                        "Map and sequence",
-                        "A circular or linear map beside the bases themselves: both strands, cut sites and translations, in step with each other.",
+                        "Map and bases",
+                        "A circular or linear map above the sequence itself: both strands, cut sites and translations, kept in step.",
                     ),
                     (
-                        "Design the next construct",
-                        "Enzymes, ORFs, primer Tm and digests, then Gibson or Golden Gate assembly with the junctions checked and internal sites mutated away.",
+                        "Cloning",
+                        "Enzymes, ORFs, primer Tm, digests, and Gibson or Golden Gate assembly with the junctions checked.",
                     ),
                 ]
                 {

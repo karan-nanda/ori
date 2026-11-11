@@ -163,25 +163,36 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
 ## How it looks
 
 `ori-app/assets/main.css` is the whole design system; there is no CSS framework and no webfont
-(the stack is system UI, so nothing is fetched at runtime).
+(the stacks are system UI, system mono and a system serif, so nothing is fetched at runtime).
+
+The look is deliberately plain: warm paper, dark ink, hairline rules, square-ish corners and a
+single deep-green accent. The map is the only place colour belongs, so the chrome around it has
+no gradients, no translucency and no shadows except on the tooltip, which is the one thing that
+really floats. If you are tempted to add a soft-shadowed card or a gradient button, don't — that
+is the house style of every generated dashboard, and it is what this was redesigned away from.
 
 - Everything derives from the tokens at the top: three surface levels, one hairline `--border`,
-  four shadows, and an indigo→violet accent pair used for primary buttons, the active tab, the
-  selection wedge and the brand mark. The dark theme redefines the same names under
-  `prefers-color-scheme`, so nothing below the token block mentions a colour twice.
+  and one accent used for primary buttons, the active tab, the selection wedge and links. The
+  dark theme redefines the same names under `prefers-color-scheme` (warm charcoal, not blue-
+  black), so nothing below the token block mentions a colour twice.
 - `color-scheme` and `accent-color` are set on `:root`, which is what makes the native select,
   radios, checkboxes and scrollbars follow the theme.
-- Depth comes from shadows, not borders. Cards are `--radius` (14px) with `--shadow-md`; the top
-  bar and the zoom pill are translucent with `backdrop-filter`. The frame timing test (`drive.py`)
-  still reports a locked 16.7 ms during zoom and pan, so the blur isn't on the hot path.
+- Separation comes from 1px rules and the surface steps, not from shadows. `--shadow-xs/sm/md`
+  are all `none`; they are kept only so the token names still resolve.
+- `--serif` is used for exactly three things: the wordmark, the welcome headline and the details
+  heading. It is what keeps the app from reading as a default system-font template. Don't spread
+  it into body copy.
+- Section headings (`h3`) are ink-coloured with a rule under them, not grey uppercase micro-type.
+- Motion is only for things that actually move: the zoom/pan transform, the selection wedge, and
+  one fade on the map's first paint. Panels, cards and buttons have no entrance animation and
+  don't lift on hover. The frame timing test (`drive.py`) reports zero frames over 33 ms.
 - Feature arc colours live in `feature_color()` in `main.rs`, not in the CSS: one hue per role,
-  all at a similar lightness so no feature shouts, and all legible on either theme. The ORF
-  lavender is repeated in the panel swatch in `panels.rs` — change both together.
+  held to a narrow band of lightness and saturation (dusty blue, sage, brick, ochre, taupe, teal,
+  plum, slate) so white label text stays readable on all of them. They are muted on purpose —
+  the Tailwind-default blue/green/red/amber set they replaced was the loudest thing on screen.
+  The ORF grey-violet is repeated in the panel swatch in `panels.rs` — change both together.
 - `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
   carries a `title`, which is where the full text went; keep that up if you add a name column.
-- The welcome screen's ring is two pseudo-elements on `.welcome` (a backbone plus conic-gradient
-  arcs masked to a ring). Decorative, and only drawn above 1320px where there is room beside the
-  hero.
 
 ## Gotchas
 

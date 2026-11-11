@@ -150,7 +150,7 @@ fn FeaturesPanel() -> Element {
                                     ori.select(Sel::Orf(o));
                                 },
                                 td {
-                                    span { class: "swatch", style: "background:#a5b4fc" }
+                                    span { class: "swatch", style: "background:#8b8fb0" }
                                 }
                                 td { class: "name", "ORF" }
                                 td { class: "num", "{range}" }
