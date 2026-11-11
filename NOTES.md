@@ -5,9 +5,11 @@ Last updated: 2026-11-10
 ## State right now
 
 Working and tested:
-- circular map with fluid zoom and pan (60 fps)
+- **map as a circle or a straight line**, with fluid zoom and pan (60 fps). A linear molecule
+  opens as a line and a circular one as a ring; the toggle in the map's corner overrides either.
+  Unrolling a circular plasmid splits features through the origin into a piece at each end.
 - fixed-size labels
-- drag-to-select on the ring
+- drag-to-select, in either view
 - enzymes, ORFs, primers with Tm, digest and gel
 - **editing** with annotations kept in sync, undo/redo, GenBank and FASTA export
 - **base-level sequence view** under the map: both strands, cut sites, feature bars, CDS translations.
@@ -21,18 +23,16 @@ Working and tested:
 
 Tests:
 - `cargo test -p ori-core`: 55 pass
-- `cargo test -p ori-app --no-default-features`: 12 pass
+- `cargo test -p ori-app --no-default-features`: 19 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
 ## Next steps (in order)
 
-1. **Linear map** for linear sequences. Today everything is drawn as a circle, and `.dna` files
-   are often linear, so this matters more now.
-2. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
-3. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
+2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
    stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
    warning; domestication (removing internal type IIS sites by silent mutation).
 
@@ -49,6 +49,11 @@ Smaller loose ends:
 - A SnapGene feature with no `directionality` imports as `Strand::None` and draws as a blunt arc,
   but GenBank can't say "no strand" (a plain location means the top strand), so it comes back as
   forward after an export and re-import. That's the format, not a bug.
+- The line view caps labels at 10 rows a side (`MAX_LABEL_ROWS`); past that they're dropped, the
+  same way the ring drops labels that won't fit down its sides.
+- ORFs have no labels in either view, only bars.
+- A long sequence on one line is heavily compressed. Zoom works, but there's no "wrap the line
+  over several rows" view like the base-level one.
 - Only the first 4 of the ~20 SnapGene packet types are read. Alignments, the edit history and
   custom enzyme sets are skipped, and several of those are xz-compressed if they're ever wanted.
 
@@ -76,6 +81,9 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive4.py` | sequence view: wrap, click/shift/drag select, map sync, delete, re-wrap |
 | `drive5.py` | assembly: stage fragments, Gibson + Golden Gate, build and round-trip |
 | `drive6.py` | SnapGene import: features, saved primers, GenBank round-trip |
+| `drive7.py` | the line view: topology on open, the toggle, split features, drag-select |
+
+`mkdna.py` beside them builds a SnapGene file, so those two tests need no network.
 
 The tests use the installed Edge (`channel="msedge"`), so no browser download is needed.
 
@@ -108,7 +116,13 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `main.rs`: the `Ori` context. Signals hold state, and memos compute sites, ORFs and primer hits.
     - `ori.edit()` and `ori.annotate()` are the only ways the plasmid changes. Each pushes an undo step.
     - `doc` is bumped only on load. It keys the map, so edits keep the zoom.
-  - `map.rs`: the SVG map. Geometry is memoized and ignores hover, selection and zoom.
+  - `map.rs`: the SVG map, as a ring or a line. Geometry is memoized and ignores hover,
+    selection and zoom.
+    - A `Frame` decides whether a base becomes an angle or an x, and everything else — drag,
+      zoom, highlight, tooltip — is written once against that rather than twice.
+    - Offsets from the backbone are signed: + is outward on the ring and upward on the line.
+    - The ring fills a fixed square canvas; the line sets the viewBox to fit its content, so a
+      sequence with few labels doesn't sit in a tall empty box.
     - Highlighting is generated CSS on `data-key`.
     - Zoom is a CSS transform. `--inv` keeps labels a constant size.
   - `details.rs`: the selection card and `EditBox`.

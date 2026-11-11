@@ -116,6 +116,9 @@ pub struct Ori {
     pub show_orfs: Signal<bool>,
     pub min_orf_aa: Signal<usize>,
     pub show_small: Signal<bool>,
+    /// Draw the sequence as a line rather than a ring. Set from the file's
+    /// topology on load, then the map's toggle takes over.
+    pub linear_view: Signal<bool>,
     pub digest_set: Signal<Vec<&'static str>>,
     pub assembly: Signal<AssemblyState>,
     pub primer_query: Signal<String>,
@@ -160,6 +163,7 @@ impl Ori {
     /// saved, so it starts dirty. Staged assembly fragments are kept: that's
     /// how a fragment from one file gets combined with another.
     pub fn open(mut self, p: Plasmid, dirty: bool, notice: Option<String>) {
+        self.linear_view.set(!p.circular);
         self.plasmid.set(Some(Rc::new(p)));
         self.selection.set(None);
         self.hover.set(None);
@@ -429,6 +433,7 @@ fn App() -> Element {
         assembly: Signal::new(AssemblyState::default()),
         primer_query,
         saved_primers: Signal::new(vec![]),
+        linear_view: Signal::new(false),
         error: Signal::new(None),
         doc: Signal::new(0),
         undo: Signal::new(vec![]),

@@ -64,6 +64,7 @@ button:disabled { opacity: .5; cursor: default; }
   border-radius: 12px; display: block; user-select: none; }
 .backbone { fill: none; stroke: var(--backbone); stroke-width: 1.6; }
 .backbone.inner { stroke-width: .8; }
+.backbone.line { stroke-width: 2; stroke-linecap: round; }
 .ruler { fill: none; stroke: var(--border); }
 .ruler-tick { stroke: var(--muted); }
 .ruler-label { fill: var(--muted); font-size: 10px; }
@@ -185,6 +186,7 @@ table.list tbody tr { transition: background-color 140ms ease; }
 .zoom-controls button { border: 0; padding: 4px 10px; min-width: 32px; font-variant-numeric: tabular-nums; transition: background-color 120ms ease; }
 .zoom-controls button:hover { background: var(--surface-2); }
 .zoom-controls button.dim { color: var(--muted); }
+.zoom-controls button.view-toggle { font-size: 15px; line-height: 1; }
 .map-hint { position: absolute; left: 14px; bottom: 6px; margin: 0; font-size: 11.5px; pointer-events: none; }
 
 /* Panels and cards ease in when they change. */

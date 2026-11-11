@@ -101,7 +101,7 @@ pub fn parse(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
     let n = seq.len();
 
     let features = match features_xml {
-        Some(xml) => read_features(xml, n)?,
+        Some(xml) => read_features(xml, n, circular)?,
         None => vec![],
     };
     let description = match notes_xml {
@@ -132,7 +132,7 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
 
 /// `<Features>` → Ori features. Segments are 1-based inclusive, and descending
 /// when the feature runs through the origin.
-fn read_features(xml: &[u8], n: usize) -> Result<Vec<Feature>, LoadError> {
+fn read_features(xml: &[u8], n: usize, circular: bool) -> Result<Vec<Feature>, LoadError> {
     let mut rd = Reader::from_reader(xml);
     let mut out: Vec<Feature> = Vec::new();
     // The feature being built: kind, name, strand, segment bounds, qualifiers.
@@ -151,7 +151,7 @@ fn read_features(xml: &[u8], n: usize) -> Result<Vec<Feature>, LoadError> {
             Event::Empty(e) => (e, true),
             Event::End(e) if e.local_name().as_ref() == b"Feature" => {
                 if open {
-                    if let Some((start, end)) = bounds(&segs, n) {
+                    if let Some((start, end)) = bounds(&segs, n, circular) {
                         quals.retain(|(k, _)| k != "label");
                         let label = if name.is_empty() { feature_label(&kind, &quals) } else { name.clone() };
                         let mut qualifiers = vec![("label".to_string(), label.clone())];
@@ -238,8 +238,10 @@ fn read_features(xml: &[u8], n: usize) -> Result<Vec<Feature>, LoadError> {
 /// One segment is used as it stands, so a descending (origin-crossing) range
 /// survives. Several segments are a join, and like GenBank's `join(..)` Ori
 /// keeps only the outer bounds.
-fn bounds(segs: &[(usize, usize)], n: usize) -> Option<(usize, usize)> {
-    let fits = |&(s, e): &(usize, usize)| s < n && e <= n;
+fn bounds(segs: &[(usize, usize)], n: usize, circular: bool) -> Option<(usize, usize)> {
+    // A descending range means "through the origin", which a linear molecule
+    // doesn't have. Such a feature is dropped rather than kept as an empty one.
+    let fits = |&(s, e): &(usize, usize)| s < n && e <= n && (circular || s < e);
     match segs {
         [] => None,
         [one] => fits(one).then_some(*one),
@@ -470,12 +472,19 @@ mod tests {
         let f = "<Features>\
             <Feature name=\"past the end\" type=\"misc_feature\"><Segment range=\"5-99\"/></Feature>\
             <Feature name=\"no segments\" type=\"misc_feature\"/>\
+            <Feature name=\"wraps, with nothing to wrap round\" type=\"misc_feature\"><Segment range=\"9-3\"/></Feature>\
             <Feature name=\"ok\" type=\"misc_feature\"><Segment range=\"1-4\"/></Feature>\
           </Features>";
         let p = parse(&build("acgtacgtacgt", false, f, "<Notes/>"), "x").unwrap();
         assert!(!p.circular);
         assert_eq!(p.features.len(), 1);
         assert_eq!((p.features[0].label.as_str(), p.features[0].start, p.features[0].end), ("ok", 0, 4));
+
+        // The same descending range is a real feature on a circular molecule.
+        let q = parse(&build("acgtacgtacgt", true, f, "<Notes/>"), "x").unwrap();
+        assert_eq!(q.features.len(), 2);
+        assert_eq!((q.features[0].start, q.features[0].end), (8, 3));
+        assert_eq!(q.region_len(8, 3), 7);
     }
 
     #[test]

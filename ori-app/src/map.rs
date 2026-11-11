@@ -1,4 +1,10 @@
-//! Circular plasmid map rendered as SVG.
+//! Plasmid map rendered as SVG, as a circle or as a straight line.
+//!
+//! Both views share everything except the geometry: a [`Frame`] decides
+//! whether a base position becomes an angle on a ring or an x on a line, and
+//! the drag, zoom, highlight and tooltip code below is written once against
+//! that. A linear molecule opens as a line and a circular one as a ring, and
+//! the toggle in the corner overrides it either way.
 //!
 //! Rendering is split so that frequent interactions stay cheap:
 //! - `Geometry` (every path, label and tick) is computed in a memo that only
@@ -64,10 +70,88 @@ fn arc_shape(a0: f64, a1: f64, r: f64, w: f64, strand: Strand) -> String {
     d + "Z"
 }
 
-/// Spans in unwrapped bp: (start, start + len).
-fn span(p: &Plasmid, start: usize, end: usize) -> (f64, f64) {
-    let len = if start == end && p.circular { p.len() } else { p.region_len(start, end) };
-    (start as f64, (start + len) as f64)
+// ---- The straight-line view ---------------------------------------------
+
+const LX0: f64 = 70.0;
+const LX1: f64 = 930.0;
+const LY: f64 = 380.0;
+
+/// How a base position is placed: around a ring, or along a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    Circular,
+    Linear,
+}
+
+fn x_of(pos: f64, n: f64) -> f64 {
+    LX0 + (LX1 - LX0) * pos / n
+}
+
+/// Rectangle from `x0` to `x1` centred on `y`, with an arrow head on the
+/// leading end for stranded features. The line counterpart of `arc_shape`.
+fn bar_shape(x0: f64, x1: f64, y: f64, w: f64, strand: Strand) -> String {
+    let (top, bot) = (y - w / 2.0, y + w / 2.0);
+    let head = 7.0f64.min((x1 - x0) * 0.6).max(0.0);
+    let (hf, hr) = (x1 - head, x0 + head);
+    match strand {
+        Strand::Forward => {
+            format!("M {x0:.2} {top:.2} L {hf:.2} {top:.2} L {x1:.2} {y:.2} L {hf:.2} {bot:.2} L {x0:.2} {bot:.2} Z")
+        }
+        Strand::Reverse => {
+            format!("M {x1:.2} {top:.2} L {hr:.2} {top:.2} L {x0:.2} {y:.2} L {hr:.2} {bot:.2} L {x1:.2} {bot:.2} Z")
+        }
+        Strand::None => format!("M {x0:.2} {top:.2} L {x1:.2} {top:.2} L {x1:.2} {bot:.2} L {x0:.2} {bot:.2} Z"),
+    }
+}
+
+/// A region as spans in unwrapped bp. One span on a ring, where going past
+/// the end simply comes round again; two on a line, because a circular
+/// feature through bp 1 has to be drawn as a piece at each end.
+fn pieces(p: &Plasmid, frame: Frame, start: usize, end: usize) -> Vec<(f64, f64)> {
+    let n = p.len();
+    let len = if start == end && p.circular { n } else { p.region_len(start, end) };
+    if frame == Frame::Linear && start + len > n {
+        vec![(start as f64, n as f64), (0.0, (start + len - n) as f64)]
+    } else {
+        vec![(start as f64, (start + len) as f64)]
+    }
+}
+
+/// Only one piece of a split feature carries the arrow head: the one holding
+/// the 3′ end. The rest are drawn blunt.
+fn piece_strand(strand: Strand, i: usize, total: usize) -> Strand {
+    match strand {
+        _ if total == 1 => strand,
+        Strand::Forward if i + 1 == total => Strand::Forward,
+        Strand::Reverse if i == 0 => Strand::Reverse,
+        _ => Strand::None,
+    }
+}
+
+/// One feature bar or arc. `off` is the signed distance from the backbone:
+/// outward on the ring, upward on the line.
+fn shape(frame: Frame, sp: (f64, f64), n: f64, off: f64, w: f64, strand: Strand) -> String {
+    match frame {
+        Frame::Circular => arc_shape(ang(sp.0, n), ang(sp.1, n), R + off, w, strand),
+        Frame::Linear => bar_shape(x_of(sp.0, n), x_of(sp.1, n), LY - off, w, strand),
+    }
+}
+
+/// Where a label's leader starts, and the unit vector it leaves along.
+fn anchor(frame: Frame, at: f64, n: f64, off: f64) -> (f64, f64, f64, f64) {
+    match frame {
+        Frame::Circular => {
+            let a = ang(at, n);
+            let (x, y) = pt(a, R + off);
+            (x, y, a.cos(), a.sin())
+        }
+        Frame::Linear => (x_of(at, n), LY - off, 0.0, if off >= 0.0 { -1.0 } else { 1.0 }),
+    }
+}
+
+/// Rough width of a label in map units, for packing them into rows.
+fn text_w(s: &str) -> f64 {
+    6.3 * s.chars().count() as f64 + 8.0
 }
 
 fn overlaps(a: (f64, f64), b: (f64, f64), n: f64) -> bool {
@@ -113,8 +197,12 @@ struct Shape {
 
 #[derive(Clone, PartialEq)]
 struct Label {
-    angle: f64,
-    r_anchor: f64,
+    /// Where the leader starts, on the edge of the shape.
+    ax: f64,
+    ay: f64,
+    /// Unit vector the leader leaves along (radial, or straight up/down).
+    dx: f64,
+    dy: f64,
     text: String,
     class: &'static str,
     key: String,
@@ -126,7 +214,7 @@ struct Label {
 struct Placed {
     x: f64,
     y: f64,
-    right: bool,
+    anchor: &'static str,
     leader: String,
     label: Label,
 }
@@ -140,9 +228,9 @@ fn layout_labels(labels: Vec<Label>, r_label: f64) -> Vec<Placed> {
         // Labels arrive in priority order; drop overflow before layout.
         let mut side: Vec<(f64, Label)> = labels
             .iter()
-            .filter(|l| (l.angle.cos() >= 0.0) == right)
+            .filter(|l| (l.dx >= 0.0) == right)
             .take(max_per_side)
-            .map(|l| (pt(l.angle, r_label).1, l.clone()))
+            .map(|l| (CY + r_label * l.dy, l.clone()))
             .collect();
         side.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut ys: Vec<f64> = side.iter().map(|s| s.0).collect();
@@ -159,10 +247,65 @@ fn layout_labels(labels: Vec<Label>, r_label: f64) -> Vec<Placed> {
             let dy = y - CY;
             let dx = (r_label * r_label - dy * dy).max(0.0).sqrt().max(40.0);
             let x = if right { CX + dx } else { CX - dx };
-            let (ax, ay) = pt(l.angle, l.r_anchor);
-            let (ex, ey) = pt(l.angle, l.r_anchor + 12.0);
+            let (ex, ey) = (l.ax + 12.0 * l.dx, l.ay + 12.0 * l.dy);
             let lx = if right { x - 3.0 } else { x + 3.0 };
-            out.push(Placed { x, y, right, leader: format!("{ax:.1},{ay:.1} {ex:.1},{ey:.1} {lx:.1},{y:.1}"), label: l });
+            let leader = format!("{:.1},{:.1} {ex:.1},{ey:.1} {lx:.1},{y:.1}", l.ax, l.ay);
+            out.push(Placed { x, y, anchor: if right { "start" } else { "end" }, leader, label: l });
+        }
+    }
+    out
+}
+
+/// Greedy row packing: the first row where this box touches nothing already
+/// placed. Used to stack labels above and below the line.
+fn pack_rows(boxes: &[(f64, f64)]) -> Vec<usize> {
+    let mut rows: Vec<Vec<(f64, f64)>> = vec![];
+    let mut out = vec![0; boxes.len()];
+    for (i, b) in boxes.iter().enumerate() {
+        let row = rows.iter().position(|r| r.iter().all(|o| b.1 <= o.0 || o.1 <= b.0)).unwrap_or_else(|| {
+            rows.push(vec![]);
+            rows.len() - 1
+        });
+        rows[row].push(*b);
+        out[i] = row;
+    }
+    out
+}
+
+/// At most this many rows of labels on each side of the line. The canvas
+/// grows to fit them, so the cap is only there to stop a heavily annotated
+/// sequence from turning the map into a wall of text.
+const MAX_LABEL_ROWS: usize = 10;
+
+/// Labels for the line view: centred over what they point at, stacked into
+/// rows away from the backbone. `top` and `bottom` are the edges of the
+/// drawing, which the first row of labels clears.
+fn layout_linear_labels(labels: Vec<Label>, top: f64, bottom: f64) -> Vec<Placed> {
+    let mut out = vec![];
+    for above in [true, false] {
+        let edge = if above { top } else { bottom };
+        // Labels arrive in priority order, so packing in that order keeps the
+        // important ones closest to the backbone.
+        let side: Vec<&Label> = labels.iter().filter(|l| (l.dy < 0.0) == above).collect();
+        let boxes: Vec<(f64, f64)> = side
+            .iter()
+            .map(|l| {
+                let w = text_w(&l.text);
+                let x = l.ax.clamp(4.0 + w / 2.0, W - 4.0 - w / 2.0);
+                (x - w / 2.0, x + w / 2.0)
+            })
+            .collect();
+        for ((l, b), row) in side.iter().zip(&boxes).zip(pack_rows(&boxes)) {
+            if row >= MAX_LABEL_ROWS {
+                continue;
+            }
+            let x = (b.0 + b.1) / 2.0;
+            let step = 14.0 + LABEL_GAP * row as f64;
+            let y = if above { edge - step } else { edge + step };
+            let (ex, ey) = (l.ax, l.ay + if above { -6.0 } else { 6.0 });
+            let ly = if above { y + 5.0 } else { y - 5.0 };
+            let leader = format!("{:.1},{:.1} {ex:.1},{ey:.1} {x:.1},{ly:.1}", l.ax, l.ay);
+            out.push(Placed { x, y, anchor: "middle", leader, label: (*l).clone() });
         }
     }
     out
@@ -172,15 +315,43 @@ fn layout_labels(labels: Vec<Label>, r_label: f64) -> Vec<Placed> {
 #[derive(PartialEq)]
 struct Geometry {
     plasmid_key: String,
+    frame: Frame,
     shapes: Vec<Shape>,
     ticks: Vec<String>,
     placed: Vec<Placed>,
-    ruler_r: f64,
-    inner: f64,
-    outer: f64,
+    /// Radius of the ruler on the ring, or its y on the line.
+    ruler: f64,
+    /// Where the name, length and topology go: (x, y, text-anchor).
+    name_pos: (f64, f64, &'static str),
+    /// The SVG viewBox as (y origin, height). The ring always fills the
+    /// square canvas; the line only takes the height its content needs, so
+    /// the map doesn't sit in a tall empty box.
+    vb: (f64, f64),
+    /// The far edge of the forward side, and of the reverse side: the largest
+    /// and smallest radius on the ring, the smallest and largest y on the line.
+    fwd_edge: f64,
+    rev_edge: f64,
     name: String,
     length: String,
     topo: &'static str,
+}
+
+impl Geometry {
+    /// Is this point on the DNA (so a press there starts a selection)?
+    fn on_dna(&self, mx: f64, my: f64) -> bool {
+        match self.frame {
+            Frame::Circular => {
+                let r = ((mx - CX).powi(2) + (my - CY).powi(2)).sqrt();
+                r >= self.rev_edge - 6.0 && r <= self.fwd_edge + 6.0
+            }
+            Frame::Linear => {
+                my >= self.fwd_edge - 6.0
+                    && my <= self.rev_edge + 6.0
+                    && mx >= LX0 - 6.0
+                    && mx <= LX1 + 6.0
+            }
+        }
+    }
 }
 
 fn tip(title: impl Into<String>, p: &Plasmid, start: usize, end: usize, extra: &str) -> Hover {
@@ -194,88 +365,89 @@ fn tip(title: impl Into<String>, p: &Plasmid, start: usize, end: usize, extra: &
 fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
     let p = ori.plasmid.read().clone()?;
     let n = p.len() as f64;
+    let frame = if *ori.linear_view.read() { Frame::Linear } else { Frame::Circular };
     let sites = ori.sites.read().clone();
     let orfs = ori.orfs.read().clone();
     let hits = ori.primer_hits.read().clone();
 
-    // Features in lanes: forward outside the backbone, others inside.
-    let vis = visible_features(&p, *ori.show_small.read());
-    let (fwd, rev): (Vec<usize>, Vec<usize>) = vis.into_iter().partition(|&i| p.features[i].strand == Strand::Forward);
+    // `off` is the signed distance from the backbone, so the same numbers
+    // describe both views: + is outward on the ring and upward on the line.
     let mut shapes = vec![];
     let mut labels = vec![];
-    let mut outer = R + 8.0;
-    let mut inner = R - 8.0;
-    for (group, dir) in [(&fwd, 1.0), (&rev, -1.0)] {
-        let spans: Vec<_> = group.iter().map(|&i| span(&p, p.features[i].start, p.features[i].end)).collect();
-        let lanes = assign_lanes(&spans, n);
-        for ((&i, sp), lane) in group.iter().zip(&spans).zip(lanes) {
-            let f = &p.features[i];
-            let r = R + dir * (14.0 + LANE * lane as f64);
-            if dir > 0.0 {
-                outer = outer.max(r + THICK / 2.0);
-            } else {
-                inner = inner.min(r - THICK / 2.0);
-            }
-            let (a0, a1) = (ang(sp.0, n), ang(sp.1, n));
-            let sel = Sel::Feature(i);
-            let t = tip(f.label.clone(), &p, f.start, f.end, &format!("{} · ", f.kind));
+    let mut fwd_off = 8.0f64;
+    let mut rev_off = 8.0f64;
+    let mut add = |sp: &[(f64, f64)], off: f64, w: f64, strand: Strand, fill, class, sel: &Sel, t: &Hover| {
+        for (i, s) in sp.iter().enumerate() {
             shapes.push(Shape {
-                d: arc_shape(a0, a1, r, THICK, f.strand),
-                fill: feature_color(&f.kind),
-                class: "feature",
-                key: sel_key(&sel),
+                d: shape(frame, *s, n, off, w, piece_strand(strand, i, sp.len())),
+                fill,
+                class,
+                key: sel_key(sel),
                 sel: sel.clone(),
                 tip: t.clone(),
             });
-            labels.push(Label {
-                angle: (a0 + a1) / 2.0,
-                r_anchor: if dir > 0.0 { r + THICK / 2.0 } else { R + 4.0 },
-                text: f.label.clone(),
-                class: "label feature-label",
-                key: sel_key(&sel),
-                sel,
-                tip: t,
-            });
         }
-    }
+    };
 
-    // ORFs on thin rings inside the reverse lanes.
-    if *ori.show_orfs.read() {
-        let spans: Vec<_> = orfs.iter().map(|o| span(&p, o.start, o.end)).collect();
+    // Features in lanes: forward on the outside / above, others inside / below.
+    let vis = visible_features(&p, *ori.show_small.read());
+    let (fwd, rev): (Vec<usize>, Vec<usize>) = vis.into_iter().partition(|&i| p.features[i].strand == Strand::Forward);
+    for (group, dir) in [(&fwd, 1.0), (&rev, -1.0)] {
+        // Lane packing still runs on the unwrapped spans, so a feature through
+        // the origin keeps its own lane even when it's drawn as two pieces.
+        let spans: Vec<_> = group
+            .iter()
+            .map(|&i| {
+                let f = &p.features[i];
+                let len = if f.start == f.end && p.circular { p.len() } else { p.region_len(f.start, f.end) };
+                (f.start as f64, (f.start + len) as f64)
+            })
+            .collect();
         let lanes = assign_lanes(&spans, n);
-        let base = inner - 8.0;
-        for ((o, sp), lane) in orfs.iter().zip(&spans).zip(lanes) {
-            let r = base - 9.0 * lane as f64;
-            inner = inner.min(r - 4.0);
-            let sel = Sel::Orf(*o);
-            shapes.push(Shape {
-                d: arc_shape(ang(sp.0, n), ang(sp.1, n), r, 6.0, o.strand),
-                fill: "#b197fc",
-                class: "orf",
-                key: sel_key(&sel),
-                sel,
-                tip: tip(format!("ORF · {} aa", o.aa_len), &p, o.start, o.end, ""),
-            });
+        for ((&i, _), lane) in group.iter().zip(&spans).zip(lanes) {
+            let f = &p.features[i];
+            let off = dir * (14.0 + LANE * lane as f64);
+            if dir > 0.0 {
+                fwd_off = fwd_off.max(off + THICK / 2.0);
+            } else {
+                rev_off = rev_off.max(-off + THICK / 2.0);
+            }
+            let sel = Sel::Feature(i);
+            let t = tip(f.label.clone(), &p, f.start, f.end, &format!("{} · ", f.kind));
+            let parts = pieces(&p, frame, f.start, f.end);
+            add(&parts, off, THICK, f.strand, feature_color(&f.kind), "feature", &sel, &t);
+            // The label points at the middle of the longest piece.
+            let big = parts.iter().copied().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap_or((0.0, 0.0));
+            let (ax, ay, dx, dy) = anchor(frame, (big.0 + big.1) / 2.0, n, if dir > 0.0 { off + THICK / 2.0 } else { off - THICK / 2.0 });
+            labels.push(Label { ax, ay, dx, dy, text: f.label.clone(), class: "label feature-label", key: sel_key(&sel), sel, tip: t });
         }
     }
 
-    // Primer binding sites: just outside everything else.
-    let primer_r = outer + 10.0;
+    // ORFs on thin lanes past the reverse features.
+    if *ori.show_orfs.read() {
+        let spans: Vec<_> = orfs.iter().map(|o| (o.start as f64, (o.start + p.region_len(o.start, o.end)) as f64)).collect();
+        let lanes = assign_lanes(&spans, n);
+        let base = rev_off + 8.0;
+        for (o, lane) in orfs.iter().zip(lanes) {
+            let off = -(base + 9.0 * lane as f64);
+            rev_off = rev_off.max(-off + 4.0);
+            let sel = Sel::Orf(*o);
+            let t = tip(format!("ORF · {} aa", o.aa_len), &p, o.start, o.end, "");
+            add(&pieces(&p, frame, o.start, o.end), off, 6.0, o.strand, "#b197fc", "orf", &sel, &t);
+        }
+    }
+
+    // Primer binding sites: past everything on the forward side.
+    let primer_off = fwd_off + 10.0;
     if !hits.is_empty() {
-        outer = primer_r + 5.0;
+        fwd_off = primer_off + 5.0;
     }
     for h in hits.iter() {
-        let sp = span(&p, h.start, h.end);
         let label = format!("primer hit ({} mismatches)", h.mismatches);
         let sel = Sel::Region { start: h.start, end: h.end, label: label.clone() };
-        shapes.push(Shape {
-            d: arc_shape(ang(sp.0, n), ang(sp.1, n), primer_r, 8.0, h.strand),
-            fill: if h.mismatches == 0 { "#8a5a2b" } else { "#d9a066" },
-            class: "primer",
-            key: sel_key(&sel),
-            sel,
-            tip: tip(label, &p, h.start, h.end, ""),
-        });
+        let t = tip(label, &p, h.start, h.end, "");
+        let fill = if h.mismatches == 0 { "#8a5a2b" } else { "#d9a066" };
+        add(&pieces(&p, frame, h.start, h.end), primer_off, 8.0, h.strand, fill, "primer", &sel, &t);
     }
 
     // Restriction sites, labelled after features (lower priority).
@@ -283,12 +455,18 @@ fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
     let mut ticks = vec![];
     for (e, cuts) in sites.iter().filter(|(_, c)| !c.is_empty() && c.len() <= max_cuts) {
         for c in cuts {
-            let a = ang(c.cut as f64, n);
-            ticks.push(format!("M {} L {}", xy(a, R - 5.0), xy(a, R + 5.0)));
+            let at = c.cut as f64;
+            ticks.push(match frame {
+                Frame::Circular => format!("M {} L {}", xy(ang(at, n), R - 5.0), xy(ang(at, n), R + 5.0)),
+                Frame::Linear => format!("M {:.2} {:.2} L {:.2} {:.2}", x_of(at, n), LY - 5.0, x_of(at, n), LY + 5.0),
+            });
             let sel = Sel::Site { enzyme: e.name, site_start: c.site_start };
+            let (ax, ay, dx, dy) = anchor(frame, at, n, 5.0);
             labels.push(Label {
-                angle: a,
-                r_anchor: R + 5.0,
+                ax,
+                ay,
+                dx,
+                dy,
                 text: format!("{} ({})", e.name, c.cut),
                 class: if cuts.len() == 1 { "label site-label unique" } else { "label site-label" },
                 key: sel_key(&sel),
@@ -307,21 +485,48 @@ fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
         }
     }
 
-    let placed = layout_labels(labels, outer + 42.0);
-
-    let ruler_r = inner - 10.0;
+    // Middle of the ring, or above the labels on the line.
+    let mut name_pos = (CX, CY, "middle");
+    let (fwd_edge, rev_edge, ruler, placed, vb) = match frame {
+        Frame::Circular => {
+            let (outer, inner) = (R + fwd_off, R - rev_off);
+            (outer, inner, inner - 10.0, layout_labels(labels, outer + 42.0), (0.0, H))
+        }
+        Frame::Linear => {
+            let (top, bottom) = (LY - fwd_off, LY + rev_off);
+            // Labels stack straight off the features, and the ruler goes
+            // under the lot, so no leader line has to cross it.
+            let placed = layout_linear_labels(labels, top, bottom);
+            let ruler = placed.iter().map(|p| p.y).fold(bottom, f64::max) + 22.0;
+            // Fit the canvas to what's actually drawn: the name block sits
+            // just above the topmost label rather than at a fixed height,
+            // so there's no empty band when a sequence has few labels.
+            let lo = placed.iter().map(|p| p.y - 12.0).fold(top, f64::min);
+            // Enough room under the ruler's numbers for the hint line.
+            let hi = ruler + 36.0;
+            name_pos = (LX0, lo - 50.0, "start");
+            (top, bottom, ruler, placed, (lo - 86.0, hi - lo + 96.0))
+        }
+    };
 
     Some(Geometry {
-        plasmid_key: ori.doc.peek().to_string(),
+        plasmid_key: format!("{}-{}", ori.doc.peek(), if frame == Frame::Linear { "lin" } else { "circ" }),
+        frame,
         shapes,
         ticks,
         placed,
-        ruler_r,
-        inner,
-        outer,
+        ruler,
+        vb,
+        name_pos,
+        fwd_edge,
+        rev_edge,
         name: p.name.clone(),
         length: format!("{} bp", p.len()),
-        topo: if p.circular { "circular" } else { "linear (drawn circular)" },
+        topo: match (p.circular, frame) {
+            (true, Frame::Linear) => "circular · unrolled",
+            (true, _) => "circular",
+            (false, _) => "linear",
+        },
     })
 }
 
@@ -348,9 +553,17 @@ enum Drag {
 }
 
 /// Base-pair position under a map point (map units, not screen pixels).
-fn pos_at(mx: f64, my: f64, n: usize) -> usize {
-    let a = ((my - CY).atan2(mx - CX) + PI / 2.0).rem_euclid(TAU);
-    ((a / TAU * n as f64).round() as usize) % n
+fn pos_at(frame: Frame, mx: f64, my: f64, n: usize) -> usize {
+    match frame {
+        Frame::Circular => {
+            let a = ((my - CY).atan2(mx - CX) + PI / 2.0).rem_euclid(TAU);
+            ((a / TAU * n as f64).round() as usize) % n
+        }
+        Frame::Linear => {
+            let t = ((mx - LX0) / (LX1 - LX0) * n as f64).round();
+            t.clamp(0.0, (n - 1) as f64) as usize
+        }
+    }
 }
 
 /// Region covered by a drag from `anchor` by `delta` bp (either direction).
@@ -362,7 +575,7 @@ fn drag_region(anchor: usize, delta: i64, n: usize) -> (usize, usize) {
 
 #[component]
 pub fn PlasmidMap() -> Element {
-    let ori = use_ori();
+    let mut ori = use_ori();
     let geo = use_memo(move || build_geometry(ori).map(Rc::new));
 
     let mut view = use_context_provider(|| View {
@@ -397,11 +610,13 @@ pub fn PlasmidMap() -> Element {
         });
     };
 
-    // Screen (client px) -> SVG viewBox units.
+    // Screen (client px) -> SVG viewBox units. The viewBox is always W wide,
+    // so one scale does both axes; only its y origin moves.
     let to_view = move |cx: f64, cy: f64| {
         let (rx, ry, rw) = *rect.peek();
         let s = W / rw;
-        ((cx - rx) * s, (cy - ry) * s)
+        let vb_y = geo.peek().as_ref().map(|g| g.vb.0).unwrap_or(0.0);
+        ((cx - rx) * s, (cy - ry) * s + vb_y)
     };
     // Screen -> map units (undoing the current zoom/pan).
     let to_map = move |cx: f64, cy: f64| {
@@ -437,6 +652,10 @@ pub fn PlasmidMap() -> Element {
     };
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
+    let linear = *ori.linear_view.read();
+    let (vb_y, vb_h) = geo.read().as_ref().map(|g| g.vb).unwrap_or((0.0, H));
+    // Centre of the visible box, for the zoom buttons.
+    let mid_y = vb_y + vb_h / 2.0;
 
     rsx! {
         div {
@@ -448,7 +667,7 @@ pub fn PlasmidMap() -> Element {
             },
             svg {
                 class: "map",
-                view_box: "0 0 {W} {H}",
+                view_box: "0 {vb_y} {W} {vb_h}",
                 onmounted: move |e| {
                     svg_el.set(Some(e.data()));
                     refresh_rect();
@@ -465,13 +684,13 @@ pub fn PlasmidMap() -> Element {
                     let c = e.client_coordinates();
                     view.panned.set(false);
                     view.live.set(None);
-                    // Press on the DNA ring => select; anywhere else => pan.
+                    // Press on the DNA => select; anywhere else => pan.
                     let (mx, my) = to_map(c.x, c.y);
-                    let r = ((mx - CX).powi(2) + (my - CY).powi(2)).sqrt();
-                    let on_ring = geo.peek().as_ref().is_some_and(|g| r >= g.inner - 6.0 && r <= g.outer + 6.0);
+                    let on_dna = geo.peek().as_ref().is_some_and(|g| g.on_dna(mx, my));
+                    let frame = geo.peek().as_ref().map(|g| g.frame).unwrap_or(Frame::Circular);
                     let n = ori.plasmid.peek().as_ref().map(|p| p.len()).unwrap_or(0);
-                    if on_ring && n > 0 {
-                        let anchor = pos_at(mx, my, n);
+                    if on_dna && n > 0 {
+                        let anchor = pos_at(frame, mx, my, n);
                         drag.set(Some(Drag::Select { x0: c.x, y0: c.y, anchor, last: anchor, delta: 0 }));
                     } else {
                         drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, tx0: *view.tx.peek(), ty0: *view.ty.peek() }));
@@ -497,14 +716,19 @@ pub fn PlasmidMap() -> Element {
                             let Some(p) = ori.plasmid.peek().clone() else { return };
                             let n = p.len();
                             let (mx, my) = to_map(c.x, c.y);
-                            let cur = pos_at(mx, my, n);
-                            // Shortest step from the last position, so crossing bp 1 is continuous.
+                            let frame = geo.peek().as_ref().map(|g| g.frame).unwrap_or(Frame::Circular);
+                            let cur = pos_at(frame, mx, my, n);
                             let mut step = cur as i64 - last as i64;
+                            // On the ring, take the shortest way round, so
+                            // crossing bp 1 is continuous. On the line there's
+                            // no way round, so the step is just the difference.
                             let half = n as i64 / 2;
-                            if step > half {
-                                step -= n as i64;
-                            } else if step < -half {
-                                step += n as i64;
+                            if frame == Frame::Circular {
+                                if step > half {
+                                    step -= n as i64;
+                                } else if step < -half {
+                                    step += n as i64;
+                                }
                             }
                             let mut delta = (delta + step).clamp(-(n as i64 - 1), n as i64 - 1);
                             // Linear molecules can't be selected through the ends.
@@ -547,13 +771,22 @@ pub fn PlasmidMap() -> Element {
             Tooltip { pos: hover_pos }
             div { class: "zoom-controls",
                 button {
+                    class: "view-toggle",
+                    title: if linear { "Show as a circle" } else { "Show as a straight line" },
+                    onclick: move |_| {
+                        let v = *ori.linear_view.peek();
+                        ori.linear_view.set(!v);
+                    },
+                    if linear { "◯" } else { "—" }
+                }
+                button {
                     title: "Zoom in",
-                    onclick: move |_| zoom_at(CX * k + tx, CY * k + ty, 1.5),
+                    onclick: move |_| zoom_at(CX * k + tx, mid_y * k + ty, 1.5),
                     "+"
                 }
                 button {
                     title: "Zoom out",
-                    onclick: move |_| zoom_at(CX * k + tx, CY * k + ty, 1.0 / 1.5),
+                    onclick: move |_| zoom_at(CX * k + tx, mid_y * k + ty, 1.0 / 1.5),
                     "−"
                 }
                 button {
@@ -576,25 +809,45 @@ pub fn PlasmidMap() -> Element {
 
 /// Position ruler. Gets finer as you zoom in; the only part redrawn on zoom.
 #[component]
-fn ZoomRuler(ruler_r: f64) -> Element {
+fn ZoomRuler(frame: Frame, ruler: f64) -> Element {
     let ori = use_ori();
     let view = use_context::<View>();
     let k = *view.k.read();
     let Some(n) = ori.plasmid.peek().as_ref().map(|p| p.len()) else { return rsx! {} };
     let step = nice_step(((n as f64) / k.max(1.0)) as usize);
     let nf = n as f64;
+    // On the line the far end is a real edge, so it gets its own tick unless
+    // the last stepped one is already close enough to crowd it.
+    let last = (n - 1) / step * step;
+    let end = (frame == Frame::Linear && n - last > step / 2).then_some(n);
     let ticks: Vec<(String, f64, f64, String)> = (0..n)
         .step_by(step)
+        .chain(end)
         .map(|pos| {
-            let a = ang(pos as f64, nf);
-            let (tx, ty) = pt(a, ruler_r - 14.0);
-            let tick = format!("M {} L {}", xy(a, ruler_r - 4.0), xy(a, ruler_r + 2.0));
-            (tick, tx, ty, if pos == 0 { "1".into() } else { pos.to_string() })
+            let txt = if pos == 0 { "1".into() } else { pos.to_string() };
+            match frame {
+                Frame::Circular => {
+                    let a = ang(pos as f64, nf);
+                    let (tx, ty) = pt(a, ruler - 14.0);
+                    (format!("M {} L {}", xy(a, ruler - 4.0), xy(a, ruler + 2.0)), tx, ty, txt)
+                }
+                Frame::Linear => {
+                    let x = x_of(pos as f64, nf);
+                    (format!("M {x:.2} {:.2} L {x:.2} {:.2}", ruler - 4.0, ruler + 4.0), x, ruler + 14.0, txt)
+                }
+            }
         })
         .collect();
-    let show_labels = ruler_r > 70.0;
+    let show_labels = frame == Frame::Linear || ruler > 70.0;
     rsx! {
-        circle { class: "ruler", cx: "{CX}", cy: "{CY}", r: "{ruler_r}" }
+        match frame {
+            Frame::Circular => rsx! {
+                circle { class: "ruler", cx: "{CX}", cy: "{CY}", r: "{ruler}" }
+            },
+            Frame::Linear => rsx! {
+                path { class: "ruler", d: "M {LX0} {ruler} L {LX1} {ruler}" }
+            },
+        }
         for (tick , tx , ty , txt) in ticks {
             path { class: "ruler-tick", d: "{tick}" }
             if show_labels {
@@ -624,18 +877,37 @@ fn MapLayer(geo: Memo<Option<Rc<Geometry>>>) -> Element {
         }
     };
 
+    // Invisible band over the DNA: shows the I-beam cursor for drag-select.
+    let (band, backbone) = match g.frame {
+        Frame::Circular => {
+            let ring = |r: f64| format!("M {} {CY} a {r} {r} 0 1 0 {} 0 a {r} {r} 0 1 0 {} 0 Z", CX - r, 2.0 * r, -2.0 * r);
+            (format!("{} {}", ring(g.fwd_edge + 6.0), ring(g.rev_edge - 6.0)), String::new())
+        }
+        Frame::Linear => {
+            let (top, bot) = (g.fwd_edge - 6.0, g.rev_edge + 6.0);
+            let (cap0, cap1) = (LY - 7.0, LY + 7.0);
+            (
+                format!("M {LX0} {top} H {LX1} V {bot} H {LX0} Z"),
+                // Blunt caps at both ends say "this molecule has two ends".
+                format!("M {LX0} {cap0} V {cap1} M {LX0} {LY} H {LX1} M {LX1} {cap0} V {cap1}"),
+            )
+        }
+    };
+
     rsx! {
         g { class: "map-layer",
-            // Invisible band over the DNA ring: shows the I-beam cursor for drag-select.
-            path {
-                class: "select-ring",
-                fill_rule: "evenodd",
-                d: "M {CX - g.outer - 6.0} {CY} a {g.outer + 6.0} {g.outer + 6.0} 0 1 0 {2.0 * (g.outer + 6.0)} 0 a {g.outer + 6.0} {g.outer + 6.0} 0 1 0 {-2.0 * (g.outer + 6.0)} 0 Z M {CX - g.inner + 6.0} {CY} a {g.inner - 6.0} {g.inner - 6.0} 0 1 0 {2.0 * (g.inner - 6.0)} 0 a {g.inner - 6.0} {g.inner - 6.0} 0 1 0 {-2.0 * (g.inner - 6.0)} 0 Z",
+            path { class: "select-ring", fill_rule: "evenodd", d: "{band}" }
+            SelectionWedge { frame: g.frame, fwd_edge: g.fwd_edge, rev_edge: g.rev_edge }
+            match g.frame {
+                Frame::Circular => rsx! {
+                    circle { class: "backbone", cx: "{CX}", cy: "{CY}", r: "{R}" }
+                    circle { class: "backbone inner", cx: "{CX}", cy: "{CY}", r: "{R - 3.0}" }
+                },
+                Frame::Linear => rsx! {
+                    path { class: "backbone line", d: "{backbone}" }
+                },
             }
-            SelectionWedge { inner: g.inner, outer: g.outer }
-            circle { class: "backbone", cx: "{CX}", cy: "{CY}", r: "{R}" }
-            circle { class: "backbone inner", cx: "{CX}", cy: "{CY}", r: "{R - 3.0}" }
-            ZoomRuler { ruler_r: g.ruler_r }
+            ZoomRuler { frame: g.frame, ruler: g.ruler }
             for t in g.ticks.iter().cloned() {
                 path { class: "site-tick", d: "{t}" }
             }
@@ -665,7 +937,7 @@ fn MapLayer(geo: Memo<Option<Rc<Geometry>>>) -> Element {
                         "data-key": "{l.label.key}",
                         x: "{l.x}",
                         y: "{l.y}",
-                        text_anchor: if l.right { "start" } else { "end" },
+                        text_anchor: "{l.anchor}",
                         dominant_baseline: "middle",
                         onmouseenter: {
                             let t = l.label.tip.clone();
@@ -678,16 +950,22 @@ fn MapLayer(geo: Memo<Option<Rc<Geometry>>>) -> Element {
                     }
                 }
             }
-            text { class: "center-name", x: "{CX}", y: "{CY - 8.0}", text_anchor: "middle", "{g.name}" }
-            text { class: "center-len", x: "{CX}", y: "{CY + 14.0}", text_anchor: "middle", "{g.length}" }
-            text { class: "center-topo", x: "{CX}", y: "{CY + 32.0}", text_anchor: "middle", "{g.topo}" }
+            // In the middle of the ring, or out of the way at the top left.
+            {
+                let (x, y, mid) = g.name_pos;
+                rsx! {
+                    text { class: "center-name", x: "{x}", y: "{y - 8.0}", text_anchor: "{mid}", "{g.name}" }
+                    text { class: "center-len", x: "{x}", y: "{y + 14.0}", text_anchor: "{mid}", "{g.length}" }
+                    text { class: "center-topo", x: "{x}", y: "{y + 32.0}", text_anchor: "{mid}", "{g.topo}" }
+                }
+            }
         }
     }
 }
 
 /// Translucent wedge behind the selected region. Re-renders on selection only.
 #[component]
-fn SelectionWedge(inner: f64, outer: f64) -> Element {
+fn SelectionWedge(frame: Frame, fwd_edge: f64, rev_edge: f64) -> Element {
     let ori = use_ori();
     let view = use_context::<View>();
     let live = *view.live.read();
@@ -699,12 +977,27 @@ fn SelectionWedge(inner: f64, outer: f64) -> Element {
     };
     let Some((start, end)) = range else { return rsx! {} };
     let n = p.len() as f64;
-    let sp = span(&p, start, end);
-    let (lo, hi) = (inner - 4.0, outer + 4.0);
-    let (a0, a1) = (ang(sp.0, n), ang(sp.1, n).max(ang(sp.0, n) + 0.004));
-    let d = arc_shape(a0, a1, (lo + hi) / 2.0, hi - lo, Strand::None);
+    let class = if live.is_some() { "wedge live" } else { "wedge" };
+    // A one-base selection would be invisible, so each piece gets a floor.
+    let parts: Vec<String> = pieces(&p, frame, start, end)
+        .into_iter()
+        .map(|sp| match frame {
+            Frame::Circular => {
+                let (lo, hi) = (rev_edge - 4.0, fwd_edge + 4.0);
+                let a0 = ang(sp.0, n);
+                arc_shape(a0, ang(sp.1, n).max(a0 + 0.004), (lo + hi) / 2.0, hi - lo, Strand::None)
+            }
+            Frame::Linear => {
+                let (top, bot) = (fwd_edge - 4.0, rev_edge + 4.0);
+                let x0 = x_of(sp.0, n);
+                bar_shape(x0, x_of(sp.1, n).max(x0 + 1.2), (top + bot) / 2.0, bot - top, Strand::None)
+            }
+        })
+        .collect();
     rsx! {
-        path { class: if live.is_some() { "wedge live" } else { "wedge" }, d: "{d}" }
+        for d in parts {
+            path { class, d: "{d}" }
+        }
     }
 }
 
@@ -758,14 +1051,42 @@ mod tests {
     use super::*;
 
     fn label(i: usize) -> Label {
+        let a = ang((i % 7) as f64, 100.0);
+        let (x, y) = pt(a, R);
         Label {
-            angle: ang((i % 7) as f64, 100.0),
-            r_anchor: R,
+            ax: x,
+            ay: y,
+            dx: a.cos(),
+            dy: a.sin(),
             text: format!("l{i}"),
             class: "label",
             key: format!("f{i}"),
             sel: Sel::Feature(i),
             tip: Hover::default(),
+        }
+    }
+
+    fn lin_label(i: usize, x: f64, above: bool, text: &str) -> Label {
+        Label {
+            ax: x,
+            ay: if above { LY - 20.0 } else { LY + 20.0 },
+            dx: 0.0,
+            dy: if above { -1.0 } else { 1.0 },
+            text: text.into(),
+            class: "label",
+            key: format!("f{i}"),
+            sel: Sel::Feature(i),
+            tip: Hover::default(),
+        }
+    }
+
+    fn plasmid(n: usize, circular: bool) -> Plasmid {
+        Plasmid {
+            name: "t".into(),
+            description: String::new(),
+            seq: vec![b'A'; n],
+            circular,
+            features: vec![],
         }
     }
 
@@ -783,10 +1104,96 @@ mod tests {
     #[test]
     fn pointer_angle_to_position() {
         // Top of the circle is bp 0, then clockwise: right = n/4, bottom = n/2, left = 3n/4.
-        assert_eq!(pos_at(CX, CY - 100.0, 1000), 0);
-        assert_eq!(pos_at(CX + 100.0, CY, 1000), 250);
-        assert_eq!(pos_at(CX, CY + 100.0, 1000), 500);
-        assert_eq!(pos_at(CX - 100.0, CY, 1000), 750);
+        let c = Frame::Circular;
+        assert_eq!(pos_at(c, CX, CY - 100.0, 1000), 0);
+        assert_eq!(pos_at(c, CX + 100.0, CY, 1000), 250);
+        assert_eq!(pos_at(c, CX, CY + 100.0, 1000), 500);
+        assert_eq!(pos_at(c, CX - 100.0, CY, 1000), 750);
+    }
+
+    #[test]
+    fn pointer_x_to_position_on_the_line() {
+        let l = Frame::Linear;
+        assert_eq!(pos_at(l, LX0, LY, 1000), 0);
+        assert_eq!(pos_at(l, (LX0 + LX1) / 2.0, LY, 1000), 500);
+        // The ends clamp: there's nothing past them on a linear molecule.
+        assert_eq!(pos_at(l, LX1, LY, 1000), 999);
+        assert_eq!(pos_at(l, LX1 + 200.0, LY, 1000), 999);
+        assert_eq!(pos_at(l, LX0 - 200.0, LY, 1000), 0);
+    }
+
+    #[test]
+    fn a_feature_through_the_origin_splits_only_on_the_line() {
+        let p = plasmid(1000, true);
+        // 950..50 wraps, so the line needs two pieces and the ring one.
+        assert_eq!(pieces(&p, Frame::Circular, 950, 50), [(950.0, 1050.0)]);
+        assert_eq!(pieces(&p, Frame::Linear, 950, 50), [(950.0, 1000.0), (0.0, 50.0)]);
+        // An ordinary feature is one piece either way.
+        assert_eq!(pieces(&p, Frame::Linear, 100, 200), [(100.0, 200.0)]);
+        // On a linear molecule nothing wraps in the first place.
+        assert_eq!(pieces(&plasmid(1000, false), Frame::Linear, 100, 200), [(100.0, 200.0)]);
+    }
+
+    #[test]
+    fn only_one_piece_of_a_split_feature_keeps_the_arrow() {
+        // Forward reads into the second piece, so that's where the head goes.
+        assert_eq!(piece_strand(Strand::Forward, 0, 2), Strand::None);
+        assert_eq!(piece_strand(Strand::Forward, 1, 2), Strand::Forward);
+        // Reverse reads the other way, so its head is on the first.
+        assert_eq!(piece_strand(Strand::Reverse, 0, 2), Strand::Reverse);
+        assert_eq!(piece_strand(Strand::Reverse, 1, 2), Strand::None);
+        // An unsplit feature is left alone.
+        assert_eq!(piece_strand(Strand::Forward, 0, 1), Strand::Forward);
+    }
+
+    #[test]
+    fn bars_point_the_way_the_feature_reads() {
+        // The arrow head is a fifth point, and it's at the leading end.
+        let f = bar_shape(100.0, 200.0, 50.0, 10.0, Strand::Forward);
+        assert!(f.contains("L 200.00 50.00"), "{f}");
+        let r = bar_shape(100.0, 200.0, 50.0, 10.0, Strand::Reverse);
+        assert!(r.contains("L 100.00 50.00"), "{r}");
+        // A strandless feature is a plain rectangle: four corners, no point.
+        let n = bar_shape(100.0, 200.0, 50.0, 10.0, Strand::None);
+        assert_eq!(n.matches('L').count(), 3);
+        // A bar shorter than the head keeps its head inside itself.
+        let tiny = bar_shape(100.0, 102.0, 50.0, 10.0, Strand::Forward);
+        assert!(tiny.contains("L 100.80"), "{tiny}");
+    }
+
+    #[test]
+    fn label_rows_fill_up_only_when_they_have_to() {
+        // Three boxes: the first two clash, the third is clear of both.
+        let rows = pack_rows(&[(0.0, 50.0), (40.0, 90.0), (100.0, 150.0)]);
+        assert_eq!(rows, [0, 1, 0]);
+        // Boxes that only touch at the edge can share a row.
+        assert_eq!(pack_rows(&[(0.0, 50.0), (50.0, 90.0)]), [0, 0]);
+    }
+
+    #[test]
+    fn linear_labels_stack_without_overlapping() {
+        // Twenty labels crowded into the middle, all on the same side.
+        let labels: Vec<Label> = (0..20).map(|i| lin_label(i, 400.0 + i as f64 * 6.0, true, "a feature")).collect();
+        let placed = layout_linear_labels(labels, LY - 30.0, LY + 30.0);
+        assert!(!placed.is_empty());
+        for a in &placed {
+            for b in &placed {
+                if std::ptr::eq(a, b) || (a.y - b.y).abs() > 1.0 {
+                    continue;
+                }
+                let (wa, wb) = (text_w(&a.label.text) / 2.0, text_w(&b.label.text) / 2.0);
+                assert!((a.x - b.x).abs() >= wa + wb - 1e-9, "labels overlap at y={}", a.y);
+            }
+        }
+        // They stay on the canvas.
+        assert!(placed.iter().all(|p| p.y > 0.0 && p.y < H));
+    }
+
+    #[test]
+    fn a_label_near_the_edge_is_pulled_back_onto_the_canvas() {
+        let placed = layout_linear_labels(vec![lin_label(0, W - 2.0, true, "a long feature name")], 300.0, 460.0);
+        let w = text_w("a long feature name");
+        assert!(placed[0].x + w / 2.0 <= W, "{} overflows", placed[0].x);
     }
 
     #[test]
@@ -803,7 +1210,7 @@ mod tests {
     fn labels_never_overlap() {
         let placed = layout_labels((0..60).map(label).collect(), 260.0);
         for side in [true, false] {
-            let mut ys: Vec<f64> = placed.iter().filter(|p| p.right == side).map(|p| p.y).collect();
+            let mut ys: Vec<f64> = placed.iter().filter(|p| (p.anchor == "start") == side).map(|p| p.y).collect();
             ys.sort_by(f64::total_cmp);
             assert!(ys.windows(2).all(|w| w[1] - w[0] >= LABEL_GAP - 1e-9));
         }

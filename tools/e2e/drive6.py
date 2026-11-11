@@ -3,7 +3,8 @@
 The .dna file is built here rather than downloaded, so the test needs no
 network. `tools/snapgene_check.py` is the one that checks real SnapGene files.
 """
-import asyncio, json, random, struct, sys
+import asyncio, json, random, sys
+import mkdna
 from playwright.async_api import async_playwright
 OUT = sys.argv[1]
 
@@ -39,30 +40,12 @@ PRIMERS = (
 )
 
 
-def dna_file(path):
-    """Write a minimal SnapGene file: type byte, big-endian length, body."""
-    out = bytearray()
-
-    def packet(kind, body):
-        out.append(kind)
-        out.extend(struct.pack(">I", len(body)))
-        out.extend(body)
-
-    packet(9, b"SnapGene" + struct.pack(">HHH", 1, 14, 16))
-    packet(0, bytes([0x03]) + SEQ.encode())  # bit 0 = circular
-    packet(10, FEATURES.encode())
-    packet(5, PRIMERS.encode())
-    packet(6, NOTES.encode())
-    open(path, "wb").write(bytes(out))
-    return path
-
-
 async def rows(pg, sel):
     return [" ".join((await r.inner_text()).split()) for r in await pg.locator(sel).all()]
 
 
 async def main():
-    path = dna_file(f"{OUT}/pTEST.dna")
+    path = mkdna.write(f"{OUT}/pTEST.dna", SEQ, True, FEATURES, NOTES, PRIMERS)
     async with async_playwright() as pw:
         b = await pw.chromium.launch(channel="msedge", headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1200}, accept_downloads=True)
