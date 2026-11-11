@@ -160,6 +160,29 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
 
+## How it looks
+
+`ori-app/assets/main.css` is the whole design system; there is no CSS framework and no webfont
+(the stack is system UI, so nothing is fetched at runtime).
+
+- Everything derives from the tokens at the top: three surface levels, one hairline `--border`,
+  four shadows, and an indigo→violet accent pair used for primary buttons, the active tab, the
+  selection wedge and the brand mark. The dark theme redefines the same names under
+  `prefers-color-scheme`, so nothing below the token block mentions a colour twice.
+- `color-scheme` and `accent-color` are set on `:root`, which is what makes the native select,
+  radios, checkboxes and scrollbars follow the theme.
+- Depth comes from shadows, not borders. Cards are `--radius` (14px) with `--shadow-md`; the top
+  bar and the zoom pill are translucent with `backdrop-filter`. The frame timing test (`drive.py`)
+  still reports a locked 16.7 ms during zoom and pan, so the blur isn't on the hot path.
+- Feature arc colours live in `feature_color()` in `main.rs`, not in the CSS: one hue per role,
+  all at a similar lightness so no feature shouts, and all legible on either theme. The ORF
+  lavender is repeated in the panel swatch in `panels.rs` — change both together.
+- `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
+  carries a `title`, which is where the full text went; keep that up if you add a name column.
+- The welcome screen's ring is two pseudo-elements on `.welcome` (a backbone plus conic-gradient
+  arcs masked to a ring). Decorative, and only drawn above 1320px where there is room beside the
+  hero.
+
 ## Gotchas
 
 - Measure font metrics with `onresize`, not once in `onmounted`: the stylesheet can apply after mount, which gave a 1.4x-too-wide `--cw`.
@@ -187,6 +210,8 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   `drive2.py` steps inward from `getPointAtLength`.
 - In the Assembly panel the fragments table and the junctions table are both `table.list`, so an
   e2e selector for one picks up the other. `drive8.py` filters the rows by " bp ".
+- `text-overflow: ellipsis` doesn't change `inner_text()`, so truncating a name in CSS doesn't
+  break the browser tests that read it. It needs a `max-width` on the cell to work in a table.
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
   one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
   it to be visible.

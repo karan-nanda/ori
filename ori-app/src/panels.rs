@@ -94,7 +94,7 @@ fn FeaturesPanel() -> Element {
                                 td {
                                     span { class: "swatch", style: "background:{color}" }
                                 }
-                                td { class: "name", "{label}" }
+                                td { class: "name", title: "{label}", "{label}" }
                                 td { class: "muted", "{kind}" }
                                 td { class: "num", "{range}" }
                                 td { class: "num", "{len} bp" }
@@ -150,7 +150,7 @@ fn FeaturesPanel() -> Element {
                                     ori.select(Sel::Orf(o));
                                 },
                                 td {
-                                    span { class: "swatch", style: "background:#b197fc" }
+                                    span { class: "swatch", style: "background:#a5b4fc" }
                                 }
                                 td { class: "name", "ORF" }
                                 td { class: "num", "{range}" }

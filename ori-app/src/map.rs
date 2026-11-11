@@ -433,7 +433,7 @@ fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
             rev_off = rev_off.max(-off + 4.0);
             let sel = Sel::Orf(*o);
             let t = tip(format!("ORF · {} aa", o.aa_len), &p, o.start, o.end, "");
-            add(&pieces(&p, frame, o.start, o.end), off, 6.0, o.strand, "#b197fc", "orf", &sel, &t);
+            add(&pieces(&p, frame, o.start, o.end), off, 6.0, o.strand, "#a5b4fc", "orf", &sel, &t);
         }
     }
 
@@ -446,7 +446,7 @@ fn build_geometry(ori: crate::Ori) -> Option<Geometry> {
         let label = format!("primer hit ({} mismatches)", h.mismatches);
         let sel = Sel::Region { start: h.start, end: h.end, label: label.clone() };
         let t = tip(label, &p, h.start, h.end, "");
-        let fill = if h.mismatches == 0 { "#8a5a2b" } else { "#d9a066" };
+        let fill = if h.mismatches == 0 { "#92400e" } else { "#d4a373" };
         add(&pieces(&p, frame, h.start, h.end), primer_off, 8.0, h.strand, fill, "primer", &sel, &t);
     }
 

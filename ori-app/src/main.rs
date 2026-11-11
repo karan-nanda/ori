@@ -334,17 +334,19 @@ pub fn resolve(p: &Plasmid, sel: &Sel) -> Option<Region> {
     }
 }
 
+/// Fill colour by feature kind. One hue per role, all at a similar lightness
+/// so no single feature shouts on the map, and all legible on either theme.
 pub fn feature_color(kind: &str) -> &'static str {
     match kind {
-        "CDS" | "gene" | "mRNA" => "#3b7dd8",
-        "promoter" | "regulatory" | "enhancer" => "#2f9e44",
-        "terminator" | "polyA_signal" => "#e03131",
-        "rep_origin" | "oriT" => "#f08c00",
-        "primer_bind" => "#8a5a2b",
-        "protein_bind" | "misc_binding" | "RBS" => "#0c8599",
-        "repeat_region" | "LTR" | "mobile_element" => "#9c36b5",
-        "sig_peptide" | "mat_peptide" => "#6741d9",
-        _ => "#868e96",
+        "CDS" | "gene" | "mRNA" => "#3b82f6",
+        "promoter" | "regulatory" | "enhancer" => "#10b981",
+        "terminator" | "polyA_signal" => "#ef4444",
+        "rep_origin" | "oriT" => "#f59e0b",
+        "primer_bind" => "#92400e",
+        "protein_bind" | "misc_binding" | "RBS" => "#06b6d4",
+        "repeat_region" | "LTR" | "mobile_element" => "#a855f7",
+        "sig_peptide" | "mat_peptide" => "#6366f1",
+        _ => "#94a3b8",
     }
 }
 
@@ -656,6 +658,28 @@ fn Welcome() -> Element {
                     disabled: pasted.read().trim().is_empty(),
                     onclick: move |_| ori.load(pasted.read().as_bytes(), "pasted_sequence"),
                     "Load sequence"
+                }
+            }
+            div { class: "welcome-features",
+                for (title , body) in [
+                    (
+                        "Reads your files",
+                        "SnapGene .dna, GenBank and FASTA — features through the origin, saved primers and topology included.",
+                    ),
+                    (
+                        "Map and sequence",
+                        "A circular or linear map beside the bases themselves: both strands, cut sites and translations, in step with each other.",
+                    ),
+                    (
+                        "Design the next construct",
+                        "Enzymes, ORFs, primer Tm and digests, then Gibson or Golden Gate assembly with the junctions checked and internal sites mutated away.",
+                    ),
+                ]
+                {
+                    div { class: "wf-card", key: "{title}",
+                        strong { "{title}" }
+                        p { class: "muted small-text", "{body}" }
+                    }
                 }
             }
         }

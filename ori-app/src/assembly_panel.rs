@@ -116,7 +116,7 @@ pub fn AssemblyPanel() -> Element {
                         rsx! {
                             tr { key: "{i}-{f.name}",
                                 td { class: "num muted", "{i + 1}" }
-                                td { class: "name", "{f.name}" }
+                                td { class: "name", title: "{f.name}", "{f.name}" }
                                 td { class: "num", "{len} bp" }
                                 td { class: "muted small-text nowrap",
                                     if nfeat > 0 {
@@ -454,8 +454,8 @@ fn AssemblyResult(assembly: Assembly) -> Element {
             tbody {
                 for j in a.junctions.iter().cloned() {
                     tr {
-                        td { class: "name", "{j.upstream}" }
-                        td { class: "name", "{j.downstream}" }
+                        td { class: "name", title: "{j.upstream}", "{j.upstream}" }
+                        td { class: "name", title: "{j.downstream}", "{j.downstream}" }
                         td { class: "mono small-text",
                             "{show(&j.bases)}"
                             if let Some(t) = j.tm {
