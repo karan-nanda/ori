@@ -183,6 +183,11 @@ impl Ori {
         self.selection.set(Some(s));
     }
 
+    /// Drop the highlight. A click on empty map, or Escape.
+    pub fn clear_selection(mut self) {
+        self.selection.set(None);
+    }
+
     fn set_dirty(mut self, d: bool) {
         self.dirty.set(d);
         // Warn before closing the tab with unsaved edits.
@@ -463,6 +468,7 @@ fn App() -> Element {
             document.addEventListener("keydown", e => {
                 const t = e.target;
                 if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+                if (e.key === "Escape") { dioxus.send("clear"); return; }
                 if (!(e.ctrlKey || e.metaKey)) return;
                 const k = e.key.toLowerCase();
                 if (k === "z" && !e.shiftKey) { e.preventDefault(); dioxus.send("undo"); }
@@ -477,6 +483,7 @@ fn App() -> Element {
                 "undo" => ori.undo(),
                 "redo" => ori.redo(),
                 "save" => ori.export(true),
+                "clear" => ori.clear_selection(),
                 _ => {}
             }
         }

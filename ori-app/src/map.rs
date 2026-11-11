@@ -643,9 +643,16 @@ pub fn PlasmidMap() -> Element {
         view.ty.set(my - (my - ty) * k2 / k);
     };
 
-    let mut finish_drag = move || {
+    // `released` is true on mouse-up and false when the pointer just leaves
+    // the map, which must not count as a click.
+    let mut finish_drag = move |released: bool| {
         if let Some((start, end)) = *view.live.peek() {
             ori.select(Sel::Region { start, end, label: "Selection".into() });
+        } else if released && !*view.panned.peek() {
+            // A plain click that didn't drag anything: drop the highlight.
+            // Anything clickable re-selects itself in its own `onclick`,
+            // which the browser fires after this.
+            ori.clear_selection();
         }
         view.live.set(None);
         drag.set(None);
@@ -763,8 +770,8 @@ pub fn PlasmidMap() -> Element {
                         None => {}
                     }
                 },
-                onmouseup: move |_| finish_drag(),
-                onmouseleave: move |_| finish_drag(),
+                onmouseup: move |_| finish_drag(true),
+                onmouseleave: move |_| finish_drag(false),
                 ondoubleclick: move |e| {
                     let c = e.client_coordinates();
                     let (vx, vy) = to_view(c.x, c.y);
@@ -813,7 +820,7 @@ pub fn PlasmidMap() -> Element {
                 }
             }
             p { class: "map-hint muted",
-                "Drag along the DNA to select · drag elsewhere to pan · scroll to zoom · double-click to zoom in"
+                "Drag along the DNA to select, click to clear · drag elsewhere to pan · scroll to zoom · double-click to zoom in"
             }
         }
     }

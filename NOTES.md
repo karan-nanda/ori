@@ -11,7 +11,8 @@ Working and tested:
   The ring is capped in height so the sequence view below stays on screen without scrolling,
   and its card shrinks to the circle rather than leaving an empty band beside it.
 - fixed-size labels
-- drag-to-select, in either view
+- drag-to-select, in either view. A plain click on empty map, or Escape, clears the highlight;
+  a drag, a pan, or the pointer leaving the map all keep it.
 - enzymes, ORFs, primers with Tm, digest and gel
 - **editing** with annotations kept in sync, undo/redo, GenBank and FASTA export
 - **base-level sequence view** under the map: both strands, cut sites, feature bars, CDS translations.
@@ -153,6 +154,13 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   computed from the height cap and the viewBox's aspect ratio instead, passed in as `--vbh`.
 - quick-xml emits `&lt;` and friends as their own `Event::GeneralRef`, which splits the text
   around them. Element text has to be accumulated across events, or you get only the first piece.
+- The browser tests reach the map's reset-zoom button with `.last`, not an index: adding the
+  circle/line toggle to `.zoom-controls` shifted the indices, and the tests silently started
+  clicking "zoom out" and asserting on its label instead.
+- Playwright won't click a feature arc by its locator: an arc's bounding-box centre falls off
+  the arc and onto the invisible `select-ring` band, so it reports the click as intercepted.
+  Real clicks are fine (the shapes paint over that band). Aim at a point on the arc instead —
+  `drive2.py` steps inward from `getPointAtLength`.
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
   one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
   it to be visible.

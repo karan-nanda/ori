@@ -45,7 +45,7 @@ async def main():
         # Zoom in a bit so we can check edits keep the view.
         await pg.locator(".zoom-controls button", has_text="+").click()
         await pg.wait_for_timeout(300)
-        zoom_before = await pg.locator(".zoom-controls button").nth(2).inner_text()
+        zoom_before = await pg.locator(".zoom-controls button").last.inner_text()
 
         # 1. Select a region and insert an EcoRI site before it.
         await drag_select(pg, n, 600, 700)
@@ -54,7 +54,7 @@ async def main():
         await pg.get_by_role("button", name="Insert before").click()
         await pg.wait_for_timeout(300)
         res["after_insert"] = await state(pg)
-        res["zoom_kept"] = (zoom_before, await pg.locator(".zoom-controls button").nth(2).inner_text())
+        res["zoom_kept"] = (zoom_before, await pg.locator(".zoom-controls button").last.inner_text())
         await pg.get_by_role("tab", name="Enzymes").click() if await pg.get_by_role("tab", name="Enzymes").count() else await pg.get_by_role("button", name="Enzymes", exact=True).click()
         await pg.wait_for_timeout(200)
         res["ecori_row"] = " ".join((await pg.locator("tr", has_text="EcoRI").first.inner_text()).split())

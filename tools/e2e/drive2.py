@@ -66,7 +66,7 @@ async def main():
         await pg.mouse.up(); await pg.wait_for_timeout(200)
         after = await pg.locator("g.zoom-layer").get_attribute("style")
         res["centre_drag_pans"] = before != after
-        await pg.locator(".zoom-controls button").nth(2).click(); await pg.wait_for_timeout(400)
+        await pg.locator(".zoom-controls button").last.click(); await pg.wait_for_timeout(400)
 
         # 5. Zoom to max at a feature -> labels keep their on-screen size
         x, y = await pg.evaluate(TO_SCREEN, ring_pt(700, n))
@@ -74,13 +74,58 @@ async def main():
         for _ in range(16):
             await pg.mouse.wheel(0, -120); await pg.wait_for_timeout(16)
         await pg.wait_for_timeout(600)
-        res["zoom"] = await pg.locator(".zoom-controls button").nth(2).inner_text()
+        res["zoom"] = await pg.locator(".zoom-controls button").last.inner_text()
         res["label_px_zoomed"] = await label_px(pg)
         res["ruler_ticks_zoomed"] = await pg.locator("path.ruler-tick").count()
         await pg.screenshot(path=f"{OUT}/9-zoom-labels.png")
         # 6. Drag-select while zoomed in (precise selection)
         res["select_zoomed"] = await drag_select(pg, n, 650, 760)
         await pg.screenshot(path=f"{OUT}/10-zoom-select.png")
+        await pg.locator(".zoom-controls button").last.click(); await pg.wait_for_timeout(400)
+
+        # 7. A plain click clears the highlight, but only a plain click: a
+        # drag, a pan and the pointer leaving the map must all keep it.
+        async def highlighted():
+            return await pg.locator("path.wedge").count(), await pg.locator(".seq-sel").count()
+
+        res["clear"] = {}
+        await pg.locator("tr", has_text="tet").first.click(); await pg.wait_for_timeout(400)
+        res["clear"]["selected"] = await highlighted()
+        cx, cy = await pg.evaluate(TO_SCREEN, [CX, CY])
+        await pg.mouse.click(cx, cy); await pg.wait_for_timeout(400)
+        res["clear"]["after_click_centre"] = await highlighted()
+
+        # Clicking a feature still selects it, even though the mouse-up
+        # clears first and the feature's own onclick runs after.
+        spot = await pg.evaluate("""(() => {
+            // 10% along the outline is on the arc's outer edge; step inward
+            // to land in the band, since an arc's bbox centre is off it.
+            const p = document.querySelector('path.feature');
+            const a = p.getPointAtLength(p.getTotalLength() * 0.1);
+            const dx = 500 - a.x, dy = 380 - a.y, L = Math.hypot(dx, dy);
+            const pt = document.querySelector('svg.map').createSVGPoint();
+            pt.x = a.x + dx / L * 5.5; pt.y = a.y + dy / L * 5.5;
+            const s = pt.matrixTransform(p.getScreenCTM());
+            const hit = document.elementFromPoint(s.x, s.y);
+            return [s.x, s.y, hit && hit.getAttribute('class')];
+        })()""")
+        res["clear"]["aim_hits"] = spot[2]
+        await pg.mouse.click(spot[0], spot[1]); await pg.wait_for_timeout(400)
+        res["clear"]["after_click_feature"] = await highlighted()
+
+        # Panning away from the DNA keeps it.
+        await pg.mouse.move(cx, cy); await pg.mouse.down()
+        await pg.mouse.move(cx + 60, cy + 40, steps=8); await pg.mouse.up()
+        await pg.wait_for_timeout(300)
+        res["clear"]["after_pan"] = await highlighted()
+        # So does the pointer simply leaving.
+        await pg.mouse.move(cx, cy)
+        await pg.mouse.move(8, cy, steps=6); await pg.wait_for_timeout(300)
+        res["clear"]["after_leave"] = await highlighted()
+        # Escape clears it too.
+        await pg.keyboard.press("Escape"); await pg.wait_for_timeout(300)
+        res["clear"]["after_escape"] = await highlighted()
+
         res["errors"] = errors
         print(json.dumps(res, indent=1, ensure_ascii=False))
         await b.close()

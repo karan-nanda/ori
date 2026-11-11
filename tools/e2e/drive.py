@@ -49,7 +49,7 @@ async def main():
             await pg.mouse.wheel(0, -120); await pg.wait_for_timeout(16)
         await pg.wait_for_timeout(400)
         zoom_stats = await pg.evaluate(STOP)
-        zoom_label = await pg.locator(".zoom-controls button").nth(2).inner_text()
+        zoom_label = await pg.locator(".zoom-controls button").last.inner_text()
         await pg.screenshot(path=f"{OUT}/3-zoomed.png")
 
         # Drag-pan, measuring frames
@@ -63,7 +63,7 @@ async def main():
         sel_after_pan = await pg.locator(".details h2").count()
 
         # Reset, then click a feature -> details + wedge
-        await pg.locator(".zoom-controls button").nth(2).click()
+        await pg.locator(".zoom-controls button").last.click()
         await pg.wait_for_timeout(400)
         pt = await point_on(pg.locator(f'path.feature[data-key="{TET}"]'))
         await pg.mouse.click(pt["x"], pt["y"])
