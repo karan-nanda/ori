@@ -60,8 +60,19 @@ button:disabled { opacity: .5; cursor: default; }
   display: flex; flex-direction: column; max-height: calc(100vh - 90px); position: sticky; top: 16px; }
 
 /* --- map --- */
+/* The ring is capped in height so the sequence view below it stays on
+   screen without scrolling the page: the budget is the top bar, the padding
+   and enough rows to read the selected bases. Its card shrinks with it
+   rather than leaving an empty band either side of the circle. The line
+   view is wide and short, so it just fills the column. */
 .map { width: 100%; height: auto; background: var(--surface); border: 1px solid var(--border);
   border-radius: 12px; display: block; user-select: none; }
+/* The frame is sized from the height cap and the viewBox's own aspect ratio
+   (--vbh), which the map sets. Sizing the frame rather than the SVG keeps
+   the card exactly the shape of the drawing — no empty band beside the
+   circle — and avoids the circular sizing that `fit-content` would cause. */
+.map-frame.ring { width: min(100%, calc(clamp(240px, 100vh - 380px, 760px) * 1000 / var(--vbh, 760)));
+  margin: 0 auto; }
 .backbone { fill: none; stroke: var(--backbone); stroke-width: 1.6; }
 .backbone.inner { stroke-width: .8; }
 .backbone.line { stroke-width: 2; stroke-linecap: round; }

@@ -8,6 +8,8 @@ Working and tested:
 - **map as a circle or a straight line**, with fluid zoom and pan (60 fps). A linear molecule
   opens as a line and a circular one as a ring; the toggle in the map's corner overrides either.
   Unrolling a circular plasmid splits features through the origin into a piece at each end.
+  The ring is capped in height so the sequence view below stays on screen without scrolling,
+  and its card shrinks to the circle rather than leaving an empty band beside it.
 - fixed-size labels
 - drag-to-select, in either view
 - enzymes, ORFs, primers with Tm, digest and gel
@@ -143,6 +145,12 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
 - In this Windows setup, bash heredocs that contain quotes or `\n` break. Write scripts to a file and run them instead.
 - gb-io keeps line breaks inside multi-line qualifiers. `clean_qualifier` in `plasmid.rs` normalises them. Without that, GenBank export doesn't re-import.
 - pBR322 has both a gene and a CDS named `tet`. Anything that lists features by label should de-duplicate.
+- The map's height is capped, so the SVG element is often a different shape from its viewBox and
+  the browser scales the drawing to fit and centres it. Pointer maths has to undo that (`fit()`
+  in `map.rs`); assuming the viewBox fills the element puts every click in the wrong place.
+- Don't size the map card with `width: fit-content` on the frame and `max-width: 100%` on the
+  SVG: that's circular and the browser collapses the whole map to 2px. The frame's width is
+  computed from the height cap and the viewBox's aspect ratio instead, passed in as `--vbh`.
 - quick-xml emits `&lt;` and friends as their own `Event::GeneralRef`, which splits the text
   around them. Element text has to be accumulated across events, or you get only the first piece.
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second

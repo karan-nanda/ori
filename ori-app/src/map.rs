@@ -586,7 +586,7 @@ pub fn PlasmidMap() -> Element {
         live: Signal::new(None),
     });
     // Screen rect of the SVG (for converting pointer px to map units).
-    let mut rect = use_signal(|| (0.0f64, 0.0f64, 1.0f64));
+    let mut rect = use_signal(|| (0.0f64, 0.0f64, 1.0f64, 1.0f64));
     let mut svg_el = use_signal(|| None::<Rc<MountedData>>);
     let mut drag = use_signal(|| None::<Drag>);
     let mut hover_pos = use_signal(|| (0.0f64, 0.0f64));
@@ -605,18 +605,26 @@ pub fn PlasmidMap() -> Element {
         spawn(async move {
             if let Some(el) = svg_el.peek().clone()
                 && let Ok(r) = el.get_client_rect().await {
-                    rect.set((r.origin.x, r.origin.y, r.size.width.max(1.0)));
+                    rect.set((r.origin.x, r.origin.y, r.size.width.max(1.0), r.size.height.max(1.0)));
                 }
         });
     };
 
-    // Screen (client px) -> SVG viewBox units. The viewBox is always W wide,
-    // so one scale does both axes; only its y origin moves.
+    // Where the viewBox actually lands on screen: (left, top, px per unit,
+    // y origin). The map is capped in height, so the element is often a
+    // different shape from the viewBox, and the default preserveAspectRatio
+    // then scales the drawing to fit and centres it. Assuming it fills the
+    // element would put every click in the wrong place.
+    let fit = move || {
+        let (rx, ry, rw, rh) = *rect.peek();
+        let (vb_y, vb_h) = geo.peek().as_ref().map(|g| g.vb).unwrap_or((0.0, H));
+        let k = (rw / W).min(rh / vb_h);
+        (rx + (rw - W * k) / 2.0, ry + (rh - vb_h * k) / 2.0, k, vb_y)
+    };
+    // Screen (client px) -> SVG viewBox units.
     let to_view = move |cx: f64, cy: f64| {
-        let (rx, ry, rw) = *rect.peek();
-        let s = W / rw;
-        let vb_y = geo.peek().as_ref().map(|g| g.vb.0).unwrap_or(0.0);
-        ((cx - rx) * s, (cy - ry) * s + vb_y)
+        let (ox, oy, k, vb_y) = fit();
+        ((cx - ox) / k, (cy - oy) / k + vb_y)
     };
     // Screen -> map units (undoing the current zoom/pan).
     let to_map = move |cx: f64, cy: f64| {
@@ -645,10 +653,12 @@ pub fn PlasmidMap() -> Element {
     };
 
     let (k, tx, ty) = (*view.k.read(), *view.tx.read(), *view.ty.read());
+    // The two views are sized differently, so the CSS needs to tell them apart.
+    let shape_class = if *ori.linear_view.read() { "line" } else { "ring" };
     let frame_class = match *drag.read() {
-        Some(Drag::Pan { .. }) => "map-frame panning",
-        Some(Drag::Select { .. }) => "map-frame selecting",
-        None => "map-frame",
+        Some(Drag::Pan { .. }) => format!("map-frame {shape_class} panning"),
+        Some(Drag::Select { .. }) => format!("map-frame {shape_class} selecting"),
+        None => format!("map-frame {shape_class}"),
     };
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
@@ -659,14 +669,16 @@ pub fn PlasmidMap() -> Element {
 
     rsx! {
         div {
-            class: frame_class,
+            class: "{frame_class}",
+            // Lets the CSS size the card from the drawing's own proportions.
+            style: "--vbh: {vb_h}",
             onmousemove: move |e| {
                 let c = e.client_coordinates();
-                let (rx, ry, _) = *rect.peek();
+                let (rx, ry, _, _) = *rect.peek();
                 hover_pos.set((c.x - rx, c.y - ry));
             },
             svg {
-                class: "map",
+                class: "map {shape_class}",
                 view_box: "0 {vb_y} {W} {vb_h}",
                 onmounted: move |e| {
                     svg_el.set(Some(e.data()));
@@ -701,7 +713,7 @@ pub fn PlasmidMap() -> Element {
                     let current = *drag.peek();
                     match current {
                         Some(Drag::Pan { x0, y0, tx0, ty0 }) => {
-                            let s = W / rect.peek().2;
+                            let s = 1.0 / fit().2;
                             let (dx, dy) = ((c.x - x0) * s, (c.y - y0) * s);
                             if dx.abs() + dy.abs() > 4.0 {
                                 view.panned.set(true);
