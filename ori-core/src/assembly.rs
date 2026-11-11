@@ -21,6 +21,7 @@
 //! features are the fragments' features shifted by each fragment's offset.
 
 use crate::dna;
+use crate::domesticate;
 use crate::enzymes::{self, Enzyme, Overhang};
 use crate::plasmid::{Feature, Plasmid, Strand, region_len};
 use crate::primer::{self, TmConditions};
@@ -86,6 +87,24 @@ impl Fragment {
     /// The whole of a circular plasmid, opened (linearised) at `at`.
     pub fn opened_at(p: &Plasmid, at: usize, name: &str) -> Fragment {
         Fragment::from_region(p, at, at, name)
+    }
+
+    /// Internal sites of `enzyme`, which Golden Gate would cut the assembly
+    /// apart at. These are what [`Fragment::domesticated`] removes.
+    pub fn internal_sites(&self, enzyme: &'static Enzyme) -> Vec<enzymes::CutSite> {
+        enzymes::find_sites(&self.seq, false, enzyme)
+    }
+
+    /// The same fragment with `enzyme`'s internal sites mutated away, plus the
+    /// plan that says what changed. Annotated proteins are preserved; the bases
+    /// at each end are left alone, since they are the junction overhangs the
+    /// rest of the design is built on.
+    pub fn domesticated(&self, enzyme: &'static Enzyme) -> (Fragment, domesticate::Plan) {
+        let n = self.seq.len();
+        let k = overhang_len(enzyme).min(n);
+        let frozen = [(0, k), (n - k, n)];
+        let plan = domesticate::plan(&self.seq, false, &self.features, &[enzyme], &frozen);
+        (Fragment { seq: plan.seq.clone(), ..self.clone() }, plan)
     }
 }
 
@@ -331,7 +350,7 @@ pub fn design(
                 let inside = enzymes::find_sites(&f.seq, false, enzyme).len();
                 if inside > 0 {
                     warnings.push(format!(
-                        "{} contains {inside} internal {} site{}; the assembly would be cut apart (domesticate the fragment first)",
+                        "{} contains {inside} internal {} site{}; the assembly would be cut apart — domesticate the fragment to mutate them away",
                         f.name,
                         enzyme.name,
                         if inside == 1 { "" } else { "s" }
@@ -534,6 +553,48 @@ mod tests {
         f[1].seq.splice(100..106, *b"GGTCTC");
         let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
         assert!(a.warnings.iter().any(|w| w.contains("internal BsaI site")), "{:?}", a.warnings);
+    }
+
+    #[test]
+    fn domesticating_a_fragment_clears_the_warning() {
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        let mut f = frags();
+        f[1].seq.splice(100..106, *b"GGTCTC");
+        assert_eq!(f[1].internal_sites(bsai).len(), 1);
+
+        let (clean, plan) = f[1].domesticated(bsai);
+        assert!(plan.is_clean() && plan.changes.len() == 1, "{plan:?}");
+        assert!(clean.internal_sites(bsai).is_empty());
+        // Same length and name, so the design around it is untouched...
+        assert_eq!((clean.seq.len(), clean.name.as_str()), (f[1].seq.len(), "gfp"));
+        // ...including the overhangs at both ends, which the junctions depend on.
+        assert_eq!(&clean.seq[..4], &f[1].seq[..4]);
+        assert_eq!(&clean.seq[clean.seq.len() - 4..], &f[1].seq[f[1].seq.len() - 4..]);
+
+        f[1] = clean;
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        assert!(!a.warnings.iter().any(|w| w.contains("internal BsaI site")), "{:?}", a.warnings);
+        assert_eq!(a.junctions.iter().map(|j| j.at).collect::<Vec<_>>(), vec![400, 700, 0]);
+    }
+
+    #[test]
+    fn domestication_keeps_a_fragment_s_proteins() {
+        let data = include_bytes!("../../samples/pBR322.gb");
+        let p = Plasmid::parse(data, "x").unwrap();
+        let bsmbi = Enzyme::by_name("BsmBI").unwrap();
+        let vector = Fragment::opened_at(&p, 100, "pBR322");
+        assert!(!vector.internal_sites(bsmbi).is_empty());
+
+        let (clean, plan) = vector.domesticated(bsmbi);
+        assert!(clean.internal_sites(bsmbi).is_empty(), "{plan:?}");
+        // Every whole CDS the fragment carries still codes for the same protein.
+        for ft in clean.features.iter().filter(|f| f.kind == "CDS" && (f.end - f.start) % 3 == 0) {
+            let read = |s: &[u8]| {
+                let region = &s[ft.start..ft.end];
+                dna::translate(&if ft.strand == Strand::Reverse { dna::revcomp(region) } else { region.to_vec() })
+            };
+            assert_eq!(read(&vector.seq), read(&clean.seq), "{} changed", ft.label);
+        }
     }
 
     #[test]

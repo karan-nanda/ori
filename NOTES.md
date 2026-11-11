@@ -23,9 +23,13 @@ Working and tested:
 - **SnapGene `.dna` import**: features (including ones through the origin), the description, and
   the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
   GenBank and FASTA.
+- **Domestication**: with Golden Gate chosen, any staged fragment holding an internal site of the
+  chosen enzyme gets a one-click fix that mutates the site away. Inside a CDS the change is always
+  silent and picks the synonymous codon *E. coli* prefers; elsewhere it's reported as being in a
+  named feature (risky) or in bare DNA. A site with no safe change is left alone and says why.
 
 Tests:
-- `cargo test -p ori-core`: 55 pass
+- `cargo test -p ori-core`: 73 pass
 - `cargo test -p ori-app --no-default-features`: 19 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -37,7 +41,7 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    - The downloaded files in `tools/refs/` are unused.
 2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
    stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
-   warning; domestication (removing internal type IIS sites by silent mutation).
+   warning (today Ori warns and you shift the junction by hand).
 
 Smaller loose ends:
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
@@ -85,6 +89,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive5.py` | assembly: stage fragments, Gibson + Golden Gate, build and round-trip |
 | `drive6.py` | SnapGene import: features, saved primers, GenBank round-trip |
 | `drive7.py` | the line view: topology on open, the toggle, split features, drag-select |
+| `drive8.py` | domestication: internal sites found, silently mutated, warning cleared |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 
@@ -112,6 +117,15 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `assembly.rs`: Gibson / Golden Gate. `design()` is pure: fragments in, assembled plasmid +
     primers + junction warnings out. Both methods assemble to the plain concatenation of the
     fragments; only the junction chemistry differs. The module header explains the primer tails.
+  - `domesticate.rs`: mutating an enzyme's sites out of a sequence. `plan()` is pure: it returns
+    the new sequence plus a `Change` per base with the reason (silent in a named CDS, bare DNA, or
+    inside some other feature), and an `Unfixable` for any site it refuses to touch. A candidate is
+    accepted only if the whole sequence ends up with *fewer* target sites, which is what stops a
+    change quietly creating a site somewhere else. Reading frames come from the CDS features
+    (honouring `codon_start`); a CDS whose length isn't a multiple of 3 has been clipped, so its
+    frame is unknown and its bases are refused rather than guessed at. Synonyms are ranked by
+    `dna::relative_codon_usage` (E. coli), not raw usage, which can't be compared between amino
+    acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
   - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
     here. The module header documents the packet layout and the two awkward parts: qualifier text
     is HTML inside XML, and a feature through the origin is a descending range.
@@ -171,6 +185,8 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   the arc and onto the invisible `select-ring` band, so it reports the click as intercepted.
   Real clicks are fine (the shapes paint over that band). Aim at a point on the arc instead —
   `drive2.py` steps inward from `getPointAtLength`.
+- In the Assembly panel the fragments table and the junctions table are both `table.list`, so an
+  e2e selector for one picks up the other. `drive8.py` filters the rows by " bp ".
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
   one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
   it to be visible.

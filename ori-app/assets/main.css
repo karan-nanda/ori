@@ -300,6 +300,8 @@ button.link { border: 0; background: none; padding: 0 4px; color: var(--accent);
 .paste-fragment textarea { font-family: var(--mono); font-size: 12px; padding: 8px 10px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface); resize: vertical; }
 .paste-fragment button { justify-self: start; }
+.dom-card .primer-title { gap: 12px; align-items: center; }
+.dom-card ul.warnings { margin-top: 2px; }
 ul.warnings { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 12.5px; }
 ul.warnings li { overflow-wrap: anywhere; }
 code .tail { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 1px 0; font-weight: 700; }

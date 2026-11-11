@@ -5,6 +5,7 @@
 
 use dioxus::prelude::*;
 use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Method};
+use ori_core::domesticate::{Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::primer::TmConditions;
 
@@ -268,6 +269,10 @@ pub fn AssemblyPanel() -> Element {
             }
         }
 
+        if let Method::GoldenGate { enzyme } = method {
+            Domestication { enzyme }
+        }
+
         match result {
             None => rsx! {
                 p { class: "muted small-text",
@@ -280,6 +285,109 @@ pub fn AssemblyPanel() -> Element {
             Some(Ok(a)) => rsx! {
                 AssemblyResult { assembly: a }
             },
+        }
+    }
+}
+
+/// What a change did, and whether it's one to look at twice.
+fn describe(reason: &Reason) -> (String, bool) {
+    match reason {
+        Reason::Silent { cds, codon, aa, from, to } => (
+            format!("silent in {cds} — {}{} {}→{}", *aa as char, codon + 1, show(from), show(to)),
+            false,
+        ),
+        Reason::Neutral { inside } if inside.is_empty() => ("outside every feature".into(), false),
+        Reason::Neutral { inside } => (format!("inside {}", inside.join(", ")), true),
+    }
+}
+
+/// Offers to mutate away the type IIS sites sitting inside the staged
+/// fragments, which Golden Gate would otherwise cut the assembly apart at.
+#[component]
+fn Domestication(enzyme: &'static Enzyme) -> Element {
+    let mut ori = use_ori();
+    let parts = ori.assembly.read().parts.clone();
+    // Only fragments with a site to fix; planning is skipped for the rest.
+    let jobs: Vec<(usize, Fragment, usize, Plan)> = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let found = f.internal_sites(enzyme).len();
+            (found > 0).then(|| {
+                let (clean, plan) = f.domesticated(enzyme);
+                (i, clean, found, plan)
+            })
+        })
+        .collect();
+    if jobs.is_empty() {
+        return rsx! {};
+    }
+    let fixable: Vec<(usize, Fragment)> =
+        jobs.iter().filter(|(.., p)| !p.changes.is_empty()).map(|(i, c, ..)| (*i, c.clone())).collect();
+
+    rsx! {
+        h3 { "Domestication" }
+        p { class: "muted small-text",
+            "{enzyme.name} cuts every copy of its site, including the ones inside a fragment, so the assembly would come apart. These point mutations remove them: inside a CDS only where the protein is untouched, choosing the synonymous codon "
+            i { "E. coli" }
+            " prefers. The fragment ends are left alone, since the junctions are built on them."
+        }
+        if fixable.len() > 1 {
+            div { class: "panel-controls",
+                button {
+                    class: "primary",
+                    onclick: {
+                        let all = fixable.clone();
+                        move |_| {
+                            let mut s = ori.assembly.write();
+                            for (i, clean) in &all {
+                                s.parts[*i] = clean.clone();
+                            }
+                        }
+                    },
+                    "Domesticate all {fixable.len()} fragments"
+                }
+            }
+        }
+
+        for (i , clean , found , plan) in jobs {
+            div { class: "primer-card dom-card", key: "dom-{i}-{clean.name}",
+                div { class: "primer-title",
+                    "{clean.name} · {found} internal {enzyme.name} site" {if found == 1 { "" } else { "s" }}
+                    if plan.changes.is_empty() {
+                        span { class: "muted small-text", "nothing safe to change" }
+                    } else {
+                        button {
+                            class: "primary",
+                            title: "Replace the staged fragment with the domesticated sequence",
+                            onclick: {
+                                let clean = clean.clone();
+                                move |_| ori.assembly.write().parts[i] = clean.clone()
+                            },
+                            "Domesticate ({plan.changes.len()} change"
+                            {if plan.changes.len() == 1 { ")" } else { "s)" }}
+                        }
+                    }
+                }
+                ul { class: "warnings",
+                    for c in plan.changes.iter() {
+                        {
+                            let (why, risky) = describe(&c.reason);
+                            rsx! {
+                                li { class: if risky { "warn" } else { "muted" },
+                                    span { class: "mono", "{c.pos + 1} {c.from as char}→{c.to as char}" }
+                                    " · {why}"
+                                }
+                            }
+                        }
+                    }
+                    for u in plan.unfixable.iter() {
+                        li { class: "warn",
+                            "the site at {u.site_start + 1} has to stay: {u.reason}. Redesign that stretch by hand, or cut the fragment somewhere else."
+                        }
+                    }
+                }
+            }
         }
     }
 }

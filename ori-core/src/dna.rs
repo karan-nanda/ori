@@ -92,6 +92,45 @@ pub fn translate(seq: &[u8]) -> String {
     seq.as_chunks::<3>().0.iter().map(|c| translate_codon(c) as char).collect()
 }
 
+/// Codon usage in *E. coli* K-12, occurrences per thousand codons (Kazusa),
+/// indexed like `CODON_TABLE`. Used only to rank synonymous codons against
+/// each other, so the absolute scale doesn't matter: swapping in CTA for CTG
+/// is silent but slows translation, and this is what tells the two apart.
+const CODON_USAGE: &[f64; 64] = &[
+    // TTT  TTC  TTA  TTG   TCT  TCC  TCA  TCG   TAT  TAC  TAA  TAG   TGT  TGC  TGA  TGG
+    22.1, 16.6, 13.9, 13.7, 8.5, 8.6, 7.2, 8.9, 16.2, 12.2, 2.0, 0.2, 5.2, 6.4, 0.9, 15.3,
+    // CTT  CTC  CTA  CTG   CCT  CCC  CCA  CCG   CAT  CAC  CAA  CAG   CGT  CGC  CGA  CGG
+    11.0, 11.0, 3.9, 52.6, 7.0, 5.5, 8.4, 23.2, 12.9, 9.6, 15.3, 28.8, 20.9, 22.0, 3.6, 5.4,
+    // ATT  ATC  ATA  ATG   ACT  ACC  ACA  ACG   AAT  AAC  AAA  AAG   AGT  AGC  AGA  AGG
+    30.3, 25.1, 4.4, 27.9, 9.0, 23.4, 7.1, 14.4, 17.7, 21.6, 33.6, 10.3, 8.8, 16.1, 2.1, 1.2,
+    // GTT  GTC  GTA  GTG   GCT  GCC  GCA  GCG   GAT  GAC  GAA  GAG   GGT  GGC  GGA  GGG
+    18.3, 15.3, 10.9, 26.4, 15.4, 25.5, 20.2, 33.6, 32.1, 19.1, 39.4, 17.8, 24.7, 29.6, 8.0,
+    11.1,
+];
+
+/// How often `codon` is used in *E. coli*, per thousand codons; 0 if the codon
+/// has an ambiguous base.
+pub fn codon_usage(codon: &[u8]) -> f64 {
+    match (codon_index(codon[0]), codon_index(codon[1]), codon_index(codon[2])) {
+        (Some(a), Some(b), Some(d)) => CODON_USAGE[a << 4 | b << 2 | d],
+        _ => 0.0,
+    }
+}
+
+/// `codon`'s usage as a fraction of the most-used codon for the same amino
+/// acid: 1.0 for the one *E. coli* prefers, down towards 0 for one it avoids.
+/// Raw usage can't be compared between amino acids — Leu's CTG beats every Gly
+/// codon simply because Leu is commoner — so this is the honest comparison
+/// when choosing which synonym to swap in.
+pub fn relative_codon_usage(codon: &[u8]) -> f64 {
+    let aa = translate_codon(codon);
+    if aa == b'X' {
+        return 0.0;
+    }
+    let best = (0..64).filter(|&i| CODON_TABLE[i] == aa).fold(0.0f64, |m, i| m.max(CODON_USAGE[i]));
+    if best > 0.0 { codon_usage(codon) / best } else { 0.0 }
+}
+
 pub fn is_stop(c: &[u8]) -> bool {
     translate_codon(c) == b'*'
 }
@@ -126,5 +165,41 @@ mod tests {
         assert_eq!(translate(b"ATGNNN"), "MX");
         // Every codon maps to something; exactly 3 stops in the standard code.
         assert_eq!(CODON_TABLE.iter().filter(|&&c| c == b'*').count(), 3);
+    }
+
+    #[test]
+    fn codon_usage_table() {
+        // It's a per-thousand table, so it sums to 1000.
+        let sum: f64 = CODON_USAGE.iter().sum();
+        assert!((sum - 1000.0).abs() < 5.0, "sums to {sum}");
+        assert!(CODON_USAGE.iter().all(|&v| v > 0.0));
+        // The textbook E. coli preferences, which are what the ranking relies on.
+        for (common, rare) in [
+            (&b"CTG"[..], &b"CTA"[..]), // Leu
+            (b"CGT", b"AGG"),           // Arg
+            (b"GGC", b"GGA"),           // Gly
+            (b"AAA", b"AAG"),           // Lys
+            (b"GAA", b"GAG"),           // Glu
+            (b"CCG", b"CCC"),           // Pro
+            (b"ATC", b"ATA"),           // Ile
+        ] {
+            assert_eq!(translate(common), translate(rare), "{common:?} / {rare:?} aren't synonyms");
+            assert!(codon_usage(common) > codon_usage(rare), "{common:?} should beat {rare:?}");
+        }
+        assert_eq!(codon_usage(b"NNN"), 0.0);
+    }
+
+    #[test]
+    fn relative_usage_is_per_amino_acid() {
+        // The preferred codon of each amino acid scores 1.
+        for best in [&b"CTG"[..], b"GGC", b"CGC", b"AAA", b"GAA", b"ATT", b"GCG"] {
+            assert_eq!(relative_codon_usage(best), 1.0, "{best:?}");
+        }
+        // Raw usage would rank a mediocre Leu codon above the best Gly codon;
+        // relative usage doesn't.
+        assert!(codon_usage(b"CTT") < codon_usage(b"GGC"));
+        assert!(relative_codon_usage(b"GGC") > relative_codon_usage(b"CTT"));
+        assert!(relative_codon_usage(b"CGA") < 0.2); // Arg CGA really is avoided
+        assert_eq!(relative_codon_usage(b"NNN"), 0.0);
     }
 }

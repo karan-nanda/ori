@@ -5,6 +5,7 @@
 pub mod assembly;
 pub mod digest;
 pub mod dna;
+pub mod domesticate;
 pub mod edit;
 pub mod enzymes;
 pub mod genbank;
