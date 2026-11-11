@@ -1,6 +1,6 @@
 # Where to pick up
 
-Last updated: 2026-11-10
+Last updated: 2026-11-11
 
 ## State right now
 
@@ -79,14 +79,18 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | script | covers |
 |---|---|
 | `drive.py` | zoom and pan frame timing |
-| `drive2.py` | fixed-size labels, drag-select |
+| `drive2.py` | fixed-size labels, drag-select, click/Escape to clear |
 | `drive3.py` | edit, undo/redo, annotate, save/reopen |
 | `drive4.py` | sequence view: wrap, click/shift/drag select, map sync, delete, re-wrap |
 | `drive5.py` | assembly: stage fragments, Gibson + Golden Gate, build and round-trip |
 | `drive6.py` | SnapGene import: features, saved primers, GenBank round-trip |
 | `drive7.py` | the line view: topology on open, the toggle, split features, drag-select |
 
-`mkdna.py` beside them builds a SnapGene file, so those two tests need no network.
+`mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
+
+The scripts print JSON and don't assert: read the output. Keys that are booleans or that name a
+measurement (`cw_vs_text`, `zoom`, `clear`, …) are the ones that are really being checked, so
+a value that looks off there is a failure even though the script exited 0.
 
 The tests use the installed Edge (`channel="msedge"`), so no browser download is needed.
 
@@ -119,6 +123,8 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `main.rs`: the `Ori` context. Signals hold state, and memos compute sites, ORFs and primer hits.
     - `ori.edit()` and `ori.annotate()` are the only ways the plasmid changes. Each pushes an undo step.
     - `doc` is bumped only on load. It keys the map, so edits keep the zoom.
+    - Keyboard lives in one `document::eval` listener that posts strings back: Ctrl+Z / Ctrl+Shift+Z
+      / Ctrl+Y / Ctrl+S, and Escape to clear the selection. It ignores keys typed into a field.
   - `map.rs`: the SVG map, as a ring or a line. Geometry is memoized and ignores hover,
     selection and zoom.
     - A `Frame` decides whether a base becomes an angle or an x, and everything else — drag,
@@ -126,8 +132,12 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
     - Offsets from the backbone are signed: + is outward on the ring and upward on the line.
     - The ring fills a fixed square canvas; the line sets the viewBox to fit its content, so a
       sequence with few labels doesn't sit in a tall empty box.
+    - On screen the ring is capped in height (CSS, `calc(100vh - 380px)`) so the sequence view
+      stays visible. Raise that number for a smaller map and more sequence.
     - Highlighting is generated CSS on `data-key`.
     - Zoom is a CSS transform. `--inv` keeps labels a constant size.
+    - `finish_drag(released)` ends every drag. `released` is false on mouse-leave, which is what
+      stops the pointer wandering off the map from counting as a click and clearing the selection.
   - `details.rs`: the selection card and `EditBox`.
   - `seqview.rs`: the base-level view. `layout()` is pure and unit-tested. Everything is placed in
     character columns via `--cw` (one monospace char in px, observed with `onresize` on a hidden span).
