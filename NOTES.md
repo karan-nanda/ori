@@ -40,9 +40,43 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 ## Next steps (in order)
 
-1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+1. **Domestication rescue** — the feature the tolerance strip was built for, and the next thing
+   to do. Today, when no synonymous codon removes an internal type IIS site, `domesticate::plan`
+   gives up and records an `Unfixable`. With per-residue tolerance in hand it can instead offer
+   ranked *non-silent* substitutions: "no silent fix, but G239A removes the site and that position
+   is variable (G 41%, A 33%)". That turns a dead end into a decision.
+
+   Plan:
+   - **Get structured alternatives out of the model.** `assets/esm.js` currently returns `alt` as a
+     pre-formatted display string of the top three. Change it to return the full 20-way probability
+     vector per residue and move the formatting into Rust. The substitution that happens to remove
+     the enzyme site may not be in the top three, so the whole distribution is needed.
+   - **Use masked marginals on this path.** The strip reads the distribution with the wild-type
+     residue still visible (one forward pass, cheap, fine for "how conserved is this"). For
+     *ranking substitutions* that biases toward the wild type; the honest version masks the
+     position and re-runs. That is one pass per position, but a failed domestication only involves
+     a handful of positions, so it's affordable. Keep the cheap pass for the strip.
+   - **Pass tolerance into core as data.** `ori-core` must stay free of the model and the network,
+     so `domesticate::plan` takes a new optional argument — a lookup from (protein sequence,
+     residue index) to the scores. Core tests supply synthetic maps. Do not let `ori-core` learn
+     about ESM.
+   - **Rank it last.** `rank()`'s `Key` gets a new class after bare DNA (0), silent (1) and risky
+     non-coding (2): non-silent-in-CDS (3). Only propose one when the residue's constraint is low
+     (start around < 0.5) and the replacement is plausible next to the wild type (start around
+     p_new >= 0.5 * p_wt). Tune both against pBR322 before trusting them.
+   - **Never bulk-apply it.** "Domesticate all" stays silent-only. A change that alters the protein
+     has to be accepted one at a time, in the card, with its numbers visible. This is the product
+     decision in the whole feature; don't quietly relax it.
+   - `Reason` gains a variant carrying the substitution and its numbers; `Plan` gains a counter
+     beside `silent()` / `risky()`; `summary()` has to mention protein changes separately.
+   - **Score the fragments too.** `seqview.rs` only asks for the open plasmid's visible CDSs.
+     Staged assembly fragments carry their own features, so the Assembly tab needs to call
+     `ensure_scored` for those proteins as well, or the rescue has nothing to work from.
+   - Wording stays flags, not outcomes — see the rule under "Protein scoring".
+
+2. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
-2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
+3. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
    stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
    warning (today Ori warns and you shift the junction by hand).
 
