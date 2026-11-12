@@ -35,6 +35,10 @@ const MIN_OVERLAP_TM: f64 = 48.0;
 pub const MIN_FRAGMENT: usize = 30;
 /// Allowed Gibson homology arm lengths.
 pub const HOMOLOGY_RANGE: std::ops::RangeInclusive<usize> = 15..=60;
+/// How far a Golden Gate junction may be moved when looking for a better
+/// overhang. Past about ten bases the junction isn't where the user put it any
+/// more, and they would rather be told to re-cut the fragment.
+pub const MAX_SHIFT: i64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Method {
@@ -333,39 +337,10 @@ pub fn design(
             if !matches!(enzyme.overhang(), Overhang::FivePrime(_)) {
                 warnings.push(format!("{} doesn't leave a 5' overhang; Golden Gate needs one", enzyme.name));
             }
-            for j in &junctions {
-                let oh = &j.bases;
-                if dna::revcomp(oh) == *oh {
-                    warnings.push(format!(
-                        "{} → {}: overhang {} is its own reverse complement, so fragments can join backwards",
-                        j.upstream,
-                        j.downstream,
-                        show(oh)
-                    ));
-                }
-                if oh.iter().all(|&b| b == oh[0]) {
-                    warnings.push(format!(
-                        "{} → {}: overhang {} is a single repeated base, which ligates inefficiently",
-                        j.upstream,
-                        j.downstream,
-                        show(oh)
-                    ));
-                }
-            }
-            // Two junctions with the same (or complementary) overhang can swap.
-            for (a, b) in pairs(junctions.len()) {
-                let (x, y) = (&junctions[a].bases, &junctions[b].bases);
-                if x == y || dna::revcomp(x) == *y {
-                    warnings.push(format!(
-                        "junctions {} → {} and {} → {} share the overhang {}; fragments could assemble in the wrong order",
-                        junctions[a].upstream,
-                        junctions[a].downstream,
-                        junctions[b].upstream,
-                        junctions[b].downstream,
-                        show(x)
-                    ));
-                }
-            }
+            // One line per junction rather than one per clashing pair: each
+            // names a junction that can be moved, which is what the reader
+            // can actually act on.
+            warnings.extend((0..junctions.len()).filter_map(|i| overhang_clash(&junctions, i)));
             // A site left inside a fragment gets cut again in the reaction.
             for f in fragments {
                 let inside = enzymes::find_sites(&f.seq, false, enzyme).len();
@@ -404,6 +379,202 @@ pub fn overhang_len(e: &Enzyme) -> usize {
     }
 }
 
+/// Whether junction `i`'s overhang is a problem, and in what way.
+///
+/// [`design`] builds the Golden Gate warnings from this, and the UI asks it
+/// which junctions to offer a move for, so the two can't drift apart. It reads
+/// only the overhangs, which is what makes [`suggest_shifts`] cheap: moving one
+/// junction changes that junction's overhang and no other.
+pub fn overhang_clash(junctions: &[Junction], i: usize) -> Option<String> {
+    let j = junctions.get(i)?;
+    let oh = &j.bases;
+    let (a, b) = (&j.upstream, &j.downstream);
+    if oh.is_empty() {
+        return None;
+    }
+    if dna::revcomp(oh) == *oh {
+        return Some(format!(
+            "{a} → {b}: overhang {} is its own reverse complement, so fragments can join backwards",
+            show(oh)
+        ));
+    }
+    if oh.iter().all(|&x| x == oh[0]) {
+        return Some(format!("{a} → {b}: overhang {} is a single repeated base, which ligates inefficiently", show(oh)));
+    }
+    for (k, other) in junctions.iter().enumerate() {
+        if k == i {
+            continue;
+        }
+        let (x, y) = (&other.upstream, &other.downstream);
+        match closeness(oh, &other.bases) {
+            0 => {
+                return Some(format!(
+                    "{a} → {b}: overhang {} is also {x} → {y}'s, so fragments could assemble in the wrong order",
+                    show(oh)
+                ));
+            }
+            1 => {
+                return Some(format!(
+                    "{a} → {b}: overhang {} differs from {x} → {y}'s {} in one base only, which is where misligation happens",
+                    show(oh),
+                    show(&other.bases)
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How many bases separate two overhangs, counting an overhang and the reverse
+/// complement of the other as the same thing: a sticky end anneals either way
+/// round, so a 4 nt set has to be distinct in both orientations.
+fn closeness(a: &[u8], b: &[u8]) -> usize {
+    let hamming = |x: &[u8]| {
+        if x.len() == a.len() { a.iter().zip(x).filter(|(p, q)| p != q).count() } else { usize::MAX }
+    };
+    hamming(b).min(hamming(&dna::revcomp(b)))
+}
+
+/// One way to move a junction so its overhang stops clashing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shift {
+    pub junction: usize,
+    /// Bases the boundary moves. Positive moves it downstream, lengthening the
+    /// upstream fragment and shortening the downstream one.
+    pub delta: i64,
+    /// The overhang the junction would have instead.
+    pub bases: Vec<u8>,
+}
+
+/// Ways to move junction `i` so its overhang is clash-free, nearest first.
+///
+/// The product is the fragments concatenated, so moving a boundary doesn't
+/// change the assembled sequence at all — only which fragment each base is
+/// amplified on, and so which bases become the sticky end. That is why this can
+/// be offered as a one-click fix rather than a redesign: nothing about the
+/// finished plasmid is up for negotiation, only where the seam falls.
+///
+/// A candidate has to be clean on its own terms (not palindromic, not one base
+/// repeated) and at least two bases away from every other overhang in the set,
+/// in both orientations. It also must not pull a recognition site that used to
+/// straddle the boundary into one of the fragments, which would trade a
+/// misligation for a cut-up product.
+///
+/// Empty for a single fragment: there is no neighbour to trade bases with, and
+/// the only way to change that overhang is to open the vector elsewhere.
+pub fn suggest_shifts(fragments: &[Fragment], enzyme: &'static Enzyme, i: usize) -> Vec<Shift> {
+    let n = fragments.len();
+    let k = overhang_len(enzyme);
+    if n < 2 || i >= n || k == 0 {
+        return vec![];
+    }
+    // Every other junction's overhang, which the candidate has to stay clear
+    // of. Junction j's overhang is the start of fragment j+1, and moving
+    // junction i leaves every other fragment's start where it was.
+    let others: Vec<Vec<u8>> = (0..n)
+        .filter(|&j| j != i)
+        .map(|j| fragments[(j + 1) % n].seq[..k.min(fragments[(j + 1) % n].seq.len())].to_vec())
+        .collect();
+    let before = |f: &Fragment| enzymes::find_sites(&f.seq, false, enzyme).len();
+    let was = before(&fragments[i]) + before(&fragments[(i + 1) % n]);
+
+    let mut out: Vec<Shift> = (-MAX_SHIFT..=MAX_SHIFT)
+        .filter(|&d| d != 0)
+        .filter_map(|delta| {
+            let moved = shifted(fragments, i, delta).ok()?;
+            let bases = moved[(i + 1) % n].seq.get(..k)?.to_vec();
+            if dna::revcomp(&bases) == bases || bases.iter().all(|&x| x == bases[0]) {
+                return None;
+            }
+            if others.iter().any(|o| closeness(&bases, o) < 2) {
+                return None;
+            }
+            if before(&moved[i]) + before(&moved[(i + 1) % n]) > was {
+                return None;
+            }
+            Some(Shift { junction: i, delta, bases })
+        })
+        .collect();
+    // Nearest first: the user put the junction where it is on purpose, so the
+    // least disturbance wins. Only then prefer a sticky end with both a weak
+    // and a strong base in it.
+    out.sort_by_key(|s| (s.delta.abs(), gc_penalty(&s.bases), s.delta));
+    out
+}
+
+/// All-A/T overhangs anneal weakly and all-G/C ones are the ones that form
+/// hairpins; a mix is the band commercial kits are designed around. A tiebreak,
+/// not a rule — a clash-free overhang beats a well-balanced one.
+fn gc_penalty(oh: &[u8]) -> usize {
+    let gc = oh.iter().filter(|&&b| b == b'G' || b == b'C').count();
+    usize::from(gc == 0 || gc == oh.len())
+}
+
+/// The fragments with junction `junction` moved by `delta` bases.
+///
+/// The bases change hands between the two fragments either side; the product is
+/// unchanged. Annotations come along and are clipped where they now cross the
+/// boundary, the same way cutting the region there would have clipped them.
+///
+/// Moving the *last* junction trades bases across the product's origin, so the
+/// assembled sequence comes out rotated by `delta`. It is the same circular
+/// molecule, numbered from a different base.
+pub fn shifted(fragments: &[Fragment], junction: usize, delta: i64) -> Result<Vec<Fragment>, AssemblyError> {
+    let n = fragments.len();
+    if n < 2 {
+        return Err(AssemblyError(
+            "a single fragment has no neighbour to trade bases with; open the vector somewhere else instead".into(),
+        ));
+    }
+    if junction >= n {
+        return Err(AssemblyError(format!("there is no junction {}", junction + 1)));
+    }
+    if delta == 0 {
+        return Ok(fragments.to_vec());
+    }
+    let (i, j) = (junction, (junction + 1) % n);
+    let (up, down) = (&fragments[i], &fragments[j]);
+    let total = (up.seq.len() + down.seq.len()) as i64;
+    let cut = up.seq.len() as i64 + delta;
+    if cut < MIN_FRAGMENT as i64 || total - cut < MIN_FRAGMENT as i64 {
+        return Err(AssemblyError(format!(
+            "moving that junction {} bases would leave a fragment under {MIN_FRAGMENT} bp",
+            delta.abs()
+        )));
+    }
+    let (a, b) = rejoin(up, down, cut as usize);
+    let mut out = fragments.to_vec();
+    out[i] = a;
+    out[j] = b;
+    Ok(out)
+}
+
+/// Re-cut two fragments that meet, at `cut` bases from the start of the first.
+fn rejoin(up: &Fragment, down: &Fragment, cut: usize) -> (Fragment, Fragment) {
+    let seq = [up.seq.clone(), down.seq.clone()].concat();
+    let off = up.seq.len();
+    let mut feats = up.features.clone();
+    feats.extend(
+        down.features.iter().map(|f| Feature { start: f.start + off, end: f.end + off, ..f.clone() }),
+    );
+    // A feature wholly on one side keeps its identity; one spanning the new
+    // boundary appears clipped on both, which is what a fragment can express.
+    let part = |lo: usize, hi: usize| -> Vec<Feature> {
+        feats
+            .iter()
+            .filter_map(|f| {
+                let (s, e) = (f.start.max(lo), f.end.min(hi));
+                (e > s).then(|| Feature { start: s - lo, end: e - lo, ..f.clone() })
+            })
+            .collect()
+    };
+    (
+        Fragment { name: up.name.clone(), seq: seq[..cut].to_vec(), features: part(0, cut) },
+        Fragment { name: down.name.clone(), seq: seq[cut..].to_vec(), features: part(cut, seq.len()) },
+    )
+}
+
 /// Enzymes that cut outside their recognition site, so they can leave a
 /// scarless junction: the ones Golden Gate is done with.
 pub fn type_iis() -> Vec<&'static Enzyme> {
@@ -434,10 +605,6 @@ fn count_occurrences(hay: &[u8], needle: &[u8]) -> usize {
     // Circular product: search the sequence doubled, minus the repeat at the end.
     let doubled = [hay, &hay[..needle.len() - 1]].concat();
     doubled.windows(needle.len()).filter(|w| *w == needle).count()
-}
-
-fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
-    (0..n).flat_map(move |a| (a + 1..n).map(move |b| (a, b)))
 }
 
 fn show(seq: &[u8]) -> String {
@@ -559,7 +726,7 @@ mod tests {
         let start = f[0].seq[..4].to_vec();
         f[1].seq.splice(0..4, start);
         let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
-        assert!(a.warnings.iter().any(|w| w.contains("share the overhang")), "{:?}", a.warnings);
+        assert!(a.warnings.iter().any(|w| w.contains("is also")), "{:?}", a.warnings);
 
         // GATC is its own reverse complement.
         let mut f = frags();
@@ -696,6 +863,163 @@ mod tests {
         let ambiguous = vec![Fragment::linear("n", &dna_seq(100, 4).iter().map(|_| b'N').collect::<Vec<_>>())];
         assert!(design(&ambiguous, gibson(), "p", 60.0, cond()).is_err());
         assert!(design(&frags(), Method::Gibson { homology: 5 }, "p", 60.0, cond()).is_err());
+    }
+
+    #[test]
+    fn moving_a_junction_leaves_the_product_alone() {
+        let f = frags();
+        let before = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        for (junction, delta) in [(0i64, 3i64), (0, -3), (1, 7), (2, 1)] {
+            let junction = junction as usize;
+            let g = shifted(&f, junction, delta).unwrap();
+            let after = design(&g, golden(), "p", 60.0, cond()).unwrap();
+            // The bases change hands, so the two fragments either side change
+            // length by the same amount in opposite directions.
+            assert_eq!(g[junction].seq.len() as i64, f[junction].seq.len() as i64 + delta);
+            let d = (junction + 1) % f.len();
+            assert_eq!(g[d].seq.len() as i64, f[d].seq.len() as i64 - delta);
+            // The assembled molecule is the same one. Moving the last junction
+            // trades across the origin, so it comes out rotated by delta.
+            let want = if junction + 1 == f.len() {
+                // The last junction's bases cross the origin, so the product is
+                // renumbered: the first `delta` bases move to the end.
+                let mut s = before.plasmid.seq.clone();
+                s.rotate_left(delta as usize);
+                s
+            } else {
+                before.plasmid.seq.clone()
+            };
+            assert_eq!(after.plasmid.seq, want, "junction {junction} by {delta}");
+            // ...and the overhang really did move.
+            assert_ne!(after.junctions[junction].bases, before.junctions[junction].bases);
+        }
+    }
+
+    #[test]
+    fn a_shared_overhang_gets_a_shift_that_clears_it() {
+        let mut f = frags();
+        // Make gfp start with the same 4 bases as vector: junctions 2 (term →
+        // vector) and 0 (vector → gfp) then share an overhang.
+        let start = f[0].seq[..4].to_vec();
+        f[1].seq.splice(0..4, start);
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        let bad: Vec<usize> =
+            (0..a.junctions.len()).filter(|&i| overhang_clash(&a.junctions, i).is_some()).collect();
+        assert_eq!(bad, vec![0, 2], "{:?}", a.warnings);
+
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        let shifts = suggest_shifts(&f, bsai, 0);
+        assert!(!shifts.is_empty());
+        // Nearest first, and every one named is genuinely clash-free.
+        assert!(shifts[0].delta.abs() <= shifts[shifts.len() - 1].delta.abs());
+        for s in &shifts {
+            let g = shifted(&f, 0, s.delta).unwrap();
+            let b = design(&g, golden(), "p", 60.0, cond()).unwrap();
+            assert_eq!(b.junctions[0].bases, s.bases);
+            assert_eq!(overhang_clash(&b.junctions, 0), None, "shift by {} still clashes", s.delta);
+        }
+        // Taking the first one clears the warning for both junctions of the
+        // pair, since there was only ever one collision.
+        let g = shifted(&f, 0, shifts[0].delta).unwrap();
+        let b = design(&g, golden(), "p", 60.0, cond()).unwrap();
+        assert!(!b.warnings.iter().any(|w| w.contains("overhang")), "{:?}", b.warnings);
+    }
+
+    #[test]
+    fn a_palindromic_overhang_gets_a_shift_too() {
+        let mut f = frags();
+        f[1].seq.splice(0..4, *b"GATC");
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        assert!(overhang_clash(&a.junctions, 0).unwrap().contains("own reverse complement"));
+        let shifts = suggest_shifts(&f, Enzyme::by_name("BsaI").unwrap(), 0);
+        let g = shifted(&f, 0, shifts[0].delta).unwrap();
+        let b = design(&g, golden(), "p", 60.0, cond()).unwrap();
+        assert_eq!(overhang_clash(&b.junctions, 0), None);
+    }
+
+    #[test]
+    fn a_shift_is_never_offered_that_swallows_an_enzyme_site() {
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        let mut f = frags();
+        // A BsaI site straddling the vector → gfp boundary: it is internal to
+        // neither fragment as staged, but almost any shift pulls it into one.
+        let n = f[0].seq.len();
+        f[0].seq.splice(n - 3..n, b"GGT".iter().copied());
+        f[1].seq.splice(0..3, b"CTC".iter().copied());
+        assert!(f[0].internal_sites(bsai).is_empty() && f[1].internal_sites(bsai).is_empty());
+        for s in suggest_shifts(&f, bsai, 0) {
+            let g = shifted(&f, 0, s.delta).unwrap();
+            assert!(
+                g[0].internal_sites(bsai).is_empty() && g[1].internal_sites(bsai).is_empty(),
+                "shift by {} buries the site inside a fragment",
+                s.delta
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_junction_carries_the_annotations_across() {
+        let mut f = frags();
+        // A CDS ending 2 bases before the vector → gfp boundary, and one
+        // starting 2 bases into gfp.
+        let n = f[0].seq.len();
+        for (i, start, end, label) in [(0usize, 100, n - 2, "left"), (1, 2, 200, "right")] {
+            f[i].features.push(Feature {
+                kind: "CDS".into(),
+                label: label.into(),
+                start,
+                end,
+                strand: Strand::Forward,
+                qualifiers: vec![],
+            });
+        }
+        // Move the boundary 6 bases downstream: `right` now starts 4 bases
+        // before it, so it is clipped onto both fragments, and `left` is
+        // untouched because it ends short of the new boundary either way.
+        let g = shifted(&f, 0, 6).unwrap();
+        let find = |frag: &Fragment, l: &str| {
+            frag.features.iter().find(|x| x.label == l).map(|x| (x.start, x.end))
+        };
+        assert_eq!(find(&g[0], "left"), Some((100, n - 2)));
+        assert_eq!(find(&g[0], "right"), Some((n + 2, n + 6)));
+        assert_eq!(find(&g[1], "right"), Some((0, 194)));
+        // Whatever the clipping did, the bases under each piece are the ones
+        // that were under it before.
+        let whole = [f[0].seq.clone(), f[1].seq.clone()].concat();
+        assert_eq!(g[0].seq, whole[..n + 6]);
+        assert_eq!(g[1].seq, whole[n + 6..]);
+    }
+
+    #[test]
+    fn a_junction_cant_be_moved_off_the_end_of_a_fragment() {
+        let f = frags();
+        // term is 200 bp; taking 180 of them leaves less than MIN_FRAGMENT.
+        assert!(shifted(&f, 1, 180).is_err());
+        assert!(shifted(&f, 0, -400).is_err());
+        assert!(shifted(&f, 9, 1).is_err());
+        assert_eq!(shifted(&f, 0, 0).unwrap(), f);
+        // One fragment has nothing to trade with, so it gets told to re-open
+        // the vector rather than offered a shift.
+        let one = vec![Fragment::linear("only", &dna_seq(400, 5))];
+        assert!(shifted(&one, 0, 2).is_err());
+        assert!(suggest_shifts(&one, Enzyme::by_name("BsaI").unwrap(), 0).is_empty());
+    }
+
+    #[test]
+    fn overhangs_one_base_apart_are_a_clash_of_their_own() {
+        let mut f = frags();
+        // Spelled out rather than derived, because a one-base change to a
+        // random overhang lands on a palindrome often enough to matter and the
+        // palindrome check would then be what fired.
+        for (i, oh) in [(0usize, b"ACGG"), (1, b"ACGA"), (2, b"TTAC")] {
+            f[i].seq.splice(0..4, oh.iter().copied());
+        }
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        assert!(
+            overhang_clash(&a.junctions, 0).unwrap().contains("one base only"),
+            "{:?}",
+            a.warnings
+        );
     }
 
     #[test]

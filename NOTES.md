@@ -20,6 +20,10 @@ Working and tested:
 - **Gibson / Golden Gate assembly**: stage fragments, design the primers, check the junctions,
   and open the assembled plasmid. Staged fragments survive opening another file, so pieces from
   several plasmids can be combined.
+- **Junction shifting**: a Golden Gate overhang that would misligate is not only warned about —
+  Ori offers the nearest positions the junction could sit at instead, one click each. Moving a
+  junction trades bases between the two fragments either side and leaves the product identical,
+  which is what makes it safe to offer. See "Overhangs" below.
 - **SnapGene `.dna` import**: features (including ones through the origin), the description, and
   the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
   GenBank and FASTA.
@@ -36,7 +40,7 @@ Working and tested:
   code path that could. See "Rescue" below.
 
 Tests:
-- `cargo test -p ori-core`: 81 pass
+- `cargo test -p ori-core`: 88 pass
 - `cargo test -p ori-app --no-default-features`: 21 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -47,8 +51,9 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
 2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
-   stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
-   warning (today Ori warns and you shift the junction by hand).
+   stage the fragment, then open the next). Also: nothing picks a good *order* for the fragments,
+   and a junction can still only be moved one at a time, so a set where every overhang clashes
+   takes several clicks and never searches for a whole clean set.
 3. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
      anything is classified. That is right for a junction overhang, but it means a site that sits
@@ -109,6 +114,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive8.py` | domestication: internal sites found, silently mutated, warning cleared |
 | `drive9.py` | protein tolerance strip (slow: downloads the model) |
 | `drive10.py` | domestication rescue: a site with no silent fix, and what's offered (slow, as drive9) |
+| `drive11.py` | junction shifting: two fragments sharing an overhang, and moving the join |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -151,6 +157,8 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
     `dna::relative_codon_usage` (E. coli), not raw usage, which can't be compared between amino
     acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
     `plan_with` additionally takes a `Tolerance` and fills `Unfixable::rescues` — see "Rescue".
+    `assembly::overhang_clash` / `suggest_shifts` / `shifted` are the junction-moving trio —
+    see "Overhangs".
   - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
     here. The module header documents the packet layout and the two awkward parts: qualifier text
     is HTML inside XML, and a feature through the origin is a descending range.
@@ -184,6 +192,44 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
+
+## Overhangs
+
+A Golden Gate junction is a 4 nt sticky end (3 for SapI), and it is just the first bases of the
+downstream fragment. Two junctions with the same one — or with one the reverse complement of the
+other — let the fragments assemble in the wrong order; a palindromic one lets a fragment go in
+backwards; an all-one-base one ligates badly.
+
+**The thing that makes a fix offerable rather than advice**: the product is the fragments
+concatenated, so moving a boundary doesn't change the assembled plasmid at all. The bases either
+side of the join simply change hands, and a different four become the sticky end. `shifted()`
+re-cuts the two fragments and carries the annotations over, clipping anything that now spans the
+join exactly as cutting the region there would have. `suggest_shifts()` walks ±`MAX_SHIFT` bases
+and keeps the positions that are clean, nearest first.
+
+Three things worth knowing before changing any of it:
+
+- **`overhang_clash` is the single source of truth.** `design()` builds its Golden Gate warnings
+  from it and the panel asks it which junctions to offer a move for, so the warning and the fix
+  can't disagree about what counts as a problem. It reads only the overhangs — which is also why
+  the search is cheap: overhang *j* is the start of fragment *j+1*, so moving junction *i* changes
+  overhang *i* and nothing else.
+- **The bar is two bases, not zero.** A candidate has to differ from every other overhang in at
+  least two positions, counting each overhang and its reverse complement as the same thing. Pairs
+  one base apart are where measured Golden Gate misligation actually lives, so they are flagged
+  too, not only exact duplicates. Being well balanced in GC is a tiebreak between clean
+  candidates, never a reason to reject one.
+- **A shift must not swallow a recognition site.** A site straddling a boundary is internal to
+  neither fragment; move the boundary past it and it becomes internal to one, and the assembly
+  gets cut apart. `suggest_shifts` counts the sites in both fragments before and after and drops
+  any candidate that increases them. `a_shift_is_never_offered_that_swallows_an_enzyme_site`
+  pins it.
+
+Two consequences that are correct but surprising. Moving the *last* junction trades bases across
+the product's origin, so the assembled sequence comes out rotated — the same circular molecule,
+numbered from a different base. And a single fragment can't be shifted at all: there is no
+neighbour to trade with, so the only way to change that overhang is to open the vector elsewhere,
+which is what `shifted` says rather than failing silently.
 
 ## Protein scoring
 

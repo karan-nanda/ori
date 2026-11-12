@@ -4,7 +4,7 @@
 //! a fragment from one plasmid can be combined with a fragment from the next.
 
 use dioxus::prelude::*;
-use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Method};
+use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Junction, Method};
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::primer::TmConditions;
@@ -284,7 +284,7 @@ pub fn AssemblyPanel() -> Element {
                 p { class: "warn", "{e}" }
             },
             Some(Ok(a)) => rsx! {
-                AssemblyResult { assembly: a }
+                AssemblyResult { assembly: a, method }
             },
         }
     }
@@ -617,8 +617,70 @@ fn Rescues(site: usize, offers: Vec<Change>, apply: EventHandler<Change>) -> Ele
     }
 }
 
+/// Junctions whose overhang would misbehave, each with the places it could be
+/// moved to instead.
+///
+/// Moving a junction doesn't change the product — it is the fragments
+/// concatenated either way — so this only re-chooses which bases become the
+/// sticky end. That's why it can be a button rather than advice; see
+/// `assembly::suggest_shifts`.
 #[component]
-fn AssemblyResult(assembly: Assembly) -> Element {
+fn Shifts(enzyme: &'static Enzyme, junctions: Vec<Junction>) -> Element {
+    let mut ori = use_ori();
+    let parts = ori.assembly.read().parts.clone();
+    let clashes: Vec<(usize, String)> = (0..junctions.len())
+        .filter_map(|i| assembly::overhang_clash(&junctions, i).map(|why| (i, why)))
+        .collect();
+    if clashes.is_empty() {
+        return rsx! {};
+    }
+
+    rsx! {
+        div { class: "rescues shifts",
+            p { class: "small-text",
+                "A junction can be moved along the sequence without changing the finished plasmid at all — the bases simply change hands between the two fragments, so a different four become the sticky end. These are the nearest positions whose overhang is clean and at least two bases clear of every other junction."
+            }
+            for (i , why) in clashes {
+                {
+                    let shifts = assembly::suggest_shifts(&parts, enzyme, i);
+                    rsx! {
+                        ul { class: "warnings", key: "shift-{i}",
+                            li { class: "warn", "{why}." }
+                            if shifts.is_empty() {
+                                li { class: "muted",
+                                    "Nothing within {assembly::MAX_SHIFT} bases either way is clear. Re-cut the fragment somewhere else, or reorder the fragments so the two ends don't meet."
+                                }
+                            }
+                            for s in shifts.into_iter().take(3) {
+                                li { key: "{s.delta}",
+                                    span { class: "mono", "{show(&s.bases)}" }
+                                    " · {s.delta.abs()} bp "
+                                    {if s.delta > 0 { "later" } else { "earlier" }}
+                                    button {
+                                        class: "ghost",
+                                        title: "Move the junction, which only changes where the two fragments are cut",
+                                        onclick: {
+                                            let parts = parts.clone();
+                                            move |_| {
+                                                if let Ok(moved) = assembly::shifted(&parts, i, s.delta) {
+                                                    ori.assembly.write().parts = moved;
+                                                }
+                                            }
+                                        },
+                                        "Move junction"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn AssemblyResult(assembly: Assembly, method: Method) -> Element {
     let ori = use_ori();
     let a = assembly;
     let len = a.plasmid.len();
@@ -691,6 +753,9 @@ fn AssemblyResult(assembly: Assembly) -> Element {
                     }
                 }
             }
+        }
+        if let Method::GoldenGate { enzyme } = method {
+            Shifts { enzyme, junctions: a.junctions.clone() }
         }
 
         h3 { "Primers" }
