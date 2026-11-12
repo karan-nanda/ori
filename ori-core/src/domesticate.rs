@@ -17,9 +17,26 @@
 //! 3. a base in some non-coding feature (a promoter, an RBS), which is a real
 //!    risk, so it comes last and is reported as such.
 //!
-//! Anything that would change an amino acid is never proposed. If a site has
+//! Anything that would change an amino acid is never *applied*. If a site has
 //! no acceptable change at all it is left alone and reported in
 //! [`Plan::unfixable`] with the reason, rather than silently mangled.
+//!
+//! ## Rescuing a site nothing silent can fix
+//!
+//! Sometimes the codons simply don't cooperate and the site has to stay —
+//! which, for a Golden Gate design, is a dead end. [`plan_with`] can turn it
+//! into a decision instead: given per-residue numbers from a protein language
+//! model (brought in by the caller; see [`Tolerance`]), each unfixable site
+//! also carries [`Unfixable::rescues`], the substitutions that *would* clear it
+//! ranked by how little the protein should mind. "No silent fix, but G239A
+//! removes the site, and that position is variable" is something a person can
+//! act on.
+//!
+//! These are offers, never edits. A rescue changes the protein, so it is kept
+//! out of [`Plan::seq`] and out of [`Plan::changes`] — applying one is a
+//! separate, deliberate call to [`Plan::with`]. That is a product decision as
+//! much as a technical one: nothing that alters a protein should ever happen
+//! as part of a "fix everything" button.
 //!
 //! Reading frames come from the CDS features themselves (honouring
 //! `codon_start`). A CDS whose length isn't a multiple of three has been
@@ -49,6 +66,25 @@ pub enum Reason {
     /// Not in any CDS. `inside` names the other features it falls in, which is
     /// empty for a base nothing is annotated over.
     Neutral { inside: Vec<String> },
+    /// Inside a CDS and it *changes the protein*. Only ever offered as a
+    /// rescue, with the model's numbers attached so the choice can be made on
+    /// the evidence rather than on a word.
+    Coding {
+        cds: String,
+        /// 0-based codon number within that CDS.
+        codon: usize,
+        /// The amino acid before and after.
+        was: u8,
+        now: u8,
+        from: Vec<u8>,
+        to: Vec<u8>,
+        /// How strongly the model holds this position, 0 to 1.
+        constraint: f32,
+        /// The model's probability for the residue that's there...
+        p_was: f32,
+        /// ...and for the one this change puts in its place.
+        p_now: f32,
+    },
 }
 
 impl Reason {
@@ -56,7 +92,69 @@ impl Reason {
     pub fn is_bare(&self) -> bool {
         matches!(self, Reason::Neutral { inside } if inside.is_empty())
     }
+
+    /// Does this change the protein? Such a change is never applied on its own.
+    pub fn changes_protein(&self) -> bool {
+        matches!(self, Reason::Coding { .. })
+    }
 }
+
+/// What a protein language model says about one residue of one protein.
+///
+/// `ori-core` runs no model and makes no network request. The caller measures
+/// this (in Ori's case `ori-app/src/protein.rs`, which runs ESM-2 in the tab)
+/// and the planner only reads it, which is what keeps the biology testable
+/// with numbers written by hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Residue {
+    /// How strongly evolution holds this position: 0 (anything goes) to 1 (fixed).
+    pub constraint: f32,
+    /// Probability of each amino acid here, in [`dna::AMINO_ACIDS`] order.
+    pub p: [f32; 20],
+}
+
+impl Residue {
+    /// The model's probability for one amino acid, or 0 for a stop or an X.
+    pub fn p_of(&self, aa: u8) -> f32 {
+        dna::aa_index(aa).map_or(0.0, |i| self.p[i])
+    }
+
+    /// The amino acids the model likes best here, most likely first.
+    pub fn ranked(&self) -> Vec<(u8, f32)> {
+        let mut out: Vec<(u8, f32)> = dna::AMINO_ACIDS.iter().copied().zip(self.p).collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
+    }
+}
+
+/// Per-residue model output, looked up by the protein and the residue index.
+///
+/// The protein is the CDS's translation with any trailing stop dropped, which
+/// is both what gets scored and what the scores are cached under. A lookup that
+/// returns None simply means "unscored", and then no rescue is offered — the
+/// planner never guesses in the model's place.
+pub trait Tolerance {
+    fn residue(&self, protein: &str, index: usize) -> Option<Residue>;
+}
+
+/// So a test (or a caller with a map in hand) can pass a closure.
+impl<F: Fn(&str, usize) -> Option<Residue>> Tolerance for F {
+    fn residue(&self, protein: &str, index: usize) -> Option<Residue> {
+        self(protein, index)
+    }
+}
+
+/// A rescue is only offered at a position the model has little opinion about.
+/// Above this, evolution has been holding the residue and we don't argue.
+pub const MAX_CONSTRAINT: f32 = 0.5;
+
+/// ...and only when the replacement is at least this plausible beside the
+/// residue that's already there, as a fraction of its probability.
+pub const MIN_ODDS: f32 = 0.5;
+
+/// How many rescues to offer for one site. A ranked shortlist is a decision;
+/// twenty near-identical options are a chore.
+const MAX_RESCUES: usize = 3;
 
 /// One base substitution.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +174,16 @@ pub struct Change {
 pub struct Unfixable {
     pub enzyme: &'static str,
     pub site_start: usize,
+    /// Which strand the site was read on, so the site can be found again.
+    pub reverse: bool,
     pub reason: String,
+    /// Substitutions that would clear this site at the cost of changing a
+    /// protein, best first. Empty unless [`plan_with`] was given a
+    /// [`Tolerance`], and empty too when the model backs none of them.
+    ///
+    /// These are proposals: they are *not* in [`Plan::seq`]. Apply one with
+    /// [`Plan::with`].
+    pub rescues: Vec<Change>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +215,29 @@ impl Plan {
         self.changes.iter().filter(|c| matches!(&c.reason, Reason::Neutral { inside } if !inside.is_empty())).count()
     }
 
+    /// Substitutions offered for sites nothing silent could fix. Each one
+    /// changes a protein, so none of them is in [`Plan::seq`].
+    pub fn offered(&self) -> usize {
+        self.unfixable.iter().map(|u| u.rescues.len()).sum()
+    }
+
+    /// Sites with no way out at all, not even an offered one.
+    pub fn stuck(&self) -> usize {
+        self.unfixable.iter().filter(|u| u.rescues.is_empty()).count()
+    }
+
+    /// [`Plan::seq`] with one offered substitution applied as well.
+    ///
+    /// This is the only way a protein-changing change ever reaches a sequence,
+    /// and it takes one change at a time on purpose.
+    pub fn with(&self, c: &Change) -> Vec<u8> {
+        let mut seq = self.seq.clone();
+        if let Some(b) = seq.get_mut(c.pos) {
+            *b = c.to;
+        }
+        seq
+    }
+
     /// One line per change, for a primer order sheet or a log.
     pub fn summary(&self) -> String {
         let mut out = String::new();
@@ -122,11 +252,35 @@ impl Plan {
                 ),
                 Reason::Neutral { inside } if inside.is_empty() => "outside every feature".to_string(),
                 Reason::Neutral { inside } => format!("in {}", inside.join(", ")),
+                Reason::Coding { cds, codon, was, now, constraint, .. } => format!(
+                    "CHANGES {cds} — {}{}{} (constraint {constraint:.2})",
+                    *was as char,
+                    codon + 1,
+                    *now as char
+                ),
             };
             out += &format!("{} {}→{}\t{}\t{}\n", c.pos + 1, c.from as char, c.to as char, c.enzyme, what);
         }
         for u in &self.unfixable {
             out += &format!("{}\t{}\tLEFT IN PLACE: {}\n", u.site_start + 1, u.enzyme, u.reason);
+            for r in &u.rescues {
+                let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, .. } = &r.reason else {
+                    continue;
+                };
+                out += &format!(
+                    "\t\tOFFERED (changes the protein): {} {}→{} gives {}{}{} in {cds}; constraint {constraint:.2}, p {}={:.2} vs {}={:.2}\n",
+                    r.pos + 1,
+                    r.from as char,
+                    r.to as char,
+                    *was as char,
+                    codon + 1,
+                    *now as char,
+                    *was as char,
+                    p_was,
+                    *now as char,
+                    p_now
+                );
+            }
         }
         out
     }
@@ -144,11 +298,31 @@ pub fn plan(
     targets: &[&'static Enzyme],
     frozen: &[(usize, usize)],
 ) -> Plan {
+    plan_with(seq, circular, features, targets, frozen, None)
+}
+
+/// [`plan`], plus an offer for the sites it has to leave behind.
+///
+/// `tol` changes nothing about what gets applied: the sequence, the changes and
+/// the refusals come out exactly as they do from [`plan`]. What it adds is
+/// [`Unfixable::rescues`] — for each site nothing silent could clear, the
+/// protein-changing substitutions that would, ranked best first and carrying
+/// the numbers behind the ranking.
+pub fn plan_with(
+    seq: &[u8],
+    circular: bool,
+    features: &[Feature],
+    targets: &[&'static Enzyme],
+    frozen: &[(usize, usize)],
+    tol: Option<&dyn Tolerance>,
+) -> Plan {
     let mut cur = seq.to_vec();
     let mut changes = Vec::new();
     let mut unfixable = Vec::new();
-    let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq.len(), circular)).collect();
+    let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq, circular)).collect();
+    let cx = Ctx { circular, features, cdss: &cdss, targets, frozen };
     let mut given_up: HashSet<(&str, usize, bool)> = HashSet::new();
+    let mut stranded: Vec<enzymes::CutSite> = Vec::new();
 
     // One site per pass, rescanning in between: a single change can clear two
     // overlapping sites at once, and the rescan is what notices.
@@ -160,17 +334,42 @@ pub fn plan(
         else {
             break;
         };
-        match best_change(&cur, circular, features, &cdss, targets, frozen, &site) {
+        match best_change(&cur, &cx, &site) {
             Ok(c) => {
                 cur[c.pos] = c.to;
                 changes.push(c);
             }
             Err(reason) => {
                 given_up.insert((site.enzyme.name, site.site_start, site.reverse));
-                unfixable.push(Unfixable { enzyme: site.enzyme.name, site_start: site.site_start, reason });
+                unfixable.push(Unfixable {
+                    enzyme: site.enzyme.name,
+                    site_start: site.site_start,
+                    reverse: site.reverse,
+                    reason,
+                    rescues: Vec::new(),
+                });
+                stranded.push(site);
             }
         }
     }
+
+    // Rescues are worked out against the *finished* sequence, not against the
+    // one in hand when the site was given up: by then the silent changes
+    // elsewhere have all landed, and a rescue has to be a valid change to what
+    // the user will actually order.
+    if let Some(tol) = tol {
+        for (u, site) in unfixable.iter_mut().zip(&stranded) {
+            let (rescues, why) = rescues_for(&cur, &cx, site, tol);
+            // When the model backs nothing, say what it found. Otherwise the
+            // site reads as "nothing silent works" and the real answer — that
+            // the position is one evolution holds — is lost.
+            if rescues.is_empty() && !why.is_empty() {
+                u.reason = format!("{}; {}", u.reason, why.join("; "));
+            }
+            u.rescues = rescues;
+        }
+    }
+
     Plan { seq: cur, changes, unfixable }
 }
 
@@ -181,19 +380,59 @@ pub fn sites(seq: &[u8], circular: bool, targets: &[&'static Enzyme]) -> Vec<enz
     out
 }
 
-/// Pick the best single base change that clears `site`, or say why there isn't one.
-fn best_change(
-    seq: &[u8],
+/// Everything the search for one site's fix needs besides the sequence it is
+/// working on, which changes under it as the plan is applied.
+struct Ctx<'a> {
     circular: bool,
-    features: &[Feature],
-    cdss: &[Cds],
-    targets: &[&'static Enzyme],
-    frozen: &[(usize, usize)],
+    features: &'a [Feature],
+    cdss: &'a [Cds],
+    targets: &'a [&'static Enzyme],
+    frozen: &'a [(usize, usize)],
+}
+
+/// Pick the best single base change that clears `site`, or say why there isn't one.
+///
+/// Silent and non-coding changes only: with no [`Tolerance`] in hand nothing
+/// that touches a protein is ever classifiable, so none can be picked.
+fn best_change(seq: &[u8], cx: &Ctx, site: &enzymes::CutSite) -> Result<Change, String> {
+    let (mut found, refusals) = candidates(seq, cx, site, None);
+    found.retain(|(k, _)| k.0 != CLASS_CODING);
+    match found.into_iter().min_by_key(|(k, _)| *k) {
+        Some((_, c)) => Ok(c),
+        None if refusals.is_empty() => Err("no base in the site can be changed".into()),
+        None => Err(refusals.join("; ")),
+    }
+}
+
+/// The protein-changing substitutions that would clear `site`, best first.
+///
+/// Nothing here is applied. Each one is a question for the person designing the
+/// assembly, which is why they come with their numbers rather than a verdict.
+fn rescues_for(
+    seq: &[u8],
+    cx: &Ctx,
     site: &enzymes::CutSite,
-) -> Result<Change, String> {
+    tol: &dyn Tolerance,
+) -> (Vec<Change>, Vec<String>) {
+    let (mut found, why) = candidates(seq, cx, site, Some(tol));
+    found.retain(|(k, _)| k.0 == CLASS_CODING);
+    found.sort_by_key(|(k, _)| *k);
+    let out: Vec<Change> = found.into_iter().map(|(_, c)| c).take(MAX_RESCUES).collect();
+    (out, why)
+}
+
+/// Every single-base change that clears `site` without leaving the sequence
+/// with as many target sites as it started with, each with its rank; plus the
+/// distinct reasons the rejected ones were rejected.
+fn candidates(
+    seq: &[u8],
+    cx: &Ctx,
+    site: &enzymes::CutSite,
+    tol: Option<&dyn Tolerance>,
+) -> (Vec<(Key, Change)>, Vec<String>) {
     let n = seq.len();
-    let before = sites(seq, circular, targets).len();
-    let mut best: Option<(Key, Change)> = None;
+    let before = sites(seq, cx.circular, cx.targets).len();
+    let mut found: Vec<(Key, Change)> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     let note = |refusals: &mut Vec<String>, r: String| {
         if !refusals.contains(&r) {
@@ -203,7 +442,7 @@ fn best_change(
 
     for off in 0..site.enzyme.site.len() {
         let pos = (site.site_start + off) % n;
-        if frozen.iter().any(|&(s, e)| (s..e).contains(&pos)) {
+        if cx.frozen.iter().any(|&(s, e)| (s..e).contains(&pos)) {
             note(&mut refusals, "part of it must stay as it is".into());
             continue;
         }
@@ -216,49 +455,52 @@ fn best_change(
             trial[pos] = to;
             // The site in hand has to go, and the sequence as a whole has to
             // end up with fewer sites than it started with.
-            let still_there = enzymes::find_sites(&trial, circular, site.enzyme)
+            let still_there = enzymes::find_sites(&trial, cx.circular, site.enzyme)
                 .iter()
                 .any(|s| s.site_start == site.site_start && s.reverse == site.reverse);
             if still_there {
                 continue;
             }
-            if sites(&trial, circular, targets).len() >= before {
+            if sites(&trial, cx.circular, cx.targets).len() >= before {
                 note(&mut refusals, "the alternatives all create another site".into());
                 continue;
             }
-            match classify(seq, pos, to, n, features, cdss) {
+            match classify(seq, pos, to, n, cx.features, cx.cdss, tol) {
                 Ok(reason) => {
-                    let key = rank(&reason, pos, to, cdss, n);
-                    let change = Change {
-                        pos,
-                        from,
-                        to,
-                        enzyme: site.enzyme.name,
-                        site_start: site.site_start,
-                        reason,
-                    };
-                    if best.as_ref().is_none_or(|(k, _)| key < *k) {
-                        best = Some((key, change));
-                    }
+                    let key = rank(&reason, pos, to, cx.cdss, n);
+                    found.push((
+                        key,
+                        Change {
+                            pos,
+                            from,
+                            to,
+                            enzyme: site.enzyme.name,
+                            site_start: site.site_start,
+                            reason,
+                        },
+                    ));
                 }
                 Err(r) => note(&mut refusals, r),
             }
         }
     }
 
-    match best {
-        Some((_, c)) => Ok(c),
-        None if refusals.is_empty() => Err("no base in the site can be changed".into()),
-        None => Err(refusals.join("; ")),
-    }
+    (found, refusals)
 }
 
 /// Sort key: lower is better. Bare DNA first, then silent changes, then a base
-/// inside a non-coding feature. Silent changes are ordered by how good the new
-/// codon is for its own amino acid, then by how much that improves on the old
-/// one — which is deliberately strand-symmetric, so a CDS and its reverse
-/// complement get the same answer. `pos` and `to` make the plan deterministic.
+/// inside a non-coding feature, and last — only ever as an offer — one that
+/// changes a protein. Silent changes are ordered by how good the new codon is
+/// for its own amino acid, then by how much that improves on the old one —
+/// which is deliberately strand-symmetric, so a CDS and its reverse complement
+/// get the same answer. Protein changes are ordered by how little the model
+/// holds the position, then by how plausible the new residue is beside the old.
+/// `pos` and `to` make the plan deterministic.
 type Key = (u8, i64, i64, u8, usize, u8);
+
+/// The rank class that changes a protein. Filtered on by name, because the
+/// whole design rests on it never being applied by accident.
+const CLASS_CODING: u8 = 3;
 
 fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
     // Usage keys are negated and scaled to integers: the key sorts ascending,
@@ -266,6 +508,13 @@ fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
     let scaled = |x: f64| -(x * 1000.0) as i64;
     let (class, best, gain, wobble) = match reason {
         Reason::Neutral { inside } if inside.is_empty() => (0, 0, 0, 0),
+        Reason::Coding { constraint, p_was, p_now, .. } => (
+            CLASS_CODING,
+            // Ascending, not negated: the loosest position comes first.
+            (*constraint as f64 * 1000.0) as i64,
+            scaled((*p_now / p_was.max(f32::MIN_POSITIVE)) as f64),
+            0,
+        ),
         Reason::Silent { cds, from: old, to: new, .. } => {
             let off = cdss
                 .iter()
@@ -285,6 +534,10 @@ fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
 }
 
 /// Decide whether changing `seq[pos]` to `to` is allowed, and what to call it.
+///
+/// With no `tol`, a change that alters an amino acid is simply refused. With
+/// one, it may come back as a [`Reason::Coding`] offer instead — but only where
+/// the model finds the position loose and the replacement plausible.
 fn classify(
     seq: &[u8],
     pos: usize,
@@ -292,8 +545,13 @@ fn classify(
     n: usize,
     features: &[Feature],
     cdss: &[Cds],
+    tol: Option<&dyn Tolerance>,
 ) -> Result<Reason, String> {
     let mut coding: Option<Reason> = None;
+    // CDSs this change would alter the protein of. More than one and we stop:
+    // a substitution that rewrites two overlapping genes at once is not a
+    // trade-off anyone should be offered in a list.
+    let mut altered: Vec<Altered> = Vec::new();
     for c in cdss {
         let Some((codon, _)) = c.codon_at(pos, n) else { continue };
         if !c.frame_known {
@@ -306,7 +564,8 @@ fn classify(
             .collect();
         let (was, now) = (dna::translate_codon(&old), dna::translate_codon(&new));
         if was != now {
-            return Err(format!("every option would change {}{} of {}", was as char, codon + 1, c.label));
+            altered.push(Altered { cds: c, codon, was, now, from: old, to: new });
+            continue;
         }
         coding.get_or_insert(Reason::Silent {
             cds: c.label.clone(),
@@ -316,6 +575,16 @@ fn classify(
             to: new,
         });
     }
+
+    match &altered[..] {
+        [] => {}
+        [one] => return offer(one, tol),
+        many => {
+            let each: Vec<String> = many.iter().map(Altered::describe).collect();
+            return Err(format!("every option would change {}", each.join(" and ")));
+        }
+    }
+
     Ok(coding.unwrap_or_else(|| Reason::Neutral {
         inside: features
             .iter()
@@ -323,6 +592,71 @@ fn classify(
             .map(|f| f.label.clone())
             .collect(),
     }))
+}
+
+/// A substitution that changes one CDS's protein: which residue, and the codon
+/// either side of it.
+struct Altered<'a> {
+    cds: &'a Cds,
+    codon: usize,
+    was: u8,
+    now: u8,
+    from: Vec<u8>,
+    to: Vec<u8>,
+}
+
+impl Altered<'_> {
+    fn describe(&self) -> String {
+        format!("{}{} of {}", self.was as char, self.codon + 1, self.cds.label)
+    }
+}
+
+/// Decide whether a protein-changing substitution is worth putting in front of
+/// someone, given what the model says about the position.
+///
+/// The refusals are worded as what the model found, not as a prediction about
+/// the experiment: "conserved" and "unlikely", never "unsafe" or "won't work".
+fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, String> {
+    let Altered { cds: c, codon, was, now, from: old, to: new } = a;
+    let (codon, was, now) = (*codon, *was, *now);
+    // Without a model this is simply off limits, and the refusal is the one
+    // that reaches the user as the site's reason for staying.
+    let plain = format!("every option would change {}{} of {}", was as char, codon + 1, c.label);
+    let Some(tol) = tol else { return Err(plain) };
+
+    // Inside the rescue pass the refusals are the model's own findings, so they
+    // stand on their own: they get appended to the plain reason, not nested
+    // inside it. The wording stays what was observed, never a prediction.
+    let at = format!("{}{} of {}", was as char, codon + 1, c.label);
+    // A stop codon is not a residue a protein model has an opinion about, and
+    // truncating a protein is not a point mutation's business.
+    if !was.is_ascii_alphabetic() || now == b'*' || now == b'X' {
+        return Err(format!("changing {at} would cut the protein short"));
+    }
+    let Some(r) = tol.residue(&c.protein, codon) else {
+        return Err(format!("{at} has not been scored, so no substitution is offered"));
+    };
+    if r.constraint >= MAX_CONSTRAINT {
+        return Err(format!("{at} is a position the model finds conserved"));
+    }
+    let (p_was, p_now) = (r.p_of(was), r.p_of(now));
+    if p_now < MIN_ODDS * p_was {
+        return Err(format!(
+            "{at} → {} is a substitution the model finds unlikely",
+            now as char
+        ));
+    }
+    Ok(Reason::Coding {
+        cds: c.label.clone(),
+        codon,
+        was,
+        now,
+        from: old.clone(),
+        to: new.clone(),
+        constraint: r.constraint,
+        p_was,
+        p_now,
+    })
 }
 
 fn covers(f: &Feature, pos: usize, n: usize) -> bool {
@@ -347,10 +681,18 @@ struct Cds {
     /// False if the coding length isn't a multiple of three, i.e. the feature
     /// has been clipped and we can't tell where its codons begin.
     frame_known: bool,
+    /// The translation, trailing stop dropped — which is both what a protein
+    /// model is given and the key its scores come back under. Empty when the
+    /// frame is unknown, in which case nothing is ever offered here anyway.
+    ///
+    /// Taken from the sequence as it arrived, so the key stays the one the
+    /// scores were cached under even after earlier silent changes have landed.
+    protein: String,
 }
 
 impl Cds {
-    fn new(f: &Feature, n: usize, circular: bool) -> Cds {
+    fn new(f: &Feature, seq: &[u8], circular: bool) -> Cds {
+        let n = seq.len();
         let offset = f
             .qualifiers
             .iter()
@@ -359,7 +701,7 @@ impl Cds {
             .map(|v| v.saturating_sub(1).min(2))
             .unwrap_or(0);
         let len = region_len(n, circular, f.start, f.end);
-        Cds {
+        let mut cds = Cds {
             label: f.label.clone(),
             strand: f.strand,
             start: f.start,
@@ -367,7 +709,19 @@ impl Cds {
             len,
             offset,
             frame_known: len.saturating_sub(offset) % 3 == 0,
+            protein: String::new(),
+        };
+        if cds.frame_known && n > 0 {
+            let codons = (len - cds.offset) / 3;
+            let aas: Vec<u8> = (0..codons)
+                .map(|k| {
+                    let ps = cds.codon_positions(k, n);
+                    dna::translate_codon(&ps.map(|p| cds.read(seq, p)))
+                })
+                .collect();
+            cds.protein = String::from_utf8_lossy(&aas).trim_end_matches('*').to_string();
         }
+        cds
     }
 
     /// Reading-frame index of a top-strand base: how far into the coding
@@ -694,6 +1048,152 @@ mod tests {
             dom.seq.iter().zip(&p.seq).filter(|(a, b)| a != b).count(),
             dom.changes.len()
         );
+    }
+
+    /// A residue the way a model would report it: how held the position is, and
+    /// the probability of each amino acid it has any time for.
+    fn residue(constraint: f32, ps: &[(u8, f32)]) -> Residue {
+        let mut p = [0.0; 20];
+        for &(aa, v) in ps {
+            p[dna::aa_index(aa).unwrap()] = v;
+        }
+        Residue { constraint, p }
+    }
+
+    /// The fixture every rescue test is built on: `ATG GGT CTC AAA TAA`, one
+    /// CDS, one BsaI site across Gly2 and Leu3, and both wobble bases frozen so
+    /// there is no silent way out. Codon indices are 0-based, so Gly is 1.
+    fn stuck_fixture() -> (Vec<u8>, Vec<Feature>, Vec<(usize, usize)>) {
+        let seq = coding(&[b"ATG", b"GGT", b"CTC", b"AAA", b"TAA"]);
+        let f = vec![cds("x", 0, seq.len(), Strand::Forward)];
+        (seq, f, vec![(5, 6), (8, 9)])
+    }
+
+    #[test]
+    fn offers_a_protein_change_when_nothing_silent_will_do() {
+        let (seq, f, frozen) = stuck_fixture();
+        // Gly2 is loose and the model is happy with Ser or Ala there; Leu3 is
+        // one of the positions evolution has been holding.
+        let tol = |p: &str, i: usize| {
+            assert_eq!(p, "MGLK", "the lookup key must be the translation");
+            match i {
+                1 => Some(residue(0.2, &[(b'G', 0.4), (b'S', 0.35), (b'A', 0.2)])),
+                _ => Some(residue(0.95, &[(b'L', 0.95)])),
+            }
+        };
+
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        // Nothing is applied: that is the whole contract.
+        assert_eq!(p.seq, seq, "a rescue must never be applied by the planner");
+        assert!(p.changes.is_empty());
+        assert_eq!(p.unfixable.len(), 1);
+
+        let rescues = &p.unfixable[0].rescues;
+        assert!(!rescues.is_empty() && rescues.len() <= 3, "{rescues:?}");
+        assert_eq!(p.offered(), rescues.len());
+        assert_eq!(p.stuck(), 0, "a site with an offer isn't stuck");
+
+        // Ser beats Ala: same position, but the model likes it better.
+        let best = &rescues[0];
+        assert_eq!((best.pos, best.from, best.to), (3, b'G', b'A'));
+        let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, .. } = &best.reason else {
+            panic!("{:?}", best.reason)
+        };
+        assert_eq!((cds.as_str(), *codon, *was as char, *now as char), ("x", 1, 'G', 'S'));
+        assert_eq!((*constraint, *p_was, *p_now), (0.2, 0.4, 0.35));
+        assert!(best.reason.changes_protein() && !best.reason.is_bare());
+        // Every offer is in the loose codon, never in the conserved one.
+        for r in rescues {
+            let Reason::Coding { codon, .. } = &r.reason else { panic!("{:?}", r.reason) };
+            assert_eq!(*codon, 1, "offered a change in a conserved codon: {r:?}");
+        }
+
+        // Applying one clears the site and changes exactly that residue.
+        let fixed = p.with(best);
+        assert!(sites(&fixed, false, &[bsai()]).is_empty());
+        assert_eq!(dna::translate(&fixed), "MSLK*");
+        assert_eq!(fixed.iter().zip(&seq).filter(|(a, b)| a != b).count(), 1);
+        assert_eq!(p.seq, seq, "with() must not touch the plan");
+    }
+
+    #[test]
+    fn a_conserved_position_is_left_alone() {
+        let (seq, f, frozen) = stuck_fixture();
+        let tol = |_: &str, _: usize| Some(residue(0.9, &[(b'G', 0.5), (b'S', 0.5), (b'L', 0.5)]));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        assert_eq!(p.seq, seq);
+        assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
+        assert_eq!((p.offered(), p.stuck()), (0, 1));
+        assert!(p.unfixable[0].reason.contains("conserved"), "{}", p.unfixable[0].reason);
+    }
+
+    #[test]
+    fn a_replacement_the_model_doesnt_believe_in_is_left_alone() {
+        let (seq, f, frozen) = stuck_fixture();
+        // Loose by the entropy measure, but it still expects the residue
+        // that's there and nothing the site's bases could produce.
+        let tol = |_: &str, _: usize| Some(residue(0.1, &[(b'G', 0.9), (b'L', 0.9)]));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
+        assert!(p.unfixable[0].reason.contains("unlikely"), "{}", p.unfixable[0].reason);
+    }
+
+    #[test]
+    fn an_unscored_protein_gets_no_offer() {
+        let (seq, f, frozen) = stuck_fixture();
+        let tol = |_: &str, _: usize| None;
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        assert!(p.unfixable[0].rescues.is_empty());
+        assert!(p.unfixable[0].reason.contains("not been scored"), "{}", p.unfixable[0].reason);
+        // And with no model at all the plan is exactly the old one.
+        let plain = plan(&seq, false, &f, &[bsai()], &frozen);
+        assert!(plain.unfixable[0].rescues.is_empty());
+        assert_eq!(plain.offered(), 0);
+    }
+
+    #[test]
+    fn a_rescue_on_a_reverse_cds_is_the_mirror_image() {
+        // The same gene written on the bottom strand. The protein key has to
+        // come out identical, or the scores are looked up under the wrong name.
+        let (fwd, _, _) = stuck_fixture();
+        let seq = dna::revcomp(&fwd);
+        let n = seq.len();
+        let f = vec![cds("x", 0, n, Strand::Reverse)];
+        // The frozen wobbles, mirrored.
+        let frozen = vec![(n - 1 - 5, n - 5), (n - 1 - 8, n - 8)];
+        let tol = |p: &str, i: usize| {
+            assert_eq!(p, "MGLK");
+            match i {
+                1 => Some(residue(0.2, &[(b'G', 0.4), (b'S', 0.35)])),
+                _ => Some(residue(0.95, &[(b'L', 0.95)])),
+            }
+        };
+
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        assert_eq!(p.seq, seq);
+        let best = &p.unfixable[0].rescues[0];
+        // Forward it was position 3, G→A. Here it is the complement, mirrored.
+        assert_eq!((best.pos, best.from, best.to), (n - 1 - 3, b'C', b'T'));
+        let Reason::Coding { codon, was, now, .. } = &best.reason else { panic!() };
+        assert_eq!((*codon, *was as char, *now as char), (1, 'G', 'S'));
+        let fixed = p.with(best);
+        assert!(sites(&fixed, false, &[bsai()]).is_empty());
+        assert_eq!(dna::translate(&dna::revcomp(&fixed)), "MSLK*");
+    }
+
+    #[test]
+    fn the_summary_separates_an_offer_from_a_change() {
+        let (seq, f, frozen) = stuck_fixture();
+        let tol = |_: &str, i: usize| {
+            (i == 1).then(|| residue(0.2, &[(b'G', 0.4), (b'S', 0.35)]))
+        };
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let s = p.summary();
+        assert!(s.contains("LEFT IN PLACE"), "{s}");
+        assert!(s.contains("OFFERED (changes the protein)"), "{s}");
+        assert!(s.contains("G2S"), "{s}");
+        // An offer must never appear in the list of changes made.
+        assert!(!s.contains("4 G→A\tBsaI"), "{s}");
     }
 
     #[test]

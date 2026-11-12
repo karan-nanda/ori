@@ -298,6 +298,10 @@ fn describe(reason: &Reason) -> (String, bool) {
         ),
         Reason::Neutral { inside } if inside.is_empty() => ("outside every feature".into(), false),
         Reason::Neutral { inside } => (format!("inside {}", inside.join(", ")), true),
+        Reason::Coding { cds, codon, was, now, .. } => (
+            format!("changes {cds} — {}{}{}", *was as char, codon + 1, *now as char),
+            true,
+        ),
     }
 }
 

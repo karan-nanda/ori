@@ -92,6 +92,17 @@ pub fn translate(seq: &[u8]) -> String {
     seq.as_chunks::<3>().0.iter().map(|c| translate_codon(c) as char).collect()
 }
 
+/// The 20 standard amino acids, in the order a protein language model's
+/// probability vector uses. `ori-app/assets/esm.js` emits them in this order,
+/// and [`crate::domesticate::Residue`] indexes by it; change them together.
+pub const AMINO_ACIDS: &[u8; 20] = b"ACDEFGHIKLMNPQRSTVWY";
+
+/// Position of an amino acid in [`AMINO_ACIDS`]. None for anything that isn't
+/// one of the twenty — a stop codon, or the X an ambiguous codon translates to.
+pub fn aa_index(aa: u8) -> Option<usize> {
+    AMINO_ACIDS.iter().position(|&a| a == aa.to_ascii_uppercase())
+}
+
 /// Codon usage in *E. coli* K-12, occurrences per thousand codons (Kazusa),
 /// indexed like `CODON_TABLE`. Used only to rank synonymous codons against
 /// each other, so the absolute scale doesn't matter: swapping in CTA for CTG
