@@ -84,6 +84,10 @@ pub enum Reason {
         p_was: f32,
         /// ...and for the one this change puts in its place.
         p_now: f32,
+        /// Whether those two were measured with the position hidden, which is
+        /// the reading that can be taken at face value. False means the
+        /// cheaper, wild-type-visible pass, which understates `p_now`.
+        masked: bool,
     },
 }
 
@@ -107,10 +111,19 @@ impl Reason {
 /// with numbers written by hand.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Residue {
-    /// How strongly evolution holds this position: 0 (anything goes) to 1 (fixed).
+    /// How concentrated the distribution is: 0 (anything goes) to 1 (one
+    /// residue). Reported, not gated on — see the note on [`MIN_PROBABILITY`].
     pub constraint: f32,
     /// Probability of each amino acid here, in [`dna::AMINO_ACIDS`] order.
     pub p: [f32; 20],
+    /// Whether this was measured with the residue that's actually there hidden
+    /// from the model.
+    ///
+    /// It matters enough to carry around. Left visible, a good model mostly
+    /// predicts the wild type straight back, which inflates `p` for it and
+    /// makes every substitution look worse than it is. Hidden, the numbers
+    /// answer the question a substitution actually asks.
+    pub masked: bool,
 }
 
 impl Residue {
@@ -144,12 +157,21 @@ impl<F: Fn(&str, usize) -> Option<Residue>> Tolerance for F {
     }
 }
 
-/// A rescue is only offered at a position the model has little opinion about.
-/// Above this, evolution has been holding the residue and we don't argue.
-pub const MAX_CONSTRAINT: f32 = 0.5;
+/// A replacement has to be a residue the model finds genuinely plausible at
+/// that position — not merely less bad than a wild type it also dislikes.
+///
+/// This replaces what started out as a cap on the position's `constraint`, and
+/// the reason is worth keeping: measured with the residue hidden, a *high*
+/// constraint can mean the model is confident the position should hold
+/// something other than what's there. pBR322's own BsaI site is that case —
+/// with bla's G239 masked, the model wants A at 66% against G at 1% — and a
+/// constraint cap would have thrown away the single most useful thing the
+/// model had to say. So the gate is about the residues, and the concentration
+/// is reported for the person to weigh.
+pub const MIN_PROBABILITY: f32 = 0.05;
 
-/// ...and only when the replacement is at least this plausible beside the
-/// residue that's already there, as a fraction of its probability.
+/// ...and it must not be much less likely than the residue already there, as a
+/// fraction of its probability.
 pub const MIN_ODDS: f32 = 0.5;
 
 /// How many rescues to offer for one site. A ranked shortlist is a decision;
@@ -264,21 +286,22 @@ impl Plan {
         for u in &self.unfixable {
             out += &format!("{}\t{}\tLEFT IN PLACE: {}\n", u.site_start + 1, u.enzyme, u.reason);
             for r in &u.rescues {
-                let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, .. } = &r.reason else {
+                let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, masked, .. } = &r.reason else {
                     continue;
                 };
                 out += &format!(
-                    "\t\tOFFERED (changes the protein): {} {}→{} gives {}{}{} in {cds}; constraint {constraint:.2}, p {}={:.2} vs {}={:.2}\n",
+                    "\t\tOFFERED (changes the protein): {} {}→{} gives {}{}{} in {cds}; model {}: {}={:.0}%, {}={:.0}%, concentration {constraint:.2}\n",
                     r.pos + 1,
                     r.from as char,
                     r.to as char,
                     *was as char,
                     codon + 1,
                     *now as char,
+                    if *masked { "with the position hidden" } else { "wild type visible, so conservative" },
                     *was as char,
-                    p_was,
+                    p_was * 100.0,
                     *now as char,
-                    p_now
+                    p_now * 100.0
                 );
             }
         }
@@ -361,16 +384,73 @@ pub fn plan_with(
         for (u, site) in unfixable.iter_mut().zip(&stranded) {
             let (rescues, why) = rescues_for(&cur, &cx, site, tol);
             // When the model backs nothing, say what it found. Otherwise the
-            // site reads as "nothing silent works" and the real answer — that
-            // the position is one evolution holds — is lost.
+            // site reads as "nothing silent works" and the real answer — what
+            // the model made of the alternatives — is lost. Only the first few,
+            // since the list grows with the site's length and they rhyme.
             if rescues.is_empty() && !why.is_empty() {
-                u.reason = format!("{}; {}", u.reason, why.join("; "));
+                let shown = why.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+                let rest = why.len().saturating_sub(3);
+                u.reason = match rest {
+                    0 => format!("{}; {shown}", u.reason),
+                    1 => format!("{}; {shown}; and one more like it", u.reason),
+                    n => format!("{}; {shown}; and {n} more like them", u.reason),
+                };
             }
             u.rescues = rescues;
         }
     }
 
     Plan { seq: cur, changes, unfixable }
+}
+
+/// The distinct proteins of the CDSs in `features`, as [`Tolerance`] keys.
+///
+/// This is what a caller scores: ask for these, and a lookup built from the
+/// answers will line up with what the planner asks about. A CDS whose frame
+/// can't be trusted — a clipped one — contributes nothing, since nothing will
+/// ever be offered inside it.
+pub fn proteins(seq: &[u8], circular: bool, features: &[Feature]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in features.iter().filter(|f| f.kind == "CDS") {
+        let p = Cds::new(f, seq, circular).protein;
+        if !p.is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The `(protein, residue index)` pairs that the bases of the site at
+/// `[start, start + len)` fall in.
+///
+/// Exactly the residues a rescue at that site could be about, so a caller that
+/// pays per position — a masked forward pass, say — knows which ones to measure
+/// and no more.
+pub fn residues_at(
+    seq: &[u8],
+    circular: bool,
+    features: &[Feature],
+    start: usize,
+    len: usize,
+) -> Vec<(String, usize)> {
+    let n = seq.len();
+    if n == 0 {
+        return vec![];
+    }
+    let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq, circular)).collect();
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for off in 0..len {
+        let pos = (start + off) % n;
+        for c in cdss.iter().filter(|c| !c.protein.is_empty()) {
+            if let Some((codon, _)) = c.codon_at(pos, n) {
+                let key = (c.protein.clone(), codon);
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every target site, in sequence order.
@@ -390,6 +470,70 @@ struct Ctx<'a> {
     frozen: &'a [(usize, usize)],
 }
 
+/// Why one candidate change was turned down.
+///
+/// Kept apart rather than pre-phrased, because the two kinds read very
+/// differently once there are a dozen of them: the residues an option would
+/// change collapse into a single sentence, while the model's findings are each
+/// worth their own clause.
+enum No {
+    /// It would change this residue — "G239 of bla".
+    Residue(String),
+    /// Anything else, already a phrase.
+    Other(String),
+}
+
+/// The distinct refusals for one site, as one readable sentence.
+#[derive(Default)]
+struct Refusals {
+    residues: Vec<String>,
+    other: Vec<String>,
+}
+
+impl Refusals {
+    fn add(&mut self, no: No) {
+        let (list, text) = match no {
+            No::Residue(t) => (&mut self.residues, t),
+            No::Other(t) => (&mut self.other, t),
+        };
+        if !list.contains(&text) {
+            list.push(text);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.residues.is_empty() && self.other.is_empty()
+    }
+
+    /// The residues first, in one clause, then the rest.
+    fn message(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.residues.is_empty() {
+            parts.push(format!("every option would change {}", join_or(&self.residues)));
+        }
+        parts.extend(self.other.iter().cloned());
+        parts.join("; ")
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// "a", "a or b", "a, b or c".
+fn join_or(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
 /// Pick the best single base change that clears `site`, or say why there isn't one.
 ///
 /// Silent and non-coding changes only: with no [`Tolerance`] in hand nothing
@@ -400,7 +544,7 @@ fn best_change(seq: &[u8], cx: &Ctx, site: &enzymes::CutSite) -> Result<Change, 
     match found.into_iter().min_by_key(|(k, _)| *k) {
         Some((_, c)) => Ok(c),
         None if refusals.is_empty() => Err("no base in the site can be changed".into()),
-        None => Err(refusals.join("; ")),
+        None => Err(refusals.message()),
     }
 }
 
@@ -414,11 +558,13 @@ fn rescues_for(
     site: &enzymes::CutSite,
     tol: &dyn Tolerance,
 ) -> (Vec<Change>, Vec<String>) {
-    let (mut found, why) = candidates(seq, cx, site, Some(tol));
+    let (mut found, refusals) = candidates(seq, cx, site, Some(tol));
     found.retain(|(k, _)| k.0 == CLASS_CODING);
     found.sort_by_key(|(k, _)| *k);
     let out: Vec<Change> = found.into_iter().map(|(_, c)| c).take(MAX_RESCUES).collect();
-    (out, why)
+    // Only what the model found. Which residues an option would change is
+    // already in the site's own reason, and saying it twice is noise.
+    (out, refusals.other)
 }
 
 /// Every single-base change that clears `site` without leaving the sequence
@@ -429,21 +575,16 @@ fn candidates(
     cx: &Ctx,
     site: &enzymes::CutSite,
     tol: Option<&dyn Tolerance>,
-) -> (Vec<(Key, Change)>, Vec<String>) {
+) -> (Vec<(Key, Change)>, Refusals) {
     let n = seq.len();
     let before = sites(seq, cx.circular, cx.targets).len();
     let mut found: Vec<(Key, Change)> = Vec::new();
-    let mut refusals: Vec<String> = Vec::new();
-    let note = |refusals: &mut Vec<String>, r: String| {
-        if !refusals.contains(&r) {
-            refusals.push(r);
-        }
-    };
+    let mut refusals = Refusals::default();
 
     for off in 0..site.enzyme.site.len() {
         let pos = (site.site_start + off) % n;
         if cx.frozen.iter().any(|&(s, e)| (s..e).contains(&pos)) {
-            note(&mut refusals, "part of it must stay as it is".into());
+            refusals.add(No::Other("part of it must stay as it is".into()));
             continue;
         }
         let from = seq[pos];
@@ -462,7 +603,7 @@ fn candidates(
                 continue;
             }
             if sites(&trial, cx.circular, cx.targets).len() >= before {
-                note(&mut refusals, "the alternatives all create another site".into());
+                refusals.add(No::Other("the alternatives all create another site".into()));
                 continue;
             }
             match classify(seq, pos, to, n, cx.features, cx.cdss, tol) {
@@ -480,7 +621,7 @@ fn candidates(
                         },
                     ));
                 }
-                Err(r) => note(&mut refusals, r),
+                Err(no) => refusals.add(no),
             }
         }
     }
@@ -493,9 +634,9 @@ fn candidates(
 /// changes a protein. Silent changes are ordered by how good the new codon is
 /// for its own amino acid, then by how much that improves on the old one —
 /// which is deliberately strand-symmetric, so a CDS and its reverse complement
-/// get the same answer. Protein changes are ordered by how little the model
-/// holds the position, then by how plausible the new residue is beside the old.
-/// `pos` and `to` make the plan deterministic.
+/// get the same answer. Protein changes are ordered by how much the model
+/// expects the new residue at that position, then by how opinionated it is
+/// there at all. `pos` and `to` make the plan deterministic.
 type Key = (u8, i64, i64, u8, usize, u8);
 
 /// The rank class that changes a protein. Filtered on by name, because the
@@ -508,11 +649,13 @@ fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
     let scaled = |x: f64| -(x * 1000.0) as i64;
     let (class, best, gain, wobble) = match reason {
         Reason::Neutral { inside } if inside.is_empty() => (0, 0, 0, 0),
-        Reason::Coding { constraint, p_was, p_now, .. } => (
+        // Best first means the residue the model most expects to see there:
+        // the substitution most likely to leave a protein that works, by the
+        // only measure available. Ties go to the less opinionated position.
+        Reason::Coding { constraint, p_now, .. } => (
             CLASS_CODING,
-            // Ascending, not negated: the loosest position comes first.
+            scaled(*p_now as f64),
             (*constraint as f64 * 1000.0) as i64,
-            scaled((*p_now / p_was.max(f32::MIN_POSITIVE)) as f64),
             0,
         ),
         Reason::Silent { cds, from: old, to: new, .. } => {
@@ -546,7 +689,7 @@ fn classify(
     features: &[Feature],
     cdss: &[Cds],
     tol: Option<&dyn Tolerance>,
-) -> Result<Reason, String> {
+) -> Result<Reason, No> {
     let mut coding: Option<Reason> = None;
     // CDSs this change would alter the protein of. More than one and we stop:
     // a substitution that rewrites two overlapping genes at once is not a
@@ -555,7 +698,7 @@ fn classify(
     for c in cdss {
         let Some((codon, _)) = c.codon_at(pos, n) else { continue };
         if !c.frame_known {
-            return Err(format!("{} is clipped, so its reading frame is unknown", c.label));
+            return Err(No::Other(format!("{} is clipped, so its reading frame is unknown", c.label)));
         }
         let ps = c.codon_positions(codon, n);
         let old: Vec<u8> = ps.iter().map(|&p| c.read(seq, p)).collect();
@@ -579,10 +722,9 @@ fn classify(
     match &altered[..] {
         [] => {}
         [one] => return offer(one, tol),
-        many => {
-            let each: Vec<String> = many.iter().map(Altered::describe).collect();
-            return Err(format!("every option would change {}", each.join(" and ")));
-        }
+        // Two overlapping genes rewritten by one base is not a trade-off to
+        // put in a list, so each residue is simply recorded as out of reach.
+        many => return Err(No::Residue(join_and(&many.iter().map(Altered::describe).collect::<Vec<_>>()))),
     }
 
     Ok(coding.unwrap_or_else(|| Reason::Neutral {
@@ -616,35 +758,35 @@ impl Altered<'_> {
 ///
 /// The refusals are worded as what the model found, not as a prediction about
 /// the experiment: "conserved" and "unlikely", never "unsafe" or "won't work".
-fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, String> {
+fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, No> {
     let Altered { cds: c, codon, was, now, from: old, to: new } = a;
     let (codon, was, now) = (*codon, *was, *now);
     // Without a model this is simply off limits, and the refusal is the one
     // that reaches the user as the site's reason for staying.
-    let plain = format!("every option would change {}{} of {}", was as char, codon + 1, c.label);
-    let Some(tol) = tol else { return Err(plain) };
+    let at = format!("{}{} of {}", was as char, codon + 1, c.label);
+    let Some(tol) = tol else { return Err(No::Residue(at)) };
 
     // Inside the rescue pass the refusals are the model's own findings, so they
-    // stand on their own: they get appended to the plain reason, not nested
-    // inside it. The wording stays what was observed, never a prediction.
-    let at = format!("{}{} of {}", was as char, codon + 1, c.label);
+    // stand on their own and are reported alongside the site's reason rather
+    // than folded into it. The wording stays what was observed.
+
     // A stop codon is not a residue a protein model has an opinion about, and
     // truncating a protein is not a point mutation's business.
     if !was.is_ascii_alphabetic() || now == b'*' || now == b'X' {
-        return Err(format!("changing {at} would cut the protein short"));
+        return Err(No::Other(format!("changing {at} would cut the protein short")));
     }
     let Some(r) = tol.residue(&c.protein, codon) else {
-        return Err(format!("{at} has not been scored, so no substitution is offered"));
+        return Err(No::Other(format!("{at} has not been scored")));
     };
-    if r.constraint >= MAX_CONSTRAINT {
-        return Err(format!("{at} is a position the model finds conserved"));
-    }
     let (p_was, p_now) = (r.p_of(was), r.p_of(now));
+    if p_now < MIN_PROBABILITY {
+        return Err(No::Other(format!("{at} → {} is a residue the model finds unlikely there", now as char)));
+    }
     if p_now < MIN_ODDS * p_was {
-        return Err(format!(
-            "{at} → {} is a substitution the model finds unlikely",
-            now as char
-        ));
+        return Err(No::Other(format!(
+            "{at} → {} is one the model likes much less than the {} already there",
+            now as char, was as char
+        )));
     }
     Ok(Reason::Coding {
         cds: c.label.clone(),
@@ -656,6 +798,7 @@ fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, String> {
         constraint: r.constraint,
         p_was,
         p_now,
+        masked: r.masked,
     })
 }
 
@@ -1057,7 +1200,7 @@ mod tests {
         for &(aa, v) in ps {
             p[dna::aa_index(aa).unwrap()] = v;
         }
-        Residue { constraint, p }
+        Residue { constraint, p, masked: true }
     }
 
     /// The fixture every rescue test is built on: `ATG GGT CTC AAA TAA`, one
@@ -1096,11 +1239,11 @@ mod tests {
         // Ser beats Ala: same position, but the model likes it better.
         let best = &rescues[0];
         assert_eq!((best.pos, best.from, best.to), (3, b'G', b'A'));
-        let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, .. } = &best.reason else {
+        let Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, masked, .. } = &best.reason else {
             panic!("{:?}", best.reason)
         };
         assert_eq!((cds.as_str(), *codon, *was as char, *now as char), ("x", 1, 'G', 'S'));
-        assert_eq!((*constraint, *p_was, *p_now), (0.2, 0.4, 0.35));
+        assert_eq!((*constraint, *p_was, *p_now, *masked), (0.2, 0.4, 0.35, true));
         assert!(best.reason.changes_protein() && !best.reason.is_bare());
         // Every offer is in the loose codon, never in the conserved one.
         for r in rescues {
@@ -1117,25 +1260,78 @@ mod tests {
     }
 
     #[test]
-    fn a_conserved_position_is_left_alone() {
+    fn names_the_proteins_and_the_residues_a_site_sits_in() {
+        let (seq, f, _) = stuck_fixture();
+        assert_eq!(proteins(&seq, false, &f), vec!["MGLK".to_string()]);
+        // The BsaI site at 3..9 covers Gly2's last two bases and all of Leu3.
+        let at = residues_at(&seq, false, &f, 3, 6);
+        assert_eq!(at, vec![("MGLK".to_string(), 1), ("MGLK".to_string(), 2)]);
+        // A clipped CDS has no trustworthy frame, so it names nothing: there is
+        // no residue index a caller could sensibly go and measure.
+        let clipped = vec![cds("short", 0, 14, Strand::Forward)];
+        assert!(proteins(&seq, false, &clipped).is_empty());
+        assert!(residues_at(&seq, false, &clipped, 3, 6).is_empty());
+    }
+
+    #[test]
+    fn a_position_the_model_holds_to_its_own_residue_is_left_alone() {
         let (seq, f, frozen) = stuck_fixture();
-        let tol = |_: &str, _: usize| Some(residue(0.9, &[(b'G', 0.5), (b'S', 0.5), (b'L', 0.5)]));
+        // The model expects what's already there and gives the alternatives
+        // almost nothing. That is the catalytic-residue case.
+        let tol = |_: &str, _: usize| {
+            Some(residue(0.9, &[(b'G', 0.93), (b'S', 0.02), (b'A', 0.01), (b'L', 0.95)]))
+        };
         let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
         assert_eq!(p.seq, seq);
         assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
         assert_eq!((p.offered(), p.stuck()), (0, 1));
-        assert!(p.unfixable[0].reason.contains("conserved"), "{}", p.unfixable[0].reason);
+        assert!(p.unfixable[0].reason.contains("unlikely"), "{}", p.unfixable[0].reason);
+
+        // The reason has to stay readable: one clause for the residues out of
+        // reach, however many options were tried, and only a few of the
+        // model's findings. Before this it ran to a dozen near-identical
+        // clauses and nobody would have read any of them.
+        let why = &p.unfixable[0].reason;
+        assert_eq!(why.matches("every option would change").count(), 1, "{why}");
+        assert!(why.len() < 300, "{} chars: {why}", why.len());
     }
 
     #[test]
-    fn a_replacement_the_model_doesnt_believe_in_is_left_alone() {
+    fn a_replacement_the_model_merely_dislikes_less_is_left_alone() {
         let (seq, f, frozen) = stuck_fixture();
-        // Loose by the entropy measure, but it still expects the residue
-        // that's there and nothing the site's bases could produce.
-        let tol = |_: &str, _: usize| Some(residue(0.1, &[(b'G', 0.9), (b'L', 0.9)]));
+        // Everything on offer clears the absolute floor, but each is far less
+        // likely than the residue already there, so none is worth proposing.
+        let tol = |_: &str, _: usize| {
+            Some(residue(0.4, &[(b'G', 0.8), (b'S', 0.08), (b'A', 0.06), (b'C', 0.06), (b'L', 0.9)]))
+        };
         let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
         assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
-        assert!(p.unfixable[0].reason.contains("unlikely"), "{}", p.unfixable[0].reason);
+        assert!(p.unfixable[0].reason.contains("much less than the G"), "{}", p.unfixable[0].reason);
+    }
+
+    #[test]
+    fn a_confident_model_that_wants_a_different_residue_still_gets_to_say_so() {
+        // The numbers here are the real ones: ESM-2 reading pBR322's bla with
+        // G239 hidden wants alanine at 66% and the glycine that's there at 1%.
+        // An earlier cut of this gated on the distribution being *flat*, which
+        // threw this case away — and it is the most useful thing the model has
+        // to say about the only BsaI site in pBR322.
+        let (seq, f, frozen) = stuck_fixture();
+        let tol = |_: &str, i: usize| {
+            (i == 1).then(|| {
+                residue(0.612, &[(b'A', 0.66), (b'T', 0.14), (b'V', 0.10), (b'S', 0.06), (b'G', 0.012)])
+            })
+        };
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let rescues = &p.unfixable[0].rescues;
+        assert!(!rescues.is_empty(), "a confident model was silenced: {:?}", p.unfixable[0].reason);
+
+        // Alanine first: it is what the model most expects there.
+        let Reason::Coding { was, now, p_now, .. } = &rescues[0].reason else { panic!() };
+        assert_eq!((*was as char, *now as char), ('G', 'A'));
+        assert_eq!(*p_now, 0.66);
+        // And the protein really does change to what was offered.
+        assert_eq!(dna::translate(&p.with(&rescues[0])), "MALK*");
     }
 
     #[test]

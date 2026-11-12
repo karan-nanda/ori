@@ -5,10 +5,11 @@
 
 use dioxus::prelude::*;
 use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Method};
-use ori_core::domesticate::{Plan, Reason};
+use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::primer::TmConditions;
 
+use crate::protein::{Lookup, MODEL_MB, Status, use_protein};
 use crate::{copy_to_clipboard, download, resolve, use_ori};
 
 /// Keep names usable as primer names and GenBank labels.
@@ -305,41 +306,114 @@ fn describe(reason: &Reason) -> (String, bool) {
     }
 }
 
+/// One staged fragment with a site to clean up, and what can be done about it.
+struct Job {
+    /// Index in the staged list.
+    at: usize,
+    /// The fragment as staged, which a rescue is applied to.
+    staged: Fragment,
+    /// The same fragment with every silent fix applied.
+    clean: Fragment,
+    found: usize,
+    plan: Plan,
+}
+
 /// Offers to mutate away the type IIS sites sitting inside the staged
 /// fragments, which Golden Gate would otherwise cut the assembly apart at.
+///
+/// When a site has no silent way out, the protein model turns the dead end into
+/// a decision: see the rescue section of `ori_core::domesticate`.
 #[component]
 fn Domestication(enzyme: &'static Enzyme) -> Element {
     let mut ori = use_ori();
+    let protein = use_protein();
     let parts = ori.assembly.read().parts.clone();
+
     // Only fragments with a site to fix; planning is skipped for the rest.
-    let jobs: Vec<(usize, Fragment, usize, Plan)> = parts
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| {
-            let found = f.internal_sites(enzyme).len();
-            (found > 0).then(|| {
-                let (clean, plan) = f.domesticated(enzyme);
-                (i, clean, found, plan)
+    let jobs: Vec<Job> = {
+        // What the planner reads: masked marginals where the dear pass has
+        // landed, the cheap single-pass numbers otherwise. The fallback is the
+        // conservative direction — leaving the wild-type residue visible makes
+        // the model prefer it, so fewer substitutions clear MIN_ODDS, not more.
+        let (scores, masked) = (protein.scores.read(), protein.masked.read());
+        let tol = Lookup { scores: &scores, masked: &masked };
+        parts
+            .iter()
+            .enumerate()
+            .filter_map(|(at, f)| {
+                let found = f.internal_sites(enzyme).len();
+                (found > 0).then(|| {
+                    let (clean, plan) = f.domesticated_with(enzyme, Some(&tol));
+                    Job { at, staged: f.clone(), clean, found, plan }
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+
+    // Measure exactly the residues a dead-ended site turns on, and nothing
+    // else: one masked forward pass per position is the dear part of this.
+    use_effect(move || {
+        if !protein.is_ready() {
+            return;
+        }
+        // Explicit dependencies. Each batch that lands re-runs this, which
+        // queues the next, until there's nothing left to ask about.
+        let _ = protein.scores.read();
+        let _ = protein.masked.read();
+        let parts = ori.assembly.read().parts.clone();
+
+        let mut want: Vec<(String, Vec<usize>)> = vec![];
+        for f in &parts {
+            if f.internal_sites(enzyme).is_empty() {
+                continue;
+            }
+            protein.ensure_scored(&domesticate::proteins(&f.seq, false, &f.features));
+            // Which sites are stuck doesn't depend on the model — it only
+            // decides what to offer for them — so this plan is the cheap one.
+            let (_, plan) = f.domesticated(enzyme);
+            for u in &plan.unfixable {
+                let at = domesticate::residues_at(&f.seq, false, &f.features, u.site_start, enzyme.site.len());
+                for (p, i) in at {
+                    match want.iter_mut().find(|(q, _)| *q == p) {
+                        Some((_, idx)) => idx.push(i),
+                        None => want.push((p, vec![i])),
+                    }
+                }
+            }
+        }
+        // One call per protein: only the first gets through (passes are queued),
+        // and finishing it re-runs this effect for the next.
+        for (p, idx) in &want {
+            protein.ensure_masked(p, idx);
+        }
+    });
+
     if jobs.is_empty() {
         return rsx! {};
     }
-    let fixable: Vec<(usize, Fragment)> =
-        jobs.iter().filter(|(.., p)| !p.changes.is_empty()).map(|(i, c, ..)| (*i, c.clone())).collect();
+    let fixable: Vec<(usize, Fragment)> = jobs
+        .iter()
+        .filter(|j| !j.plan.changes.is_empty())
+        .map(|j| (j.at, j.clean.clone()))
+        .collect();
+    // A site nothing silent can clear is where the model earns its download,
+    // so that is where it's offered rather than buried in the sequence view.
+    let stuck = jobs.iter().any(|j| j.plan.stuck() > 0);
 
     rsx! {
         h3 { "Domestication" }
         p { class: "muted small-text",
             "{enzyme.name} cuts every copy of its site, including the ones inside a fragment, so the assembly would come apart. These point mutations remove them: inside a CDS only where the protein is untouched, choosing the synonymous codon "
             i { "E. coli" }
-            " prefers. The fragment ends are left alone, since the junctions are built on them."
+            " prefers. The fragment ends are left alone, since the junctions are built on them. Where no silent change will do, Ori can ask a protein model what else would fit and offer those one at a time."
         }
         if fixable.len() > 1 {
             div { class: "panel-controls",
                 button {
                     class: "primary",
+                    // Silent changes only, always. A substitution that alters a
+                    // protein is never part of a "fix everything" button — the
+                    // core keeps those out of `plan.changes` for this reason.
                     onclick: {
                         let all = fixable.clone();
                         move |_| {
@@ -353,41 +427,188 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
                 }
             }
         }
+        if stuck {
+            StuckHint {}
+        }
 
-        for (i , clean , found , plan) in jobs {
-            div { class: "primer-card dom-card", key: "dom-{i}-{clean.name}",
-                div { class: "primer-title",
-                    "{clean.name} · {found} internal {enzyme.name} site" {if found == 1 { "" } else { "s" }}
-                    if plan.changes.is_empty() {
-                        span { class: "muted small-text", "nothing safe to change" }
-                    } else {
-                        button {
-                            class: "primary",
-                            title: "Replace the staged fragment with the domesticated sequence",
-                            onclick: {
-                                let clean = clean.clone();
-                                move |_| ori.assembly.write().parts[i] = clean.clone()
-                            },
-                            "Domesticate ({plan.changes.len()} change"
-                            {if plan.changes.len() == 1 { ")" } else { "s)" }}
-                        }
-                    }
-                }
-                ul { class: "warnings",
-                    for c in plan.changes.iter() {
-                        {
-                            let (why, risky) = describe(&c.reason);
-                            rsx! {
-                                li { class: if risky { "warn" } else { "muted" },
-                                    span { class: "mono", "{c.pos + 1} {c.from as char}→{c.to as char}" }
-                                    " · {why}"
+        for job in jobs {
+            {
+                let Job { at, staged, clean, found, plan } = job;
+                rsx! {
+                    div { class: "primer-card dom-card", key: "dom-{at}-{clean.name}",
+                        div { class: "primer-title",
+                            "{clean.name} · {found} internal {enzyme.name} site" {if found == 1 { "" } else { "s" }}
+                            if plan.changes.is_empty() {
+                                span { class: "muted small-text", "nothing silent to change" }
+                            } else {
+                                button {
+                                    class: "primary",
+                                    title: "Replace the staged fragment with the domesticated sequence",
+                                    onclick: {
+                                        let clean = clean.clone();
+                                        move |_| ori.assembly.write().parts[at] = clean.clone()
+                                    },
+                                    "Domesticate ({plan.changes.len()} change"
+                                    {if plan.changes.len() == 1 { ")" } else { "s)" }}
                                 }
                             }
                         }
+                        ul { class: "warnings",
+                            for c in plan.changes.iter() {
+                                {
+                                    let (why, risky) = describe(&c.reason);
+                                    rsx! {
+                                        li { class: if risky { "warn" } else { "muted" },
+                                            span { class: "mono", "{c.pos + 1} {c.from as char}→{c.to as char}" }
+                                            " · {why}"
+                                        }
+                                    }
+                                }
+                            }
+                            for u in plan.unfixable.iter() {
+                                li { class: "warn",
+                                    "the site at {u.site_start + 1} has to stay: {u.reason}."
+                                    if u.rescues.is_empty() {
+                                        " Redesign that stretch by hand, or cut the fragment somewhere else."
+                                    }
+                                }
+                            }
+                        }
+                        for u in plan.unfixable.iter().filter(|u| !u.rescues.is_empty()) {
+                            Rescues {
+                                site: u.site_start,
+                                offers: u.rescues.clone(),
+                                apply: {
+                                    let (staged, plan) = (staged.clone(), plan.clone());
+                                    EventHandler::new(move |c: Change| {
+                                        ori.assembly.write().parts[at] = staged.with(&plan, &c);
+                                    })
+                                },
+                            }
+                        }
                     }
-                    for u in plan.unfixable.iter() {
-                        li { class: "warn",
-                            "the site at {u.site_start + 1} has to stay: {u.reason}. Redesign that stretch by hand, or cut the fragment somewhere else."
+                }
+            }
+        }
+    }
+}
+
+/// Turning the model on, offered where it pays for itself: beside a site that
+/// has no silent way out.
+#[component]
+fn StuckHint() -> Element {
+    let protein = use_protein();
+    let status = protein.status.read().clone();
+    rsx! {
+        p { class: "muted small-text",
+            match status {
+                Status::Off => rsx! {
+                    "One site has no silent way out. A protein language model can say whether the residues there are ones evolution has been holding, which turns that into a choice rather than a dead end. "
+                    button {
+                        class: "ghost",
+                        title: "Downloads a {MODEL_MB} MB protein language model once, then runs it here. Your sequence is not uploaded.",
+                        onclick: move |_| protein.enable(),
+                        "Score the proteins"
+                    }
+                },
+                Status::Loading(p) => rsx! { "Loading protein model… {p}% of {MODEL_MB} MB" },
+                Status::Ready => rsx! {
+                    "Scoring the residues at the sites with no silent fix. Each one is re-read with the residue hidden, which takes a moment."
+                },
+                Status::Failed(e) => rsx! { "The protein model could not be loaded: {e}" },
+            }
+        }
+    }
+}
+
+/// One offered substitution, unpacked for display.
+#[derive(Clone)]
+struct Offer {
+    cds: String,
+    codon: usize,
+    was: u8,
+    now: u8,
+    constraint: f32,
+    p_was: f32,
+    p_now: f32,
+    masked: bool,
+}
+
+impl Offer {
+    /// The mutation the way a protein engineer writes it: `G239S`.
+    fn label(&self) -> String {
+        format!("{}{}{}", self.was as char, self.codon + 1, self.now as char)
+    }
+
+    /// The two probabilities, which are the whole argument for the change.
+    fn odds(&self) -> String {
+        format!(
+            "{} {:.0}% vs {} {:.0}%",
+            self.now as char,
+            self.p_now * 100.0,
+            self.was as char,
+            self.p_was * 100.0
+        )
+    }
+
+    /// How the numbers were come by, which decides how much they're worth.
+    fn reading(&self) -> &'static str {
+        if self.masked {
+            "What the model expects at that position with the residue that's there hidden from it."
+        } else {
+            "Read with the residue that's there still visible, which makes the model favour it — so the alternative is understated."
+        }
+    }
+
+    /// How opinionated the model is about the position at all, as a word.
+    /// Deliberately not a verdict on the change: a concentrated distribution
+    /// can be concentrated on the replacement.
+    fn concentration(&self) -> &'static str {
+        match self.constraint {
+            c if c >= 0.6 => "the model has a firm view of this position",
+            c if c >= 0.35 => "the model has some view of this position",
+            _ => "the model has little view of this position",
+        }
+    }
+}
+
+/// The substitutions offered for one site that nothing silent could clear.
+///
+/// Each one changes the protein, so each is applied on its own, by its own
+/// button, with the model's numbers next to it. There is deliberately no
+/// "apply all": the whole point is that someone looks at these.
+#[component]
+fn Rescues(site: usize, offers: Vec<Change>, apply: EventHandler<Change>) -> Element {
+    // Flattened before rendering: every offer is a `Reason::Coding` by
+    // construction, and unpacking it here keeps the markup free of a match
+    // whose other arm can't happen.
+    let offers: Vec<(Change, Offer)> = offers
+        .into_iter()
+        .filter_map(|c| match c.reason.clone() {
+            Reason::Coding { cds, codon, was, now, constraint, p_was, p_now, masked, .. } => {
+                Some((c, Offer { cds, codon, was, now, constraint, p_was, p_now, masked }))
+            }
+            _ => None,
+        })
+        .collect();
+
+    rsx! {
+        div { class: "rescues",
+            p { class: "small-text",
+                "Nothing silent clears the site at {site + 1}. These substitutions would, at the cost of changing the protein. The percentages are what the model expects at that position — a prior drawn from natural proteins, not a prediction about your experiment."
+            }
+            ul { class: "warnings",
+                for (c , o) in offers {
+                    li { key: "{c.pos}-{c.to}",
+                        span { class: "mono", "{c.pos + 1} {c.from as char}→{c.to as char}" }
+                        " · {o.cds} {o.label()} · "
+                        span { title: "{o.reading()}", "{o.odds()}" }
+                        span { class: "muted", title: "{o.concentration()}", " · {o.constraint:.2}" }
+                        button {
+                            class: "ghost",
+                            title: "Replace the staged fragment with the domesticated sequence including this one protein change",
+                            onclick: move |_| apply.call(c.clone()),
+                            "Use {o.label()}"
                         }
                     }
                 }

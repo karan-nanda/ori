@@ -448,6 +448,14 @@ button.link:hover { background: none; color: var(--accent-hover); }
 .paste-fragment button { justify-self: start; }
 .dom-card .primer-title { gap: 12px; align-items: baseline; }
 .dom-card ul.warnings { margin-top: 2px; }
+/* Offered substitutions change the protein, so they are set apart from the
+   silent changes above them: one step up in surface, a rule, no colour. The
+   numbers do the persuading; the panel shouldn't. */
+.rescues { margin-top: 9px; padding: 9px 11px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--surface-2); display: grid; gap: 7px; }
+.rescues > p { margin: 0; color: var(--muted); }
+.rescues ul.warnings li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.rescues ul.warnings li button { margin-left: auto; }
 ul.warnings { margin: 0; padding-left: 17px; display: grid; gap: 5px; font-size: 12.5px; }
 ul.warnings li { overflow-wrap: anywhere; }
 ul.warnings li::marker { color: var(--border-strong); }

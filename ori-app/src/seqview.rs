@@ -239,7 +239,7 @@ pub fn layout(
                             let c0 = (pos - r0).saturating_sub(1);
                             let c1 = (pos - r0 + 2).min(r1 - r0);
                             let alt = sc
-                                .and_then(|s| s.alt.get(off / 3))
+                                .map(|s| s.top(off / 3, 3))
                                 .filter(|a| !a.is_empty())
                                 .map(|a| format!("  ·  most likely here: {a}"))
                                 .unwrap_or_default();

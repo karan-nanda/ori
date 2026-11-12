@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
+use ori_core::domesticate::{Residue, Tolerance};
 use serde::Deserialize;
 
 const ESM_JS: Asset = asset!("/assets/esm.js");
@@ -38,20 +39,80 @@ pub enum Status {
 pub struct Scores {
     /// How constrained each position is, 0 (anything goes) to 1 (fixed).
     pub c: Vec<f32>,
-    /// The three residues the model finds most likely there, e.g. "G .41  A .33".
-    pub alt: Vec<String>,
+    /// Per position, the probability of each amino acid, in
+    /// [`dna::AMINO_ACIDS`] order. `assets/esm.js` emits that order.
+    #[serde(default)]
+    pub p: Vec<Vec<f32>>,
+}
+
+impl Scores {
+    /// Position `i` as the planner wants it, or None if it wasn't scored.
+    pub fn residue(&self, i: usize) -> Option<Residue> {
+        let (&c, p) = (self.c.get(i)?, self.p.get(i)?);
+        let mut arr = [0.0f32; 20];
+        if p.len() != arr.len() {
+            return None;
+        }
+        arr.copy_from_slice(p);
+        // The cheap pass: the wild-type residue was in plain sight.
+        Some(Residue { constraint: c, p: arr, masked: false })
+    }
+
+    /// The residues the model likes best at position `i`, as "G 41%  A 33%",
+    /// for a tooltip. Formatting lives here rather than in the JS so the
+    /// numbers cross the boundary once, as numbers.
+    pub fn top(&self, i: usize, n: usize) -> String {
+        let Some(r) = self.residue(i) else { return String::new() };
+        r.ranked()
+            .into_iter()
+            .take(n)
+            .filter(|&(_, p)| p >= 0.01)
+            .map(|(aa, p)| format!("{} {:.0}%", aa as char, p * 100.0))
+            .collect::<Vec<_>>()
+            .join("  ")
+    }
 }
 
 /// Scores keyed by the protein's own sequence, so they survive edits
 /// elsewhere in the plasmid and are shared by identical CDSs.
 pub type ScoreMap = HashMap<String, Scores>;
 
+/// Masked marginals, by protein and residue index. A stored `None` means the
+/// pass was tried and came back with nothing, so it isn't asked for again.
+pub type MaskedMap = HashMap<(String, usize), Option<Residue>>;
+
 #[derive(Clone, Copy)]
 pub struct ProteinModel {
     pub status: Signal<Status>,
     pub scores: Signal<ScoreMap>,
+    /// Positions re-scored with the residue hidden. Dearer and sharper than
+    /// `scores`, and only ever filled for the few positions a decision turns
+    /// on — see [`ProteinModel::ensure_masked`].
+    pub masked: Signal<MaskedMap>,
     /// A scoring pass is running; they're queued one at a time.
     busy: Signal<bool>,
+}
+
+/// The two caches as [`Tolerance`], which is how `ori-core`'s planner reads
+/// them: the masked marginal for a position if we have one, the cheap
+/// single-pass numbers otherwise.
+///
+/// Returning None simply means unscored, and the planner then offers nothing —
+/// which is the right default for a question about someone's protein.
+pub struct Lookup<'a> {
+    pub scores: &'a ScoreMap,
+    pub masked: &'a MaskedMap,
+}
+
+impl Tolerance for Lookup<'_> {
+    fn residue(&self, protein: &str, index: usize) -> Option<Residue> {
+        // `flatten` is deliberate: a remembered failure falls through to the
+        // cheap scores rather than hiding the position altogether.
+        if let Some(r) = self.masked.get(&(protein.to_string(), index)).copied().flatten() {
+            return Some(r);
+        }
+        self.scores.get(protein)?.residue(index)
+    }
 }
 
 #[derive(Deserialize)]
@@ -69,6 +130,7 @@ impl ProteinModel {
         Self {
             status: Signal::new(Status::Off),
             scores: Signal::new(HashMap::new()),
+            masked: Signal::new(HashMap::new()),
             busy: Signal::new(false),
         }
     }
@@ -148,6 +210,83 @@ impl ProteinModel {
             scores.write().insert(next, got.unwrap_or_default());
             busy.set(false);
         });
+    }
+
+    /// Re-score `positions` of `protein` with the residue hidden, for the
+    /// positions a decision actually turns on.
+    ///
+    /// [`ProteinModel::ensure_scored`] leaves the wild-type residue visible,
+    /// and the model mostly predicts it straight back — fine for "is this
+    /// position conserved", too kind to the wild type for "what else would fit
+    /// here". That second question is the one a substitution asks, so the
+    /// honest answer costs one forward pass per position. Affordable only
+    /// because a dead-ended site involves a handful of them.
+    ///
+    /// Queued behind the same `busy` flag as the cheap pass, and called from an
+    /// effect: each batch that lands re-runs it, which picks up the next.
+    pub fn ensure_masked(&self, protein: &str, positions: &[usize]) {
+        if !self.is_ready() || *self.busy.peek() || protein.is_empty() {
+            return;
+        }
+        let have = self.masked.peek();
+        let want: Vec<usize> = positions
+            .iter()
+            .copied()
+            .filter(|&i| !have.contains_key(&(protein.to_string(), i)))
+            .collect();
+        drop(have);
+        if want.is_empty() {
+            return;
+        }
+
+        let (mut busy, mut masked) = (self.busy, self.masked);
+        let protein = protein.to_string();
+        busy.set(true);
+        spawn(async move {
+            // Proteins are plain letters and the positions are numbers, so
+            // both are safe to inline as literals.
+            let list = want.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let code = format!(
+                r#"return (async () => {{
+                     const m = await import("{ESM_JS}");
+                     return await m.masked("{protein}", [{list}]);
+                   }})();"#
+            );
+            let got = document::eval(&code).join::<Vec<Masked>>().await.unwrap_or_default();
+
+            let mut cache = masked.write();
+            // Record every position asked about, so one that comes back empty
+            // is remembered as a miss instead of asked for again for ever.
+            for i in &want {
+                cache.entry((protein.clone(), *i)).or_insert(None);
+            }
+            for m in got {
+                if let Some(r) = m.residue() {
+                    cache.insert((protein.clone(), m.i), Some(r));
+                }
+            }
+            drop(cache);
+            busy.set(false);
+        });
+    }
+}
+
+/// One masked position as `esm.js` reports it.
+#[derive(Deserialize)]
+struct Masked {
+    i: usize,
+    c: f32,
+    p: Vec<f32>,
+}
+
+impl Masked {
+    fn residue(&self) -> Option<Residue> {
+        let mut arr = [0.0f32; 20];
+        if self.p.len() != arr.len() {
+            return None;
+        }
+        arr.copy_from_slice(&self.p);
+        Some(Residue { constraint: self.c, p: arr, masked: true })
     }
 }
 

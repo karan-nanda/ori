@@ -1,6 +1,6 @@
 # Where to pick up
 
-Last updated: 2026-11-11
+Last updated: 2026-11-12
 
 ## State right now
 
@@ -30,9 +30,13 @@ Working and tested:
   chosen enzyme gets a one-click fix that mutates the site away. Inside a CDS the change is always
   silent and picks the synonymous codon *E. coli* prefers; elsewhere it's reported as being in a
   named feature (risky) or in bare DNA. A site with no safe change is left alone and says why.
+- **Domestication rescue**: when nothing silent clears a site, the protein model is asked what else
+  would fit and the answers are offered one at a time, each with its numbers. The offers are never
+  applied in bulk — they're kept out of `Plan::seq` and `Plan::changes` entirely, so there is no
+  code path that could. See "Rescue" below.
 
 Tests:
-- `cargo test -p ori-core`: 73 pass
+- `cargo test -p ori-core`: 81 pass
 - `cargo test -p ori-app --no-default-features`: 21 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -40,45 +44,21 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 ## Next steps (in order)
 
-1. **Domestication rescue** — the feature the tolerance strip was built for, and the next thing
-   to do. Today, when no synonymous codon removes an internal type IIS site, `domesticate::plan`
-   gives up and records an `Unfixable`. With per-residue tolerance in hand it can instead offer
-   ranked *non-silent* substitutions: "no silent fix, but G239A removes the site and that position
-   is variable (G 41%, A 33%)". That turns a dead end into a decision.
-
-   Plan:
-   - **Get structured alternatives out of the model.** `assets/esm.js` currently returns `alt` as a
-     pre-formatted display string of the top three. Change it to return the full 20-way probability
-     vector per residue and move the formatting into Rust. The substitution that happens to remove
-     the enzyme site may not be in the top three, so the whole distribution is needed.
-   - **Use masked marginals on this path.** The strip reads the distribution with the wild-type
-     residue still visible (one forward pass, cheap, fine for "how conserved is this"). For
-     *ranking substitutions* that biases toward the wild type; the honest version masks the
-     position and re-runs. That is one pass per position, but a failed domestication only involves
-     a handful of positions, so it's affordable. Keep the cheap pass for the strip.
-   - **Pass tolerance into core as data.** `ori-core` must stay free of the model and the network,
-     so `domesticate::plan` takes a new optional argument — a lookup from (protein sequence,
-     residue index) to the scores. Core tests supply synthetic maps. Do not let `ori-core` learn
-     about ESM.
-   - **Rank it last.** `rank()`'s `Key` gets a new class after bare DNA (0), silent (1) and risky
-     non-coding (2): non-silent-in-CDS (3). Only propose one when the residue's constraint is low
-     (start around < 0.5) and the replacement is plausible next to the wild type (start around
-     p_new >= 0.5 * p_wt). Tune both against pBR322 before trusting them.
-   - **Never bulk-apply it.** "Domesticate all" stays silent-only. A change that alters the protein
-     has to be accepted one at a time, in the card, with its numbers visible. This is the product
-     decision in the whole feature; don't quietly relax it.
-   - `Reason` gains a variant carrying the substitution and its numbers; `Plan` gains a counter
-     beside `silent()` / `risky()`; `summary()` has to mention protein changes separately.
-   - **Score the fragments too.** `seqview.rs` only asks for the open plasmid's visible CDSs.
-     Staged assembly fragments carry their own features, so the Assembly tab needs to call
-     `ensure_scored` for those proteins as well, or the rescue has nothing to work from.
-   - Wording stays flags, not outcomes — see the rule under "Protein scoring".
-
-2. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
+1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
-3. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
+2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
    stage the fragment, then open the next); suggest overhangs that avoid clashes instead of only
    warning (today Ori warns and you shift the junction by hand).
+3. **Rescue follow-ups**, none of them urgent:
+   - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
+     anything is classified. That is right for a junction overhang, but it means a site that sits
+     in a fragment's last four bases is a dead end with nothing to say about it. Telling the user
+     "move the junction" would be more use than silence.
+   - A base that would change *two* overlapping CDSs at once is refused outright rather than
+     offered with both sets of numbers. Deliberate — see `classify` — but it could be revisited.
+   - The masked passes are serialised behind one `busy` flag shared with the strip, so turning the
+     strip on while the Assembly tab is measuring makes both wait. Fine in practice; a queue with
+     priorities would be better.
 
 Smaller loose ends:
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
@@ -128,8 +108,13 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive7.py` | the line view: topology on open, the toggle, split features, drag-select |
 | `drive8.py` | domestication: internal sites found, silently mutated, warning cleared |
 | `drive9.py` | protein tolerance strip (slow: downloads the model) |
+| `drive10.py` | domestication rescue: a site with no silent fix, and what's offered (slow, as drive9) |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
+`mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
+annotated over its only BsaI site, which is what leaves that site with no silent fix. Its header
+explains why a plain single CDS essentially never produces one, and
+`cargo run -p ori-core --example stuck -- samples/pBR322.gb` is the tool for finding such sites.
 
 The scripts print JSON and don't assert: read the output. Keys that are booleans or that name a
 measurement (`cw_vs_text`, `zoom`, `clear`, …) are the ones that are really being checked, so
@@ -155,7 +140,8 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `assembly.rs`: Gibson / Golden Gate. `design()` is pure: fragments in, assembled plasmid +
     primers + junction warnings out. Both methods assemble to the plain concatenation of the
     fragments; only the junction chemistry differs. The module header explains the primer tails.
-  - `domesticate.rs`: mutating an enzyme's sites out of a sequence. `plan()` is pure: it returns
+  - `domesticate.rs`: mutating an enzyme's sites out of a sequence. `plan()` / `plan_with()` are
+    pure: they return
     the new sequence plus a `Change` per base with the reason (silent in a named CDS, bare DNA, or
     inside some other feature), and an `Unfixable` for any site it refuses to touch. A candidate is
     accepted only if the whole sequence ends up with *fewer* target sites, which is what stops a
@@ -164,6 +150,7 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
     frame is unknown and its bases are refused rather than guessed at. Synonyms are ranked by
     `dna::relative_codon_usage` (E. coli), not raw usage, which can't be compared between amino
     acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
+    `plan_with` additionally takes a `Tolerance` and fills `Unfixable::rescues` — see "Rescue".
   - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
     here. The module header documents the packet layout and the two awkward parts: qualifier text
     is HTML inside XML, and a feature through the origin is a descending range.
@@ -213,19 +200,61 @@ outcomes ("safe", "will work") — `protein.rs` has a test that enforces this on
 
 How it fits together:
 - `ori-app/assets/esm.js` loads transformers.js and the model from a CDN, runs the forward pass and
-  returns, per residue, a constraint score (1 - entropy/log2(20)) and the top three residues. It is
-  an ES module, imported dynamically; `env.backends.onnx.wasm.numThreads = 1` because threads would
-  need COOP/COEP headers on Ori itself.
+  returns, per residue, a constraint score (1 - entropy/log2(20)) and the probability of all 20
+  amino acids in `dna::AMINO_ACIDS` order (change the two together). Formatting for display is done
+  in Rust, so the numbers cross the boundary once, as numbers. It is an ES module, imported
+  dynamically; `env.backends.onnx.wasm.numThreads = 1` because threads would need COOP/COEP headers
+  on Ori itself.
 - `ori-app/src/protein.rs` owns the state (`Off` / `Loading(pct)` / `Ready` / `Failed`) and the score
   cache, keyed by the protein sequence so scores survive edits elsewhere and are shared by identical
   CDSs. Scoring is queued one protein at a time: a finished pass writes to `scores`, which re-runs
-  the effect in `seqview.rs`, which asks for the next one.
+  the effect in `seqview.rs`, which asks for the next one. `masked` is the second, dearer cache,
+  by (protein, residue); `Lookup` presents both to `ori-core` as a `Tolerance`, preferring a masked
+  value and falling back to the cheap one — which errs conservative, since a visible wild type
+  makes substitutions look worse rather than better.
 - `seqview::layout` attaches a `StripCell` per codon to each `AaLine`; `SeqRow` draws them.
 
 Costs, measured in Edge on this machine: 37 MB over the wire the first time (33 MB weights + 3 MB
 onnxruntime + 1 MB library), then cached by the browser. 2.5 s to be ready, ~0.7 s for a 286 aa
 protein and ~0.9 s for 396 aa, single-threaded WASM. WebGPU and threads are both available if that
 ever needs to be faster.
+
+### Rescue
+
+`domesticate::plan_with` takes a `Tolerance` — a lookup from (protein, residue index) to the
+model's numbers — and attaches to each site it couldn't fix the substitutions that *would* fix it,
+ranked. `ori-core` still runs no model and makes no request; the caller brings the numbers, and the
+core tests supply them by hand through a closure.
+
+Two things about this were only settled by measuring, and both are easy to undo by accident:
+
+- **Masking inverts the comparison, and that is the point.** `score()` leaves the wild-type residue
+  visible and the model mostly predicts it straight back. That is fine for "is this position
+  conserved" — it's what the strip shows — but it makes every substitution look worse than it is.
+  `masked()` hides the position and re-runs: one forward pass per position, which is only
+  affordable because a dead-ended site turns on a handful of them. `Residue.masked` carries which
+  reading a number came from, and the card says so.
+
+- **The gate is `MIN_PROBABILITY` + `MIN_ODDS`, not a cap on `constraint`.** The original plan was
+  to offer a change only where the distribution is *flat*. Measured against pBR322 that throws away
+  the best case there is: with bla's G239 masked, ESM-2 wants alanine at 66% against the glycine
+  that's actually there at 1%, and the distribution is correspondingly *concentrated* (0.61). A
+  constraint cap rejects exactly the substitution the model most wants to recommend. So the gate
+  asks about the residues — is the replacement plausible in absolute terms, and not much worse than
+  what's there — and the concentration is reported for the person to weigh.
+  `a_confident_model_that_wants_a_different_residue_still_gets_to_say_so` pins this down with those
+  real numbers; if it ever starts failing, read it before "fixing" it.
+
+The offers never reach `Plan::seq` or `Plan::changes`. "Domesticate all" cannot apply one because
+there is nothing there for it to apply: `Plan::with` takes a single change, deliberately. Keep it
+that way — it is the product decision in the feature, and it's enforced by the types rather than by
+remembering to.
+
+The ESM tokenizer in transformers.js exposes no `mask_token`/`mask_token_id`, so `masked()` reads
+the id out of the vocabulary (a token's id is its index there) and overwrites one id in the
+tokenized window rather than writing `<mask>` into the text and hoping the tokenizer recognises it.
+That also keeps the rows lined up with the residues one for one, which is the thing that would
+otherwise go quietly wrong.
 
 Worth knowing:
 - The model fetch is the only outbound request Ori makes. The *sequence* still never leaves the
