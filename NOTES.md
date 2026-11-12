@@ -23,6 +23,9 @@ Working and tested:
 - **SnapGene `.dna` import**: features (including ones through the origin), the description, and
   the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
   GenBank and FASTA.
+- **Protein tolerance strip**: an opt-in track under the CDS translations in the sequence view
+  showing which residues evolution has held fixed. Off until the user clicks it, because the
+  first use downloads ~37 MB of model. See "Protein scoring" below.
 - **Domestication**: with Golden Gate chosen, any staged fragment holding an internal site of the
   chosen enzyme gets a one-click fix that mutates the site away. Inside a CDS the change is always
   silent and picks the synonymous codon *E. coli* prefers; elsewhere it's reported as being in a
@@ -30,7 +33,7 @@ Working and tested:
 
 Tests:
 - `cargo test -p ori-core`: 73 pass
-- `cargo test -p ori-app --no-default-features`: 19 pass
+- `cargo test -p ori-app --no-default-features`: 21 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
@@ -90,6 +93,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive6.py` | SnapGene import: features, saved primers, GenBank round-trip |
 | `drive7.py` | the line view: topology on open, the toggle, split features, drag-select |
 | `drive8.py` | domestication: internal sites found, silently mutated, warning cleared |
+| `drive9.py` | protein tolerance strip (slow: downloads the model) |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 
@@ -159,6 +163,45 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
+
+## Protein scoring
+
+What it is: ESM-2 (35M parameters) reads a protein and reports, per position, how strongly it
+expects the residue that's there. Positions it is sure about are ones evolution has kept fixed —
+active sites, folding cores — and are risky to change. Positions it is unsure about tolerate
+substitution. On pBR322's *bla* it picks out S68, the SDN loop (S128/D129/N130) and the KSG motif
+(K232/G234) as the most constrained residues in the protein, which is exactly beta-lactamase's
+catalytic machinery, with nothing told to it but the sequence. `drive9.py` asserts that.
+
+**It is a prior, not a prediction.** It says what is normal across natural proteins, not what will
+work in someone's experiment. Keep the wording as flags ("conserved", "variable") and never as
+outcomes ("safe", "will work") — `protein.rs` has a test that enforces this on `constraint_word`.
+
+How it fits together:
+- `ori-app/assets/esm.js` loads transformers.js and the model from a CDN, runs the forward pass and
+  returns, per residue, a constraint score (1 - entropy/log2(20)) and the top three residues. It is
+  an ES module, imported dynamically; `env.backends.onnx.wasm.numThreads = 1` because threads would
+  need COOP/COEP headers on Ori itself.
+- `ori-app/src/protein.rs` owns the state (`Off` / `Loading(pct)` / `Ready` / `Failed`) and the score
+  cache, keyed by the protein sequence so scores survive edits elsewhere and are shared by identical
+  CDSs. Scoring is queued one protein at a time: a finished pass writes to `scores`, which re-runs
+  the effect in `seqview.rs`, which asks for the next one.
+- `seqview::layout` attaches a `StripCell` per codon to each `AaLine`; `SeqRow` draws them.
+
+Costs, measured in Edge on this machine: 37 MB over the wire the first time (33 MB weights + 3 MB
+onnxruntime + 1 MB library), then cached by the browser. 2.5 s to be ready, ~0.7 s for a 286 aa
+protein and ~0.9 s for 396 aa, single-threaded WASM. WebGPU and threads are both available if that
+ever needs to be faster.
+
+Worth knowing:
+- The model fetch is the only outbound request Ori makes. The *sequence* still never leaves the
+  machine — only the model comes in. That distinction is the reason this can exist here at all, and
+  it's what the button's tooltip says.
+- The stop codon gets no block: it isn't a residue. That's why a row's block count can be one short
+  of its letter count.
+- ESM-2 handles 1024 positions, so proteins over 1000 aa are scored in overlapping windows.
+- Scores are keyed by the translation minus its trailing `*`, which is also exactly what gets sent
+  to the model.
 
 ## How it looks
 

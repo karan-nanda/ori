@@ -12,6 +12,7 @@ use dioxus::prelude::*;
 use ori_core::dna;
 use ori_core::plasmid::{Plasmid, Strand};
 
+use crate::protein::{MODEL_MB, ScoreMap, Scores, Status, constraint_color, constraint_word, use_protein};
 use crate::{Sel, SiteTable, feature_color, fmt_range, resolve, sel_key, use_ori, visible_features};
 
 /// Width of the position column, in characters.
@@ -38,6 +39,19 @@ pub struct AaLine {
     pub text: String,
     pub feature: usize,
     pub color: &'static str,
+    /// Per-codon constraint blocks, when the protein model has scored this CDS.
+    pub strip: Vec<StripCell>,
+}
+
+/// One codon's block in the tolerance strip under a translation.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StripCell {
+    /// Column of the codon's first base.
+    pub col: usize,
+    /// How far the codon's 3 bases reach (clipped at the row edge).
+    pub width: usize,
+    pub color: String,
+    pub title: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -91,8 +105,36 @@ fn lanes(spans: impl Iterator<Item = (usize, usize)>) -> (Vec<usize>, usize) {
     (out, ends.len())
 }
 
+/// The protein of a CDS as the model sees it: the translation without its
+/// stop codon. Doubles as the key scores are stored under.
+pub fn protein_key(p: &Plasmid, f: &ori_core::plasmid::Feature) -> String {
+    dna::translate(&p.feature_seq(f)).trim_end_matches('*').to_string()
+}
+
+/// The distinct proteins of the visible CDSs, in the order they appear.
+pub fn cds_proteins(p: &Plasmid, vis: &[usize]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for &i in vis {
+        if p.features[i].kind != "CDS" {
+            continue;
+        }
+        let s = protein_key(p, &p.features[i]);
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// Wrap the plasmid into rows of `width` bases.
-pub fn layout(p: &Plasmid, width: usize, vis: &[usize], sites: &SiteTable, max_cuts: usize) -> Vec<Row> {
+pub fn layout(
+    p: &Plasmid,
+    width: usize,
+    vis: &[usize],
+    sites: &SiteTable,
+    max_cuts: usize,
+    scores: &ScoreMap,
+) -> Vec<Row> {
     let n = p.len();
     if n == 0 || width == 0 {
         return vec![];
@@ -104,10 +146,14 @@ pub fn layout(p: &Plasmid, width: usize, vis: &[usize], sites: &SiteTable, max_c
             (i, pieces(f.start, f.end, n, p.circular))
         })
         .collect();
-    let proteins: Vec<(usize, Vec<u8>)> = vis
+    let proteins: Vec<(usize, Vec<u8>, Option<&Scores>)> = vis
         .iter()
         .filter(|&&i| p.features[i].kind == "CDS")
-        .map(|&i| (i, dna::translate(&p.feature_seq(&p.features[i])).into_bytes()))
+        .map(|&i| {
+            let f = &p.features[i];
+            let sc = scores.get(&protein_key(p, f));
+            (i, dna::translate(&p.feature_seq(f)).into_bytes(), sc)
+        })
         .collect();
     let mut cuts: Vec<(usize, &'static str, usize, bool)> = sites
         .iter()
@@ -168,10 +214,11 @@ pub fn layout(p: &Plasmid, width: usize, vis: &[usize], sites: &SiteTable, max_c
 
             // Translations: each amino acid under the middle base of its codon.
             let mut aa = vec![];
-            for (i, prot) in &proteins {
+            for (i, prot, sc) in &proteins {
                 let f = &p.features[*i];
                 let fe = if f.end == 0 { n } else { f.end };
                 let mut buf = vec![b' '; r1 - r0];
+                let mut strip = vec![];
                 let mut any = false;
                 for &(a, b) in feats.iter().find(|(j, _)| j == i).map(|(_, ps)| ps).into_iter().flatten() {
                     for pos in a.max(r0)..b.min(r1) {
@@ -179,11 +226,34 @@ pub fn layout(p: &Plasmid, width: usize, vis: &[usize], sites: &SiteTable, max_c
                             Strand::Reverse => (fe - 1 + n - pos) % n,
                             _ => (pos + n - f.start) % n,
                         };
-                        if off % 3 == 1
-                            && let Some(&c) = prot.get(off / 3)
-                        {
-                            buf[pos - r0] = c;
-                            any = true;
+                        if off % 3 != 1 {
+                            continue;
+                        }
+                        let Some(&c) = prot.get(off / 3) else { continue };
+                        buf[pos - r0] = c;
+                        any = true;
+
+                        // The codon's three bases sit at pos-1, pos, pos+1 in
+                        // display order on either strand; clip at the row edge.
+                        if let Some(&v) = sc.and_then(|s| s.c.get(off / 3)) {
+                            let c0 = (pos - r0).saturating_sub(1);
+                            let c1 = (pos - r0 + 2).min(r1 - r0);
+                            let alt = sc
+                                .and_then(|s| s.alt.get(off / 3))
+                                .filter(|a| !a.is_empty())
+                                .map(|a| format!("  ·  most likely here: {a}"))
+                                .unwrap_or_default();
+                            strip.push(StripCell {
+                                col: c0,
+                                width: c1 - c0,
+                                color: constraint_color(v),
+                                title: format!(
+                                    "{}{} — {}{alt}",
+                                    c as char,
+                                    off / 3 + 1,
+                                    constraint_word(v)
+                                ),
+                            });
                         }
                     }
                 }
@@ -192,6 +262,7 @@ pub fn layout(p: &Plasmid, width: usize, vis: &[usize], sites: &SiteTable, max_c
                         text: String::from_utf8(buf).unwrap_or_default(),
                         feature: *i,
                         color: feature_color(&f.kind),
+                        strip,
                     });
                 }
             }
@@ -238,13 +309,32 @@ pub fn SeqView() -> Element {
         ((w / c) as usize).saturating_sub(GUTTER + 1) / 10 * 10
     });
     let per_line_v = per_line().max(10);
+    let protein = use_protein();
     let rows = use_memo(move || {
         let w = per_line();
         let Some(p) = ori.plasmid.read().clone() else { return Rc::new(vec![]) };
         let vis = visible_features(&p, *ori.show_small.read());
         let sites = ori.sites.read().clone();
         let max_cuts = ori.enzyme_filter.read().max_cuts();
-        Rc::new(layout(&p, w.max(10), &vis, &sites, max_cuts).into_iter().map(Rc::new).collect::<Vec<_>>())
+        let scores = protein.scores.read();
+        Rc::new(
+            layout(&p, w.max(10), &vis, &sites, max_cuts, &scores)
+                .into_iter()
+                .map(Rc::new)
+                .collect::<Vec<_>>(),
+        )
+    });
+
+    // Score the visible CDSs, one at a time. Writing a result re-runs this,
+    // which picks up the next unscored protein until there are none left.
+    use_effect(move || {
+        if !protein.is_ready() {
+            return;
+        }
+        let _ = protein.scores.read();
+        let Some(p) = ori.plasmid.read().clone() else { return };
+        let vis = visible_features(&p, *ori.show_small.read());
+        protein.ensure_scored(&cds_proteins(&p, &vis));
     });
 
     // Follow selections made elsewhere (map, lists, edits).
@@ -304,6 +394,7 @@ pub fn SeqView() -> Element {
                         "Clear"
                     }
                 }
+                ProteinToggle {}
             }
             // Observed rather than measured once: the stylesheet (and its
             // monospace font) may apply after mount.
@@ -334,6 +425,42 @@ pub fn SeqView() -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Turns the protein model on, and reports what it's doing while it loads.
+///
+/// Deliberately explicit about the download and about what the colours mean:
+/// the strip is a prior drawn from natural proteins, not a prediction about
+/// the user's experiment, and the wording shouldn't let anyone think otherwise.
+#[component]
+fn ProteinToggle() -> Element {
+    let protein = use_protein();
+    let status = protein.status.read().clone();
+    rsx! {
+        match status {
+            Status::Off => rsx! {
+                button {
+                    class: "link small-text",
+                    title: "Downloads a {MODEL_MB} MB protein language model once, then runs it here. Your sequence is not uploaded.",
+                    onclick: move |_| protein.enable(),
+                    "Show which residues are conserved"
+                }
+            },
+            Status::Loading(p) => rsx! {
+                span { class: "muted small-text", "Loading protein model… {p}% of {MODEL_MB} MB" }
+            },
+            Status::Ready => rsx! {
+                span { class: "legend small-text muted",
+                    "Conserved"
+                    span { class: "legend-ramp" }
+                    "Variable"
+                }
+            },
+            Status::Failed(e) => rsx! {
+                span { class: "muted small-text warn", title: "{e}", "Protein model unavailable" }
+            },
         }
     }
 }
@@ -437,6 +564,20 @@ fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>) -> Element {
                         onclick: move |_| pick(Sel::Feature(line.feature)),
                         "{line.text}"
                     }
+                    if !line.strip.is_empty() {
+                        div {
+                            class: "aa-strip",
+                            "data-key": sel_key(&Sel::Feature(line.feature)),
+                            onclick: move |_| pick(Sel::Feature(line.feature)),
+                            for cell in line.strip.iter() {
+                                div {
+                                    class: "aa-cell",
+                                    style: "left: calc(var(--cw) * {cell.col}); width: calc(var(--cw) * {cell.width}); background: {cell.color}",
+                                    title: "{cell.title}",
+                                }
+                            }
+                        }
+                    }
                 }
                 if bars_h > 0 {
                     div { class: "seq-bars", style: "height: {bars_h}px",
@@ -489,7 +630,7 @@ mod tests {
     #[test]
     fn rows_wrap_and_complement() {
         let p = plasmid("ACGTACGTACGTA", false, vec![]);
-        let rows = layout(&p, 10, &[], &vec![], 0);
+        let rows = layout(&p, 10, &[], &vec![], 0, &Default::default());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].top, "ACGTACGTAC");
         assert_eq!(rows[0].bottom, "TGCATGCATG");
@@ -500,7 +641,7 @@ mod tests {
     fn forward_translation_under_codon_middles() {
         // ATG GCC TAA starting at 1.
         let p = plasmid("CATGGCCTAAC", false, vec![feat("CDS", 1, 10, Strand::Forward)]);
-        let rows = layout(&p, 20, &[0], &vec![], 0);
+        let rows = layout(&p, 20, &[0], &vec![], 0, &Default::default());
         assert_eq!(rows[0].aa[0].text, "  M  A  *  ");
         assert_eq!(rows[0].bars[0].tip, Some(Strand::Forward));
     }
@@ -509,7 +650,7 @@ mod tests {
     fn reverse_translation_reads_right_to_left() {
         // Reverse strand of TTAGGCCAT (1..10) reads ATGGCCTAA = M A *.
         let p = plasmid("CTTAGGCCATC", false, vec![feat("CDS", 1, 10, Strand::Reverse)]);
-        let rows = layout(&p, 20, &[0], &vec![], 0);
+        let rows = layout(&p, 20, &[0], &vec![], 0, &Default::default());
         assert_eq!(rows[0].aa[0].text, "  *  A  M  ");
         assert_eq!(rows[0].bars[0].tip, Some(Strand::Reverse));
     }
@@ -517,7 +658,7 @@ mod tests {
     #[test]
     fn feature_through_origin_splits_with_one_arrow() {
         let p = plasmid("AAAAAAAAAAAAAAAAAAAA", true, vec![feat("misc_feature", 15, 5, Strand::Forward)]);
-        let rows = layout(&p, 10, &[0], &vec![], 0);
+        let rows = layout(&p, 10, &[0], &vec![], 0, &Default::default());
         let b0 = &rows[0].bars[0];
         let b1 = &rows[1].bars[0];
         assert_eq!((b0.c0, b0.c1, b0.tip), (0, 5, Some(Strand::Forward)));
@@ -532,7 +673,7 @@ mod tests {
             feat("c", 7, 10, Strand::None),
         ];
         let p = plasmid("AAAAAAAAAA", false, f);
-        let rows = layout(&p, 10, &[0, 1, 2], &vec![], 0);
+        let rows = layout(&p, 10, &[0, 1, 2], &vec![], 0, &Default::default());
         let lanes: Vec<usize> = rows[0].bars.iter().map(|b| b.lane).collect();
         assert_eq!(lanes, vec![0, 1, 0]);
         assert_eq!(rows[0].bar_lanes, 2);
@@ -542,7 +683,7 @@ mod tests {
     fn cut_sites_land_in_their_row() {
         let p = plasmid("AAAAAAAAAAAAGAATTCAAAAAA", true, vec![]);
         let sites = ori_core::enzymes::find_all(&p.seq, true);
-        let rows = layout(&p, 10, &[], &sites, 1);
+        let rows = layout(&p, 10, &[], &sites, 1, &Default::default());
         let eco = rows.iter().flat_map(|r| r.cuts.iter().map(move |c| (r.start + c.col, c.name))).find(|c| c.1 == "EcoRI");
         assert_eq!(eco, Some((13, "EcoRI"))); // G^AATTC at 12
     }

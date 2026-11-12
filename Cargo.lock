@@ -3541,6 +3541,7 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "ori-core",
+ "serde",
 ]
 
 [[package]]

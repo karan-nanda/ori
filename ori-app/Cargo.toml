@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 ori-core = { path = "../ori-core" }
 dioxus = { version = "0.7.10", features = [] }
+# Only for shuttling scores back from the protein model across `document::eval`.
+serde = { version = "1", features = ["derive"] }
 
 [features]
 default = ["web"]

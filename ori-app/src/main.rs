@@ -20,6 +20,7 @@ mod details;
 mod gel;
 mod map;
 mod panels;
+mod protein;
 mod seqview;
 
 const CSS: Asset = asset!("/assets/main.css");
@@ -453,6 +454,7 @@ fn App() -> Element {
         orfs,
         primer_hits,
     });
+    use_context_provider(protein::ProteinModel::new);
 
     // Shareable demo links: ?sample=puc19 or ?sample=pbr322
     use_future(move || async move {

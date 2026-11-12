@@ -23,6 +23,8 @@
   --backbone: #3a362e; --label: #3f3a31; --unique: #a32f1e;
   --gel: #1a1917; --band: #f4f2ed;
   --wedge: rgba(23, 96, 74, .10);
+  /* Ink for the protein tolerance strip. */
+  --constraint: #4a4336;
 
   /* Nearly square: a 14px radius on everything is what makes a page look
      like a template. 4px reads as drawn, not rounded off. */
@@ -56,6 +58,7 @@
     --backbone: #cac4b8; --label: #d4cec3; --unique: #e2705c;
     --gel: #110f0e; --band: #ece8e0;
     --wedge: rgba(95, 174, 143, .14);
+    --constraint: #b9b1a2;
 
     --shadow-lg: 0 10px 28px -8px rgba(0, 0, 0, .65);
   }
@@ -417,6 +420,16 @@ button.link:hover { background: none; color: var(--accent-hover); }
   box-shadow: inset 0 0 0 1px var(--accent); border-radius: 1px; }
 .cut-line { position: absolute; top: 0; height: 50%; border-left: 1.5px solid var(--unique); opacity: .7; }
 .aa { white-space: pre; font-weight: 600; cursor: pointer; border-radius: 1px; }
+/* --- protein tolerance strip --- */
+/* A block per codon under the translation: the more the model expects the
+   residue that's there, the more ink. Same hue as the translation's own ink,
+   so it reads as part of the protein row and not as another feature track. */
+.aa-strip { position: relative; height: 5px; margin: 1px 0 3px; cursor: pointer; }
+.aa-cell { position: absolute; top: 0; height: 5px; border-radius: 1px; }
+.legend { display: inline-flex; align-items: center; gap: 6px; }
+.legend-ramp { display: inline-block; width: 54px; height: 5px; border-radius: 1px;
+  background: linear-gradient(to right, var(--constraint), transparent); }
+
 .seq-bars { position: relative; margin-top: 4px; }
 .seq-bar { position: absolute; height: 13px; border-radius: 2px; padding: 0 4px; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; color: #fff; font: 600 10.5px/13px var(--sans);
