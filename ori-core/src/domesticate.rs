@@ -412,7 +412,8 @@ pub fn plan_with(
     // the user will actually order.
     if let Some(tol) = advice.tolerance {
         for (u, site) in unfixable.iter_mut().zip(&stranded) {
-            let (rescues, why) = rescues_for(&cur, &cx, site, tol);
+            let (rescues, refusals) = rescues_for(&cur, &cx, site, tol);
+            let why = refusals.model_notes(&u.reason);
             // When the model backs nothing, say what it found. Otherwise the
             // site reads as "nothing silent works" and the real answer — what
             // the model made of the alternatives — is lost. Only the first few,
@@ -584,6 +585,10 @@ enum No {
     /// frames over the same bases, phrases would repeat the same residue in
     /// every combination it appears in.
     Residue(Vec<String>),
+    /// A residue the model hasn't scored — carried as a bare name for the same
+    /// reason as [`No::Residue`]: one note per residue is the same sentence
+    /// stuttering, so [`Refusals`] collapses them into one clause.
+    Unscored(String),
     /// Anything else, already a phrase.
     Other(String),
 }
@@ -592,6 +597,7 @@ enum No {
 #[derive(Default)]
 struct Refusals {
     residues: Vec<String>,
+    unscored: Vec<String>,
     other: Vec<String>,
 }
 
@@ -605,6 +611,11 @@ impl Refusals {
                     }
                 }
             }
+            No::Unscored(t) => {
+                if !self.unscored.contains(&t) {
+                    self.unscored.push(t);
+                }
+            }
             No::Other(t) => {
                 if !self.other.contains(&t) {
                     self.other.push(t);
@@ -614,7 +625,28 @@ impl Refusals {
     }
 
     fn is_empty(&self) -> bool {
-        self.residues.is_empty() && self.other.is_empty()
+        self.residues.is_empty() && self.unscored.is_empty() && self.other.is_empty()
+    }
+
+    /// What the *model* found, as phrases, given what has already been said
+    /// about this site in `said` — so nothing is said twice.
+    ///
+    /// The site's own reason has usually just listed the residues an option
+    /// would change. When those are exactly the ones the model hasn't scored,
+    /// which is the common case, naming them again is the sentence stuttering;
+    /// it refers back to them instead.
+    fn model_notes(&self, said: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let named = |n: &String| !said.is_empty() && said.contains(n.as_str());
+        match self.unscored.as_slice() {
+            [] => {}
+            [one] if named(one) => out.push("it has not been scored".into()),
+            [one] => out.push(format!("{one} has not been scored")),
+            many if many.iter().all(named) => out.push("none of them has been scored".into()),
+            many => out.push(format!("{} have not been scored", join_and(many))),
+        }
+        out.extend(self.other.iter().filter(|w| !named(w)).cloned());
+        out
     }
 
     /// The residues first, in one clause, then the rest.
@@ -623,17 +655,27 @@ impl Refusals {
         if !self.residues.is_empty() {
             parts.push(format!("every option would change {}", join_or(&self.residues)));
         }
-        parts.extend(self.other.iter().cloned());
+        parts.extend(self.model_notes(""));
         parts.join("; ")
     }
 }
 
 /// "a", "a or b", "a, b or c".
 fn join_or(items: &[String]) -> String {
+    join_with(items, "or")
+}
+
+/// "a", "a and b", "a, b and c" — for a list that shares one property, where
+/// "or" would read as a choice between them.
+fn join_and(items: &[String]) -> String {
+    join_with(items, "and")
+}
+
+fn join_with(items: &[String], conj: &str) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+        [rest @ .., last] => format!("{} {conj} {last}", rest.join(", ")),
     }
 }
 
@@ -660,14 +702,14 @@ fn rescues_for(
     cx: &Ctx,
     site: &enzymes::CutSite,
     tol: &dyn Tolerance,
-) -> (Vec<Change>, Vec<String>) {
+) -> (Vec<Change>, Refusals) {
     let (mut found, refusals) = candidates(seq, cx, site, Some(tol));
     found.retain(|(k, _)| k.0 == CLASS_CODING);
     found.sort_by_key(|(k, _)| *k);
     let out: Vec<Change> = found.into_iter().map(|(_, c)| c).take(MAX_RESCUES).collect();
     // Only what the model found. Which residues an option would change is
     // already in the site's own reason, and saying it twice is noise.
-    (out, refusals.other)
+    (out, refusals)
 }
 
 /// Every single-base change that clears `site` without leaving the sequence
@@ -879,7 +921,7 @@ fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, No> {
         return Err(No::Other(format!("changing {at} would cut the protein short")));
     }
     let Some(r) = tol.residue(&c.protein, codon) else {
-        return Err(No::Other(format!("{at} has not been scored")));
+        return Err(No::Unscored(at));
     };
     let (p_was, p_now) = (r.p_of(was), r.p_of(now));
     if p_now < MIN_PROBABILITY {
@@ -1470,12 +1512,34 @@ mod tests {
     }
 
     #[test]
+    fn the_refusal_says_each_thing_once() {
+        // Two frames over the same bases, and a model with nothing to say about
+        // either. This used to read "...; G2 of x has not been scored; L3 of x
+        // has not been scored; ..." — one note per residue — and to repeat the
+        // frozen-stretch note the site's own reason already carried. Both are
+        // the same sentence stuttering, which 1dc737b fixed one layer up.
+        let (seq, f, frozen) = stuck_fixture();
+        let tol = |_: &str, _: usize| None;
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
+        let reason = &p.unfixable[0].reason;
+        // The property, rather than the phrasing: every residue is named once
+        // in the whole sentence, and so is every other finding.
+        for name in ["G2 of x", "L3 of x"] {
+            assert_eq!(reason.matches(name).count(), 1, "{name} repeats: {reason}");
+        }
+        assert_eq!(reason.matches("been scored").count(), 1, "{reason}");
+        assert_eq!(reason.matches("must stay as it is").count(), 1, "{reason}");
+        // Having just listed them, it refers back rather than listing again.
+        assert!(reason.ends_with("none of them has been scored"), "{reason}");
+    }
+
+    #[test]
     fn an_unscored_protein_gets_no_offer() {
         let (seq, f, frozen) = stuck_fixture();
         let tol = |_: &str, _: usize| None;
         let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         assert!(p.unfixable[0].rescues.is_empty());
-        assert!(p.unfixable[0].reason.contains("not been scored"), "{}", p.unfixable[0].reason);
+        assert!(p.unfixable[0].reason.contains("none of them has been scored"), "{}", p.unfixable[0].reason);
         // And with no model at all the plan is exactly the old one.
         let plain = plan(&seq, false, &f, &[bsai()], &frozen);
         assert!(plain.unfixable[0].rescues.is_empty());

@@ -58,12 +58,14 @@ async def main():
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("console", lambda m: m.type == "error" and errors.append(m.text))
 
-        # The other pasted path: a raw sequence as the whole plasmid.
+        # The other pasted path: a raw sequence as the whole molecule. It
+        # loads linear now (bare bases state no topology), which is why this
+        # only asks that something rendered.
         await pg.goto("http://localhost:8080/")
         await pg.locator(".paste textarea").fill(SEQ)
         await pg.get_by_role("button", name="Load sequence").click()
         await pg.wait_for_timeout(1200)
-        res = {"loaded_as_plasmid": await pg.locator("canvas, svg.map, .seq").count() > 0}
+        res = {"loaded": await pg.locator("canvas, svg.map, .seq").count() > 0}
 
         # Stage the pasted gene as a fragment, which is the common route.
         await pg.get_by_role("button", name="Assembly", exact=True).click()
