@@ -9,7 +9,7 @@ use ori_core::primer::{self, TmConditions};
 use ori_core::silent;
 use ori_core::stats;
 
-use crate::{Sel, Tab, copy_to_clipboard, fmt_range, resolve, sel_key, strand_symbol, use_ori};
+use crate::{Sel, Tab, copy_to_clipboard, file_stem, fmt_range, resolve, sel_key, strand_symbol, use_ori};
 
 const MAX_SHOWN_BP: usize = 3000;
 
@@ -392,12 +392,27 @@ pub fn Details() -> Element {
     let shown = format_seq(&seq[..len.min(MAX_SHOWN_BP)], 1);
     let truncated = len > MAX_SHOWN_BP;
     let seq_str = String::from_utf8_lossy(&seq).to_string();
+    let rc_str = String::from_utf8_lossy(&dna::revcomp(&seq)).to_string();
     let range = fmt_range(r.start, r.end);
     let strand = match r.strand {
         Strand::Forward => "forward",
         Strand::Reverse => "reverse (shown 5'→3' on that strand)",
         Strand::None => "—",
     };
+    // The selection as a FASTA record of its own, so the file says what it is
+    // and which molecule it came out of.
+    let last = if r.end == 0 { p.len() } else { r.end };
+    let fasta_name = format!("{}_{}-{}.fasta", file_stem(&p.name), r.start + 1, last);
+    let fasta = ori_core::genbank::fasta_record(
+        &format!("{}_{}", file_stem(&p.name), file_stem(&r.label)),
+        &format!(
+            "{} {} {len} bp{}",
+            p.name,
+            range,
+            if r.strand == Strand::Reverse { " reverse strand" } else { "" }
+        ),
+        &seq,
+    );
     let qualifiers = match sel {
         Sel::Feature(i) => p.features[i].qualifiers.clone(),
         _ => vec![],
@@ -438,8 +453,15 @@ pub fn Details() -> Element {
                 div { class: "details-actions",
                     button {
                         class: "ghost",
+                        title: "The selection, 5′→3′ on its own strand",
                         onclick: move |_| copy_to_clipboard(&seq_str),
                         "Copy DNA"
+                    }
+                    button {
+                        class: "ghost",
+                        title: "Reverse complement of the selection",
+                        onclick: move |_| copy_to_clipboard(&rc_str),
+                        "Copy ⇄"
                     }
                     if let Some(prot) = protein.clone() {
                         button {
@@ -447,6 +469,15 @@ pub fn Details() -> Element {
                             onclick: move |_| copy_to_clipboard(&prot),
                             "Copy protein"
                         }
+                    }
+                    button {
+                        class: "ghost",
+                        title: "Download just this selection as a FASTA file",
+                        onclick: move |_| {
+                            crate::download(&fasta_name, &fasta);
+                            ori.notice.set(Some(format!("Downloaded {fasta_name}")));
+                        },
+                        "Save FASTA"
                     }
                     button {
                         class: "ghost",

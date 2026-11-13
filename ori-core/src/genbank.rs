@@ -86,8 +86,15 @@ pub fn to_genbank(p: &Plasmid) -> String {
 }
 
 pub fn to_fasta(p: &Plasmid) -> String {
-    let mut out = format!(">{} {}\n", p.name.replace(char::is_whitespace, "_"), p.description.trim());
-    for line in p.seq.chunks(70) {
+    fasta_record(&p.name, &p.description, &p.seq)
+}
+
+/// One FASTA record. The identifier can't contain whitespace — that is where
+/// the description starts — so any is replaced rather than silently splitting
+/// the name in two.
+pub fn fasta_record(name: &str, description: &str, seq: &[u8]) -> String {
+    let mut out = format!(">{} {}\n", name.replace(char::is_whitespace, "_"), description.trim());
+    for line in seq.chunks(70) {
         out.push_str(std::str::from_utf8(line).unwrap_or(""));
         out.push('\n');
     }
@@ -97,6 +104,23 @@ pub fn to_fasta(p: &Plasmid) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_for_part_of_a_sequence_round_trips() {
+        let rec = fasta_record("pBR322 tet", "  pBR322 86..1276 1191 bp reverse strand  ", b"ATGAAATAG");
+        // Whitespace in the identifier would split it from the description,
+        // so it becomes an underscore.
+        assert!(rec.starts_with(">pBR322_tet pBR322 86..1276 1191 bp reverse strand\n"), "{rec}");
+        let q = Plasmid::parse(rec.as_bytes(), "x").unwrap();
+        assert_eq!(q.seq, b"ATGAAATAG");
+        assert_eq!(q.name, "pBR322_tet");
+        assert_eq!(q.description, "pBR322 86..1276 1191 bp reverse strand");
+
+        // Sequence lines wrap at 70.
+        let long = fasta_record("x", "", &vec![b'A'; 150]);
+        assert_eq!(long.lines().count(), 4);
+        assert!(long.lines().skip(1).all(|l| l.len() <= 70));
+    }
 
     #[test]
     fn pbr322_round_trips() {

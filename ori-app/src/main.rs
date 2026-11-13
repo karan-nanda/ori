@@ -375,8 +375,7 @@ impl Ori {
         } else {
             (ori_core::genbank::to_fasta(&p), "fasta")
         };
-        let stem: String =
-            p.name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+        let stem = file_stem(&p.name);
         download(&format!("{stem}.{ext}"), &text);
         if genbank {
             self.set_dirty(false);
@@ -502,10 +501,28 @@ pub fn download(name: &str, text: &str) {
     let _ = ev.send(text.to_string());
 }
 
+/// Copy text to the clipboard.
+///
+/// The text goes down the eval channel rather than into the script, so there
+/// is nothing to escape and nothing to strip. The previous version filtered
+/// everything but letters and digits out — fine for bare sequence, but it
+/// would quietly mangle anything with punctuation in it, a FASTA record
+/// included.
 pub fn copy_to_clipboard(text: &str) {
-    // Only ever called with sequence/protein letters, but escape anyway.
-    let safe: String = text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '*').collect();
-    document::eval(&format!("navigator.clipboard.writeText('{safe}')"));
+    let ev = document::eval(
+        r#"
+        const text = await dioxus.recv();
+        await navigator.clipboard.writeText(text);
+        "#,
+    );
+    let _ = ev.send(text.to_string());
+}
+
+/// A filename stem from a sequence name: safe on every filesystem.
+pub fn file_stem(name: &str) -> String {
+    let stem: String =
+        name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    if stem.is_empty() { "sequence".into() } else { stem }
 }
 
 #[component]
