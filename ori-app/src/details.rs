@@ -2,9 +2,11 @@
 
 use dioxus::prelude::*;
 use ori_core::dna;
+use ori_core::enzymes::Enzyme;
 use ori_core::optimize;
 use ori_core::plasmid::{Feature, Strand};
 use ori_core::primer::{self, TmConditions};
+use ori_core::silent;
 use ori_core::stats;
 
 use crate::{Sel, Tab, copy_to_clipboard, fmt_range, resolve, sel_key, strand_symbol, use_ori};
@@ -168,6 +170,145 @@ fn CodonBlock(feature: Feature, seq: Vec<u8>) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Longest shortlist of silent sites worth showing in the card.
+const SHOWN_SILENT: usize = 8;
+
+/// Write a restriction site into a coding selection without changing the
+/// protein — the inverse of domestication.
+#[component]
+fn SilentSiteBlock(feature: Feature, seq: Vec<u8>) -> Element {
+    // Hooks first: everything below may decide there is nothing to show.
+    let mut chosen = use_signal(|| "EcoRI".to_string());
+    let ori = use_ori();
+    let host = ori.host();
+    let sites = ori.sites.read().clone();
+    let offset = feature.codon_offset();
+    let coding = seq[offset.min(seq.len())..].to_vec();
+    if coding.len() < 3 || !coding.len().is_multiple_of(3) {
+        // Same refusal the codon block makes, for the same reason.
+        return rsx! {};
+    }
+    let Some(plasmid) = ori.plasmid.read().clone() else { return rsx! {} };
+    let Some(enzyme) = Enzyme::by_name(&chosen.read()) else { return rsx! {} };
+    // Where each base of this gene sits in the molecule, in its reading order.
+    let positions = plasmid.feature_positions(&feature);
+    let cuts: Vec<(&'static str, usize)> = sites.iter().map(|(e, c)| (e.name, c.len())).collect();
+    let here = cuts.iter().find(|(n, _)| *n == enzyme.name).map(|&(_, c)| c).unwrap_or(0);
+    let candidates = silent::silent_sites(&coding, enzyme, host);
+    let strand = feature.strand;
+
+    rsx! {
+        h3 { "Add a cut site" }
+        p { class: "muted small-text",
+            "Move the third base of a codon or two until the site is there. The protein comes out identical — this is the genetic code's redundancy being spent on a cloning handle."
+        }
+        div { class: "form-row",
+            label {
+                "Enzyme "
+                select {
+                    onchange: move |e| chosen.set(e.value()),
+                    for (name , count) in cuts.iter().copied() {
+                        option {
+                            value: "{name}",
+                            selected: name == enzyme.name,
+                            if count == 0 {
+                                "{name} — doesn't cut"
+                            } else {
+                                "{name} — cuts {count}×"
+                            }
+                        }
+                    }
+                }
+            }
+            if here > 0 {
+                span { class: "warn small-text",
+                    "{enzyme.name} already cuts this molecule {here}×, so a new site won't be unique."
+                }
+            }
+        }
+        if candidates.is_empty() {
+            p { class: "muted small-text",
+                "No way to write {enzyme.name}'s site ({enzyme.site}) into this gene silently. A long or GC-rich site often has none; try another enzyme."
+            }
+        } else {
+            table { class: "list",
+                thead {
+                    tr {
+                        th { "Where" }
+                        th { "Change" }
+                        th { "Residues" }
+                        th { class: "num", "Codon use" }
+                        th { "" }
+                    }
+                }
+                tbody {
+                    for h in candidates.iter().take(SHOWN_SILENT).cloned() {
+                        {
+                            // Anchor the site in the molecule: the position of
+                            // its first base in the gene's own reading order,
+                            // which on a reverse gene is its highest.
+                            let anchor = positions.get(offset + h.at).copied();
+                            let residues = h
+                                .codons
+                                .iter()
+                                .map(|c| format!("{}", c + 1))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let change = h.describe(0);
+                            let n_bp = h.changes.len();
+                            let usage = h.worst_usage;
+                            let orientation = if h.reverse { "reverse" } else { "forward" };
+                            let where_text = match anchor {
+                                Some(a) => format!("{} {}", a + 1, strand_symbol(strand)),
+                                None => format!("CDS {}", h.at + 1),
+                            };
+                            let (feat, cand) = (feature.clone(), h.clone());
+                            let what = format!(
+                                "Added a silent {} site in {} ({n_bp} bp changed)",
+                                enzyme.name, feature.label,
+                            );
+                            rsx! {
+                                tr {
+                                    td { class: "num", title: "{orientation} orientation", "{where_text}" }
+                                    td { class: "mono small-text", title: "offsets within the coding sequence", "{change}" }
+                                    td { class: "num", "{residues}" }
+                                    td {
+                                        class: if usage < 0.3 { "num warn" } else { "num" },
+                                        title: "Relative usage of the worst codon this introduces, in this host",
+                                        "{usage:.2}"
+                                    }
+                                    td {
+                                        button {
+                                            class: "chip",
+                                            onclick: move |_| {
+                                                let (feat, cand) = (feat.clone(), cand.clone());
+                                                ori.mutate(&what, move |p| {
+                                                    let pos = p.feature_positions(&feat);
+                                                    let reverse = feat.strand == Strand::Reverse;
+                                                    let mut subs = Vec::new();
+                                                    for &(at, _, to) in &cand.changes {
+                                                        let Some(&plasmid_at) = pos.get(offset + at) else { continue };
+                                                        subs.push((plasmid_at, if reverse { dna::complement(to) } else { to }));
+                                                    }
+                                                    p.substitute(&subs)
+                                                });
+                                            },
+                                            "Add"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p { class: "muted small-text",
+                "Positions are in the molecule; the change column is offsets within this gene's own sequence, 5′→3′ on its strand. “Codon use” is the worst codon the change introduces, relative to this host's favourite for that amino acid."
             }
         }
     }
@@ -350,7 +491,8 @@ pub fn Details() -> Element {
                 pre { class: "protein", "{prot}" }
             }
             if let Some(f) = coding_feature {
-                CodonBlock { feature: f, seq: seq.clone() }
+                CodonBlock { feature: f.clone(), seq: seq.clone() }
+                SilentSiteBlock { feature: f, seq: seq.clone() }
             }
             h3 { "Sequence" }
             pre { class: "sequence",

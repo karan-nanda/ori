@@ -14,5 +14,6 @@ pub mod optimize;
 pub mod orf;
 pub mod plasmid;
 pub mod primer;
+pub mod silent;
 pub mod snapgene;
 pub mod stats;
