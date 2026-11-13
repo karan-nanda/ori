@@ -5,8 +5,9 @@ Last updated: 2026-11-13
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
 sites, `4df518a` excision, `866dc2b` selection export, `87b7792` the sequencing walk, and
-`582ad16` the browser test that drives all seven. Nothing is half-finished and the tree is clean
-— start from "Next steps".
+`582ad16` the browser test that drives all seven. Then `b7bc0d3` map image export, `0757160` the
+pasted-sequence fixes (linear by default, and topology as a control), and `240be98` Find hits
+marked on the map. Nothing is half-finished and the tree is clean — start from "Next steps".
 
 ## State right now
 
@@ -76,9 +77,18 @@ Working and tested:
   just the selection.
 - **Sequencing walk**: in the Primers tab, a set of forward primers spaced so every base is read,
   each checked for binding exactly once, with an order sheet to copy. See "Sequencing" below.
+- **Map image export**: SVG (vector, for a figure) or PNG at 2x (for a slide), from the group in
+  the map's bottom corner. Always the whole map, whatever the current zoom. See "Exporting the
+  map" below.
+- **Topology as a control**: the word "circular"/"linear" in the title bar is a button, and it
+  changes the molecule rather than the drawing — which enzyme sites, ORFs and reading frames exist
+  at all. Bare pasted bases load as *linear* now (a FASTA file still loads circular), and the
+  notice says which was assumed. See "Pasted sequences" below.
+- **Find hits on the map**: every hit of the current motif is marked on the DNA, clickable, and
+  removed when the box is emptied.
 
 Tests:
-- `cargo test -p ori-core`: 132 pass
+- `cargo test -p ori-core`: 133 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -92,36 +102,22 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    stage the fragment, then open the next). Also: nothing picks a good *order* for the fragments,
    and a junction can still only be moved one at a time, so a set where every overhang clashes
    takes several clicks and never searches for a whole clean set.
-3. **Pasted-sequence follow-ups** (the inference landed in `1dc737b` / `ec66d8e`; these are what
-   it left open):
-   - A pasted raw sequence loads as **circular**, which is `Plasmid::parse`'s default for bare
-     bases. A synthetic gene is linear, and the topology changes which ORFs are found. Worth
-     either asking, or defaulting a paste to linear and letting the toggle fix it.
-   - The ORF *panel* still has its own minimum (`min_orf_aa`, default 100 aa) while inference
-     uses a fixed 60, so a frame the Assembly tab talks about can be missing from the ORF list.
-     One number, or an explanation of why there are two.
-   - Nothing says in the sequence view that those translations are inferred; the colour and the
-     details card carry it. A one-line note above the view would say it outright.
-4. **Export the map as a picture.** The one obvious gap left: there's no way to get the map out as
-   an image for a figure or a slide. Two viable routes, neither free. Either read the live SVG's
-   `outerHTML` and inline the styling it needs — the map is styled by `main.css` classes, CSS
-   custom properties (`--inv`, `--vbh`) and generated highlight rules, so a bare `outerHTML` is an
-   unstyled mess — by walking `document.styleSheets` and embedding the rules whose selectors touch
-   the map. Or render a standalone SVG in Rust from the same memoized geometry, with presentation
-   attributes on each shape instead of classes, which is cleaner and testable but is a second
-   renderer to keep in step with `map.rs`. Don't ship a half version: a download that produces a
-   broken file is worse than no button.
-5. **New-tool follow-ups**, all small:
+3. **Pasted-sequence follow-ups are done** (`0757160`): bare bases load linear, the topology in
+   the title bar is a control, the ORF panel starts at `MIN_INFERRED_AA`, and the sequence view
+   says whose reading its translations are. What's left is one judgement call — a paste is still
+   never *asked* about, only told. If asking turns out to be better, it belongs on the welcome
+   screen beside the textarea, not as a dialog after loading.
+4. **New-tool follow-ups**, all small:
    - The sequencing walk is forward-only. Reverse primers for the other strand, and honouring the
      file's saved primers as free coverage, would both be worth having.
    - `silent_sites` works on one gene with no view of the molecule, so it can't rank by whether
      the new site would be unique — the panel says the cut count instead. Passing the site table in
      would let it sort unique-making candidates first.
-   - Nothing shows Find hits on the map; clicking one selects it, which is the only highlight.
-     Drawing all of them at once would need a second highlight channel in `map.rs`.
    - `excisions` requires a two-cut digest. Three-cut sets where the region is still cleanly on one
      fragment are usable and not offered.
-6. **Rescue follow-ups**, none of them urgent:
+   - The map export carries whatever is highlighted, search marks included. That is what you see,
+     but a "plain figure" switch would be kinder than asking people to clear the box first.
+5. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
      anything is classified. That is right for a junction overhang, but it means a site that sits
      in a fragment's last four bases is a dead end with nothing to say about it. Telling the user
@@ -186,6 +182,9 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive13.py` | pasted sequences: a synthetic gene domesticated, the host, and the model (slow, as drive9) |
 | `drive14.py` | the conserved strip on a pasted gene, and the two ways home (slow, as drive9) |
 | `drive15.py` | find, composition, codon optimisation, silent sites, excision, export, the walk |
+| `drive16.py` | map image export: SVG and PNG, at two zoom levels, and that the file actually draws |
+| `drive17.py` | a pasted sequence: linear by default, topology as a control, the inferred-frame note |
+| `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
