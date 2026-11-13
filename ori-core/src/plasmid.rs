@@ -25,6 +25,23 @@ pub struct Feature {
     pub qualifiers: Vec<(String, String)>,
 }
 
+impl Feature {
+    /// Bases before the first whole codon: GenBank's `/codon_start` minus one,
+    /// clamped to `0..=2`. Zero when the qualifier is absent or unreadable,
+    /// which is also what `codon_start=1` means.
+    ///
+    /// Anything that reads this feature's codons has to agree about where they
+    /// begin, so there is one definition of it rather than one per caller.
+    pub fn codon_offset(&self) -> usize {
+        self.qualifiers
+            .iter()
+            .find(|(k, _)| k == "codon_start")
+            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+            .map(|v| v.saturating_sub(1).min(2))
+            .unwrap_or(0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plasmid {
     pub name: String,
@@ -73,6 +90,26 @@ impl Plasmid {
     pub fn feature_seq(&self, f: &Feature) -> Vec<u8> {
         let s = self.subseq(f.start, f.end);
         if f.strand == Strand::Reverse { dna::revcomp(&s) } else { s }
+    }
+
+    /// Top-strand position of each base of [`Plasmid::feature_seq`], in the
+    /// order that reads them.
+    ///
+    /// This is what turns a result computed on a feature's own sequence — a
+    /// rewritten codon, say — back into positions in the molecule. For a
+    /// reverse-strand feature the positions run backwards and the bases
+    /// themselves still need complementing; that part is the caller's, since
+    /// only the caller knows whether it holds bases or something else.
+    pub fn feature_positions(&self, f: &Feature) -> Vec<usize> {
+        let n = self.len();
+        if n == 0 {
+            return vec![];
+        }
+        let len = self.region_len(f.start, f.end);
+        match f.strand {
+            Strand::Reverse => (0..len).map(|i| (f.start + len - 1 - i) % n).collect(),
+            _ => (0..len).map(|i| (f.start + i) % n).collect(),
+        }
     }
 
     /// Auto-detect SnapGene / GenBank / FASTA / raw sequence.
@@ -259,6 +296,39 @@ ORIGIN
         assert_eq!((wrap.start, wrap.end), (17, 2));
         assert_eq!(p.region_len(wrap.start, wrap.end), 5);
         assert_eq!(p.subseq(wrap.start, wrap.end), b"AATAA");
+    }
+
+    #[test]
+    fn feature_positions_follow_the_reading_order() {
+        let p = Plasmid::parse(GB.as_bytes(), "x").unwrap();
+
+        // Forward: positions ascend, and each one holds the base the feature
+        // sequence reads there.
+        let cds = &p.features[0];
+        let pos = p.feature_positions(cds);
+        assert_eq!(pos, vec![2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        let seq = p.feature_seq(cds);
+        assert!(pos.iter().zip(&seq).all(|(&i, &b)| p.seq[i] == b));
+
+        // Reverse: positions descend from the feature's far end, and the base
+        // there is the complement of what the feature sequence reads.
+        let prom = &p.features[1];
+        let pos = p.feature_positions(prom);
+        assert_eq!(pos, vec![17, 16, 15, 14, 13, 12, 11]);
+        let seq = p.feature_seq(prom);
+        assert!(pos.iter().zip(&seq).all(|(&i, &b)| p.seq[i] == dna::complement(b)));
+
+        // Through the origin: 17,18,19,0,1 on a 20 bp plasmid.
+        let wrap = &p.features[2];
+        assert_eq!(p.feature_positions(wrap), vec![17, 18, 19, 0, 1]);
+        assert_eq!(p.feature_positions(wrap).len(), p.region_len(wrap.start, wrap.end));
+
+        // A reverse feature through the origin reads the other way round.
+        let mut rev_wrap = wrap.clone();
+        rev_wrap.strand = Strand::Reverse;
+        assert_eq!(p.feature_positions(&rev_wrap), vec![1, 0, 19, 18, 17]);
+        let seq = p.feature_seq(&rev_wrap);
+        assert!(p.feature_positions(&rev_wrap).iter().zip(&seq).all(|(&i, &b)| p.seq[i] == dna::complement(b)));
     }
 
     #[test]

@@ -939,13 +939,7 @@ struct Cds {
 impl Cds {
     fn new(f: &Feature, seq: &[u8], circular: bool) -> Cds {
         let n = seq.len();
-        let offset = f
-            .qualifiers
-            .iter()
-            .find(|(k, _)| k == "codon_start")
-            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
-            .map(|v| v.saturating_sub(1).min(2))
-            .unwrap_or(0);
+        let offset = f.codon_offset();
         let len = region_len(n, circular, f.start, f.end);
         let mut cds = Cds {
             label: f.label.clone(),
@@ -954,7 +948,7 @@ impl Cds {
             end: f.end,
             len,
             offset,
-            frame_known: len.saturating_sub(offset) % 3 == 0,
+            frame_known: len.saturating_sub(offset).is_multiple_of(3),
             protein: String::new(),
         };
         if cds.frame_known && n > 0 {

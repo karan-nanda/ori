@@ -88,6 +88,25 @@ pub fn translate_codon(c: &[u8]) -> u8 {
     }
 }
 
+/// The codon at index `i` of [`CODON_TABLE`]: the inverse of the index that
+/// [`translate_codon`] computes.
+fn codon_at(i: usize) -> [u8; 3] {
+    const B: &[u8; 4] = b"TCAG"; // the order codon_index assigns
+    [B[i >> 4], B[(i >> 2) & 3], B[i & 3]]
+}
+
+/// Every codon for the same amino acid, including `codon` itself.
+///
+/// Empty for a codon with an ambiguous base, which doesn't encode one amino
+/// acid and so has no synonyms to offer.
+pub fn synonyms(codon: &[u8]) -> Vec<[u8; 3]> {
+    let aa = translate_codon(codon);
+    if aa == b'X' {
+        return vec![];
+    }
+    (0..64).filter(|&i| CODON_TABLE[i] == aa).map(codon_at).collect()
+}
+
 pub fn translate(seq: &[u8]) -> String {
     seq.as_chunks::<3>().0.iter().map(|c| translate_codon(c) as char).collect()
 }
@@ -313,6 +332,34 @@ mod tests {
         assert_eq!(translate(b"ATGNNN"), "MX");
         // Every codon maps to something; exactly 3 stops in the standard code.
         assert_eq!(CODON_TABLE.iter().filter(|&&c| c == b'*').count(), 3);
+    }
+
+    #[test]
+    fn synonymous_codons() {
+        // The index inverts: every codon maps back to itself.
+        for i in 0..64 {
+            assert_eq!(translate_codon(&codon_at(i)), CODON_TABLE[i]);
+        }
+        assert_eq!(codon_at(0), *b"TTT");
+
+        // Met and Trp have one codon each; Leu, Ser and Arg have six.
+        assert_eq!(synonyms(b"ATG"), vec![*b"ATG"]);
+        assert_eq!(synonyms(b"TGG"), vec![*b"TGG"]);
+        for six in [&b"CTG"[..], b"TCT", b"CGC"] {
+            assert_eq!(synonyms(six).len(), 6, "{six:?}");
+        }
+        // Stops are synonyms of each other, and there are three.
+        assert_eq!(synonyms(b"TAA").len(), 3);
+
+        // Every synonym encodes the same amino acid, and the set contains the
+        // codon it was asked about.
+        for i in 0..64 {
+            let c = codon_at(i);
+            let syn = synonyms(&c);
+            assert!(syn.contains(&c), "{c:?}");
+            assert!(syn.iter().all(|s| translate_codon(s) == translate_codon(&c)), "{c:?}");
+        }
+        assert!(synonyms(b"NNN").is_empty());
     }
 
     #[test]

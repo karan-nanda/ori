@@ -339,7 +339,7 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
     let mut ori = use_ori();
     let protein = use_protein();
     let parts = ori.assembly.read().parts.clone();
-    let host = Host::by_name(ori.assembly.read().host).unwrap_or_else(Host::ecoli);
+    let host = ori.host();
 
     // Only fragments with a site to fix; planning is skipped for the rest.
     let jobs: Vec<Job> = {
@@ -425,7 +425,7 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
                     value: "{host.name}",
                     onchange: move |e| {
                         if let Some(h) = Host::by_name(&e.value()) {
-                            ori.assembly.write().host = h.name;
+                            ori.host.set(h.name);
                         }
                     },
                     for h in ori_core::dna::HOSTS {

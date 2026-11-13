@@ -10,6 +10,7 @@ pub mod edit;
 pub mod enzymes;
 pub mod find;
 pub mod genbank;
+pub mod optimize;
 pub mod orf;
 pub mod plasmid;
 pub mod primer;

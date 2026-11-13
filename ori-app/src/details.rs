@@ -2,6 +2,7 @@
 
 use dioxus::prelude::*;
 use ori_core::dna;
+use ori_core::optimize;
 use ori_core::plasmid::{Feature, Strand};
 use ori_core::primer::{self, TmConditions};
 use ori_core::stats;
@@ -66,6 +67,107 @@ fn CompositionBlock(seq: Vec<u8>) -> Element {
             }
             if let Some(t) = tm {
                 span { title: "SantaLucia 1998, 50 mM Na⁺, 250 nM", "Tm {t:.1} °C" }
+            }
+        }
+    }
+}
+
+/// Codon usage for a coding selection, and the one-click rewrite.
+///
+/// `seq` is the feature read 5'->3' on its own strand, and `feature` is what
+/// maps a codon back onto the molecule — including the complementing a
+/// reverse-strand gene needs, which is why the rewrite goes through
+/// `feature_positions` rather than arithmetic done here.
+#[component]
+fn CodonBlock(feature: Feature, seq: Vec<u8>) -> Element {
+    let mut ori = use_ori();
+    let host = ori.host();
+    let offset = feature.codon_offset();
+    let coding = &seq[offset.min(seq.len())..];
+    // A coding length that isn't a whole number of codons means the feature
+    // has been clipped, so nobody knows where its codons begin. Domestication
+    // refuses to touch such a CDS and so does this.
+    let frame_known = coding.len() >= 3 && coding.len().is_multiple_of(3);
+    let rewrite = frame_known.then(|| optimize::optimize(coding, host));
+    let codons = coding.len() / 3;
+
+    rsx! {
+        h3 { "Codon usage" }
+        div { class: "form-row",
+            label {
+                "Host "
+                select {
+                    onchange: move |e| {
+                        if let Some(h) = ori_core::dna::Host::by_name(&e.value()) {
+                            ori.host.set(h.name);
+                        }
+                    },
+                    for h in ori_core::dna::HOSTS {
+                        option {
+                            value: "{h.name}",
+                            selected: h.name == host.name,
+                            title: "{h.latin} — Kazusa codon usage, {h.codons} codons counted",
+                            "{h.name}"
+                        }
+                    }
+                }
+            }
+            span { class: "muted small-text", "Shared with domestication in the Assembly tab." }
+        }
+        match &rewrite {
+            None => rsx! {
+                p { class: "muted small-text",
+                    "This feature's coding length isn't a whole number of codons, so Ori can't tell where its codons begin and won't guess."
+                }
+            },
+            Some(r) => {
+                let before = r.cai_before.unwrap_or(0.0);
+                let after = r.cai_after.unwrap_or(0.0);
+                let n = r.changes.len();
+                let bases = r.changed_bases();
+                let (feat, rw) = (feature.clone(), r.clone());
+                let what = format!("Optimised {n} codon(s) of {} for {}", feature.label, host.name);
+                rsx! {
+                    div { class: "stats",
+                        span { title: "Codon adaptation index: 1.00 is this host's favourite codon everywhere", "CAI {before:.2}" }
+                        if n > 0 {
+                            span { class: "muted", "→ {after:.2} if optimised" }
+                        }
+                        span { "{codons} codons" }
+                        span { class: "muted", "{n} not this host's favourite" }
+                    }
+                    if n > 0 {
+                        button {
+                            class: "ghost",
+                            title: "Rewrite every codon as this host's favourite synonym. The protein is unchanged.",
+                            onclick: move |_| {
+                                let (feat, rw) = (feat.clone(), rw.clone());
+                                ori.mutate(&what, move |p| {
+                                    // Positions in reading order, so a reverse
+                                    // gene's codons land back to front, as they
+                                    // should — and its bases complemented.
+                                    let pos = p.feature_positions(&feat);
+                                    let reverse = feat.strand == Strand::Reverse;
+                                    let mut subs = Vec::new();
+                                    for c in &rw.changes {
+                                        for k in 0..3 {
+                                            if c.from[k] == c.to[k] {
+                                                continue;
+                                            }
+                                            let Some(&at) = pos.get(offset + c.index * 3 + k) else { continue };
+                                            subs.push((at, if reverse { dna::complement(c.to[k]) } else { c.to[k] }));
+                                        }
+                                    }
+                                    p.substitute(&subs)
+                                });
+                            },
+                            "Optimise {n} codon(s) ({bases} bp)"
+                        }
+                        p { class: "muted small-text",
+                            "Silent: every codon becomes a synonym, so the protein is identical. It can create or destroy restriction sites — check the Enzymes tab afterwards, or domesticate in the Assembly tab. The stop codon is left as written."
+                        }
+                    }
+                }
             }
         }
     }
@@ -164,6 +266,19 @@ pub fn Details() -> Element {
         _ => None,
     };
     let key = sel_key(&sel);
+    // What a codon rewrite would be applied to. A real feature brings its
+    // `/codon_start` with it; an ORF has none and begins at its first base.
+    let coding_feature = r.coding.then(|| match feature_index {
+        Some(i) => p.features[i].clone(),
+        None => Feature {
+            kind: r.kind.clone(),
+            label: r.label.clone(),
+            start: r.start,
+            end: r.end,
+            strand: r.strand,
+            qualifiers: vec![],
+        },
+    });
     let (rs, re) = (r.start, r.end);
     let (sym, label, kind) = (strand_symbol(r.strand), r.label.clone(), r.kind.clone());
     // Strand only means something for stranded items (features, ORFs).
@@ -233,6 +348,9 @@ pub fn Details() -> Element {
             if let Some(prot) = protein {
                 h3 { "Translation ({prot.trim_end_matches('*').len()} aa)" }
                 pre { class: "protein", "{prot}" }
+            }
+            if let Some(f) = coding_feature {
+                CodonBlock { feature: f, seq: seq.clone() }
             }
             h3 { "Sequence" }
             pre { class: "sequence",

@@ -164,6 +164,38 @@ impl Plasmid {
         report
     }
 
+    /// Substitute single bases in place.
+    ///
+    /// Nothing moves, so unlike [`Plasmid::replace`] no annotation is trimmed,
+    /// removed or renumbered — which is the whole reason this exists. Rewriting
+    /// a CDS's codons through `replace` would cover the CDS entirely and so
+    /// delete the very feature being rewritten.
+    ///
+    /// Positions are top-strand and may repeat; the last one written wins.
+    /// Either every substitution applies or none does.
+    pub fn substitute(&mut self, changes: &[(usize, u8)]) -> Result<EditReport, EditError> {
+        let n = self.len();
+        for &(pos, base) in changes {
+            if pos >= n {
+                return Err(EditError(format!("position {} is outside the {n} bp sequence", pos + 1)));
+            }
+            let b = base.to_ascii_uppercase();
+            if !b"ACGTURYSWKMBDHVN".contains(&b) {
+                return Err(EditError(format!("{:?} is not a DNA letter", base as char)));
+            }
+        }
+        for &(pos, base) in changes {
+            self.seq[pos] = base.to_ascii_uppercase();
+        }
+        // The span touched, so a caller can show what changed. Features are
+        // untouched: there is nothing to report about them.
+        let inserted = match (changes.iter().map(|c| c.0).min(), changes.iter().map(|c| c.0).max()) {
+            (Some(lo), Some(hi)) => (lo, hi + 1),
+            _ => (0, 0),
+        };
+        Ok(EditReport { inserted, ..Default::default() })
+    }
+
     /// Add an annotation (returns its index).
     pub fn add_feature(&mut self, f: Feature) -> usize {
         self.features.push(f);
@@ -277,6 +309,27 @@ mod tests {
         let r = p.replace(5, 10, b"AAA").unwrap();
         assert_eq!(r.removed, vec!["A"]);
         assert_eq!(span(&p, "B"), Some((8, 13)));
+    }
+
+    #[test]
+    fn substitution_keeps_every_annotation_where_it_was() {
+        let mut p = plasmid();
+        let before = p.features.clone();
+        // Change bases right across A, which a replace of the same span would
+        // have deleted.
+        let r = p.substitute(&[(5, b'T'), (6, b'g'), (9, b'A')]).unwrap();
+        assert_eq!(p.seq, b"AAAAATGCCAGGGGGTTTTT");
+        assert_eq!(p.len(), 20);
+        assert_eq!(p.features, before);
+        assert_eq!(r.inserted, (5, 10));
+        assert!(r.removed.is_empty() && r.trimmed.is_empty());
+
+        // Out of range or not DNA: nothing is written at all.
+        let keep = p.seq.clone();
+        assert!(p.substitute(&[(0, b'G'), (20, b'A')]).is_err());
+        assert!(p.substitute(&[(0, b'G'), (1, b'Z')]).is_err());
+        assert_eq!(p.seq, keep);
+        assert_eq!(p.substitute(&[]).unwrap().inserted, (0, 0));
     }
 
     #[test]

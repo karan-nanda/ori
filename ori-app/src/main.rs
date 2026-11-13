@@ -8,6 +8,7 @@ use std::rc::Rc;
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use ori_core::assembly::Fragment;
+use ori_core::dna::Host;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::find::{self, Match};
@@ -52,10 +53,6 @@ pub struct AssemblyState {
     pub homology: usize,
     pub enzyme: &'static str,
     pub target_tm: f64,
-    /// Whose codon preferences domestication ranks synonyms by, by
-    /// `dna::Host` name. Only affects which of several silent changes is
-    /// picked — never whether a site can be cleared.
-    pub host: &'static str,
 }
 
 impl Default for AssemblyState {
@@ -66,7 +63,6 @@ impl Default for AssemblyState {
             homology: 25,
             enzyme: "BsaI",
             target_tm: 60.0,
-            host: ori_core::dna::Host::ecoli().name,
         }
     }
 }
@@ -134,6 +130,13 @@ pub struct Ori {
     /// topology on load, then the map's toggle takes over.
     pub linear_view: Signal<bool>,
     pub digest_set: Signal<Vec<&'static str>>,
+    /// Whose codon preferences to rank synonyms by, by `dna::Host` name.
+    ///
+    /// App-wide rather than per-panel: domestication breaks its ties with it
+    /// and codon optimisation is decided outright by it, and two controls that
+    /// could disagree about which organism you are expressing in would be a
+    /// way to get a quietly wrong answer.
+    pub host: Signal<&'static str>,
     pub assembly: Signal<AssemblyState>,
     pub primer_query: Signal<String>,
     /// The motif the Find tab is looking for: bases, or residues when
@@ -174,6 +177,13 @@ pub fn find_needle(query: &str, protein: bool) -> Vec<u8> {
 }
 
 impl Ori {
+    /// The chosen host, falling back to the default rather than failing: a
+    /// name that no longer resolves is a bug, not something to make the user
+    /// deal with.
+    pub fn host(&self) -> &'static Host {
+        Host::by_name(*self.host.read()).unwrap_or_else(Host::ecoli)
+    }
+
     pub fn load(mut self, data: &[u8], name: &str) {
         match Plasmid::parse(data, name) {
             Ok(p) => {
@@ -294,6 +304,24 @@ impl Ori {
                 let (s, e) = r.inserted;
                 self.selection.set((e > s).then(|| Sel::Region { start: s, end: e, label: "Inserted".into() }));
                 self.notice.set(Some(msg));
+            }
+            Err(e) => self.notice.set(Some(format!("Couldn't edit: {e}"))),
+        }
+    }
+
+    /// Apply a substitution-only edit as one undoable step.
+    ///
+    /// The sequence keeps its length, so every coordinate in sight — the
+    /// selection's included — is still valid afterwards. That is why, unlike
+    /// [`Ori::edit`], this leaves the selection alone: what was selected still
+    /// is, and a codon rewrite shouldn't throw away the CDS you were looking at.
+    pub fn mutate(mut self, what: &str, f: impl FnOnce(&mut Plasmid) -> Result<EditReport, EditError>) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        let mut p = (*old).clone();
+        match f(&mut p) {
+            Ok(_) => {
+                self.commit(old, p);
+                self.notice.set(Some(what.to_string()));
             }
             Err(e) => self.notice.set(Some(format!("Couldn't edit: {e}"))),
         }
@@ -534,6 +562,7 @@ fn App() -> Element {
         min_orf_aa,
         show_small: Signal::new(false),
         digest_set: Signal::new(vec![]),
+        host: Signal::new(Host::ecoli().name),
         assembly: Signal::new(AssemblyState::default()),
         primer_query,
         find_query,
