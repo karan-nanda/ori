@@ -21,7 +21,157 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use ori_core::plasmid::{Plasmid, Strand};
 
-use crate::{Hover, Sel, feature_color, fmt_range, resolve, sel_key, use_ori, visible_features};
+use crate::{Hover, Ori, Sel, feature_color, file_stem, fmt_range, resolve, sel_key, use_ori, visible_features};
+
+/// Filename for an exported map: the molecule's name plus how it's drawn, so
+/// the ring and the line don't overwrite each other in a downloads folder.
+fn export_stem(ori: &Ori) -> String {
+    let name = ori.plasmid.peek().as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "map".into());
+    let shape = if *ori.linear_view.peek() { "line" } else { "map" };
+    format!("{}_{shape}", file_stem(&name))
+}
+
+/// Download the map as a standalone SVG, or as a PNG at 2x.
+///
+/// The map on screen carries almost no paint of its own: the colours, widths
+/// and type come from `main.css` classes, from custom properties (`--inv`),
+/// and from the generated highlight rules. A copy of the markup is therefore
+/// an unstyled mess, and the browser's own "save image" can't see it at all.
+///
+/// So every element's *computed* value for the properties SVG actually paints
+/// with is written onto the copy, which is what makes the file stand on its
+/// own in Inkscape, Illustrator or another browser. Two details that would
+/// otherwise go quietly wrong:
+///
+/// - The copy is measured, not the original. Styles are read off a detached
+///   copy that has been un-zoomed first — transform cleared and `--inv` set
+///   back to 1 — so the values are simply what an unzoomed map has. Reading
+///   the live element and multiplying the font sizes by the zoom factor looks
+///   equivalent and isn't: `getComputedStyle` reports an inherited font size
+///   on *every* element, paths included, and only the five label classes
+///   counter-scale, so the correction lands on sizes that never moved. The
+///   export is always the whole map rather than the current view.
+/// - The map's background is a CSS `background`, which SVG doesn't paint, so
+///   an exported file would be transparent and its dark ink would vanish on a
+///   dark background. A rect of that same colour goes in behind everything.
+fn export_map(png: bool, stem: &str) {
+    let ev = document::eval(
+        r#"
+        const kind = await dioxus.recv();
+        const stem = await dioxus.recv();
+        const src = document.querySelector("svg.map");
+        if (!src) { return "no map on screen"; }
+
+        const vb = src.viewBox.baseVal;
+        const w = vb.width || src.clientWidth;
+        const h = vb.height || src.clientHeight;
+        const bg = getComputedStyle(src).backgroundColor;
+
+        // Measure a detached copy rather than the original, so that clearing
+        // the zoom gives the styles an unzoomed map would really have. It has
+        // to be in the document for the stylesheet to reach it, so it goes
+        // off-screen and comes straight back out.
+        const clone = src.cloneNode(true);
+        const holder = document.createElement("div");
+        holder.setAttribute("style", "position:fixed;left:-20000px;top:0;width:" + w + "px");
+        holder.appendChild(clone);
+        document.body.appendChild(holder);
+        const layer = clone.querySelector(".zoom-layer");
+        if (layer) {
+            layer.style.transform = "none";
+            layer.style.setProperty("--inv", "1");
+        }
+        // A copy entering the document *starts the entrance animation over*,
+        // and `.map-layer`'s fade-in begins at opacity 0 — which is what gets
+        // measured and inlined, giving a file that is correct in every respect
+        // except that it is invisible. Stop animations and transitions on the
+        // copy before measuring anything.
+        for (const el of clone.querySelectorAll("*")) {
+            el.style.animation = "none";
+            el.style.transition = "none";
+        }
+
+        const PAINT = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width",
+            "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
+            "opacity", "display", "visibility"];
+        const TYPE = ["font-family", "font-size", "font-style", "font-weight",
+            "letter-spacing", "text-anchor", "dominant-baseline", "paint-order"];
+        const els = [...clone.querySelectorAll("*")];
+        // Read everything first: writing as we go would have each element's
+        // own inline style feeding into what the next one inherits.
+        const flat = els.map(el => {
+            const cs = getComputedStyle(el);
+            const tag = el.tagName.toLowerCase();
+            const props = tag === "text" || tag === "tspan" ? PAINT.concat(TYPE) : PAINT;
+            let css = "";
+            for (const prop of props) {
+                const v = cs.getPropertyValue(prop);
+                if (v) { css += prop + ":" + v + ";"; }
+            }
+            return css;
+        });
+        els.forEach((el, i) => {
+            // Writing the whole attribute drops the zoom transform with it.
+            el.setAttribute("style", flat[i]);
+            el.removeAttribute("class");
+            el.removeAttribute("data-key");
+        });
+        document.body.removeChild(holder);
+
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("width", w);
+        clone.setAttribute("height", h);
+        clone.removeAttribute("class");
+        clone.removeAttribute("style");
+
+        // A painted background, since CSS backgrounds don't travel.
+        if (bg && bg !== "transparent" && !bg.startsWith("rgba(0, 0, 0, 0")) {
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", vb.x);
+            rect.setAttribute("y", vb.y);
+            rect.setAttribute("width", w);
+            rect.setAttribute("height", h);
+            rect.setAttribute("style", "fill:" + bg);
+            clone.insertBefore(rect, clone.firstChild);
+        }
+
+        const text = new XMLSerializer().serializeToString(clone);
+        const save = (blob, ext) => {
+            const url = URL.createObjectURL(blob);
+            const a = Object.assign(document.createElement("a"), { href: url, download: stem + "." + ext });
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+
+        if (kind !== "png") {
+            save(new Blob([text], { type: "image/svg+xml;charset=utf-8" }), "svg");
+            return "svg " + Math.round(w) + "x" + Math.round(h);
+        }
+
+        // PNG: rasterise the standalone SVG. It references nothing external,
+        // so the canvas stays untainted and can be read back.
+        const scale = 2;
+        const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml;charset=utf-8" }));
+        const img = new Image();
+        const done = new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail("rasterise failed"); });
+        img.src = url;
+        try { await done; } catch (e) { URL.revokeObjectURL(url); return String(e); }
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        const blob = await new Promise(ok => canvas.toBlob(ok, "image/png"));
+        if (!blob) { return "canvas gave nothing"; }
+        save(blob, "png");
+        return "png " + canvas.width + "x" + canvas.height;
+        "#,
+    );
+    let _ = ev.send(if png { "png" } else { "svg" }.to_string());
+    let _ = ev.send(stem.to_string());
+}
 
 const W: f64 = 1000.0;
 const H: f64 = 760.0;
@@ -788,6 +938,19 @@ pub fn PlasmidMap() -> Element {
             }
             HighlightStyle {}
             Tooltip { pos: hover_pos }
+            div { class: "map-export",
+                span { class: "export-label", "Image" }
+                button {
+                    title: "Download the whole map as an SVG — vector, for a figure",
+                    onclick: move |_| export_map(false, &export_stem(&ori)),
+                    "SVG"
+                }
+                button {
+                    title: "Download the whole map as a PNG at 2× — for a slide",
+                    onclick: move |_| export_map(true, &export_stem(&ori)),
+                    "PNG"
+                }
+            }
             div { class: "zoom-controls",
                 button {
                     class: "view-toggle",

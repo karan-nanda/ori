@@ -337,15 +337,20 @@ button, .button, .chip, .tab { transition: background-color 110ms ease, border-c
 .tooltip strong { display: block; font-size: 12.5px; }
 
 /* A plain button group pinned to the map's corner. */
-.zoom-controls { position: absolute; top: 10px; right: 10px; display: flex; gap: 0;
+.zoom-controls, .map-export { position: absolute; top: 10px; right: 10px; display: flex; gap: 0;
   background: var(--surface); border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm); overflow: hidden; }
-.zoom-controls button { border: 0; border-radius: 0; background: none; padding: 4px 9px;
+.zoom-controls button, .map-export button { border: 0; border-radius: 0; background: none; padding: 4px 9px;
   min-width: 30px; font-variant-numeric: tabular-nums; }
-.zoom-controls button + button { border-left: 1px solid var(--border); }
-.zoom-controls button:hover { background: var(--surface-2); }
+.zoom-controls button + button, .map-export button + button { border-left: 1px solid var(--border); }
+.zoom-controls button:hover, .map-export button:hover { background: var(--surface-2); }
 .zoom-controls button.dim { color: var(--muted); }
 .zoom-controls button.view-toggle { font-size: 14px; line-height: 1; }
+.map-export { top: auto; bottom: 10px; align-items: center; font-size: 11.5px; }
+.map-export .export-label { padding: 4px 8px; color: var(--muted);
+  border-right: 1px solid var(--border); }
+.map-export button { min-width: 0; font-size: 11.5px; color: var(--muted); }
+.map-export button:hover { color: var(--ink); }
 .map-hint { position: absolute; left: 14px; bottom: 7px; margin: 0; font-size: 11.5px;
   pointer-events: none; color: var(--muted); }
 
