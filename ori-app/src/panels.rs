@@ -2,6 +2,7 @@
 
 use dioxus::prelude::*;
 use ori_core::digest;
+use ori_core::excise;
 use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::primer::{self, TmConditions};
 
@@ -294,6 +295,82 @@ fn overhang_text(e: &Enzyme) -> String {
     }
 }
 
+/// Longest list of excision digests worth offering.
+const SHOWN_EXCISIONS: usize = 6;
+
+/// "How do I cut this out?" — shown in the Enzymes tab whenever something is
+/// selected, because it is an enzyme question about that selection.
+#[component]
+fn Excisions() -> Element {
+    let mut ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let Some(sel) = ori.selection.read().clone() else { return rsx! {} };
+    let Some(r) = resolve(&p, &sel) else { return rsx! {} };
+    let sites = ori.sites.read().clone();
+    let found = excise::excisions(&p, &sites, r.start, r.end);
+    let region_len = p.region_len(r.start, r.end);
+    let label = r.label.clone();
+
+    rsx! {
+        h3 { "Cut out the selection" }
+        p { class: "muted small-text",
+            "Digests that release {label} ({region_len} bp) on one fragment: two cuts, nothing inside the region, so the gel has two bands and one of them is what you want."
+        }
+        if found.is_empty() {
+            p { class: "muted small-text",
+                "No two-cut digest releases this region — every candidate enzyme either cuts inside it or cuts the plasmid more than twice. A silent site can be added to a gene from its details card."
+            }
+        } else {
+            table { class: "list",
+                thead {
+                    tr {
+                        th { "Digest" }
+                        th { class: "num", "Fragment" }
+                        th { class: "num", "Extra" }
+                        th { "Cuts at" }
+                        th { "" }
+                    }
+                }
+                tbody {
+                    for x in found.iter().take(SHOWN_EXCISIONS).cloned() {
+                        {
+                            let names = x.enzymes();
+                            let digest_with = names.clone();
+                            let title = names.join(" + ");
+                            let (lp, rp) = (x.left_pad, x.right_pad);
+                            let cuts = format!("{} / {}", x.left_cut + 1, x.right_cut + 1);
+                            let (len, single) = (x.len, x.single_enzyme());
+                            rsx! {
+                                tr {
+                                    td { class: "name", title: if single { "One enzyme, cutting twice" } else { "Double digest" }, "{title}" }
+                                    td { class: "num", "{len} bp" }
+                                    td {
+                                        class: if lp + rp == 0 { "num unique" } else { "num muted" },
+                                        title: "Bases carried along either side of the selection",
+                                        "+{lp} / +{rp}"
+                                    }
+                                    td { class: "num muted", "{cuts}" }
+                                    td {
+                                        button {
+                                            class: "chip",
+                                            title: "Load this digest and show the gel",
+                                            onclick: move |_| {
+                                                ori.digest_set.set(digest_with.clone());
+                                                ori.tab.set(Tab::Digest);
+                                            },
+                                            "Digest"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn EnzymesPanel() -> Element {
     let mut ori = use_ori();
@@ -306,6 +383,7 @@ fn EnzymesPanel() -> Element {
     let non_cutters = non_cutters.join(", ");
 
     rsx! {
+        Excisions {}
         div { class: "panel-controls",
             span { "Show on map:" }
             for (f , name) in [
