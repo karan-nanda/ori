@@ -5,6 +5,7 @@ use ori_core::digest;
 use ori_core::excise;
 use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::primer::{self, TmConditions};
+use ori_core::sequencing;
 
 use crate::{
     EnzymeFilter, Hover, MIN_FIND_AA, MIN_FIND_DNA, Sel, Tab, sel_key, copy_to_clipboard, feature_color, find_needle,
@@ -484,6 +485,8 @@ fn PrimersPanel() -> Element {
     let mut pcr_end = use_signal(|| initial.as_ref().map(|r| r.1.to_string()).unwrap_or_default());
     let pcr_label = initial.map(|r| r.2);
     let mut target_tm = use_signal(|| 60.0f64);
+    // Computed on demand: a walk searches the whole molecule for each primer.
+    let mut walk = use_signal(|| None::<sequencing::Walk>);
 
     let query = ori.primer_query.read().clone();
     let cleaned = ori_core::dna::clean(query.as_bytes());
@@ -674,6 +677,91 @@ fn PrimersPanel() -> Element {
                 p { class: "muted small-text", "Select a feature on the map, or type a region (1-based, inclusive)." }
             },
         }
+        h3 { "Sequence the whole thing" }
+        p { class: "muted small-text",
+            "A set of forward primers spaced so that every base is read by something — what you order to prove a construct is the construct. Each one is checked for binding exactly once, since a primer with two sites gives a mixed trace."
+        }
+        match walk.read().clone() {
+            None => rsx! {
+                button {
+                    class: "ghost",
+                    onclick: move |_| walk.set(Some(sequencing::walk(&p, *target_tm.peek(), cond))),
+                    "Design a sequencing walk"
+                }
+            },
+            Some(w) => {
+                let n_primers = w.primers.len();
+                let uncovered = w.uncovered;
+                let complete = w.is_complete();
+                let stem = crate::file_stem(&p.name);
+                // An order sheet: one name and one sequence per line.
+                let sheet = w
+                    .primers
+                    .iter()
+                    .map(|sp| {
+                        format!("{stem}_F{}\t{}", sp.position(), String::from_utf8_lossy(&sp.primer.seq))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                rsx! {
+                    div { class: "stats",
+                        span { "{n_primers} primers" }
+                        if complete {
+                            span { "every base read" }
+                        } else {
+                            span { class: "warn", "{uncovered} bp unread" }
+                        }
+                        span { class: "muted", "{sequencing::READ_LEN} bp reads, first {sequencing::DEAD_ZONE} discarded" }
+                    }
+                    if !complete && n_primers > 0 {
+                        p { class: "muted small-text",
+                            "A linear molecule's first bases can't be reached by a forward primer; sequence them from the other strand, or from a vector primer upstream."
+                        }
+                    }
+                    table { class: "list",
+                        thead {
+                            tr {
+                                th { "Name" }
+                                th { "Primer" }
+                                th { class: "num", "At" }
+                                th { class: "num", "Tm" }
+                                th { "Reads" }
+                            }
+                        }
+                        tbody {
+                            for sp in w.primers.iter().cloned() {
+                                {
+                                    let seq = String::from_utf8_lossy(&sp.primer.seq).into_owned();
+                                    let (name, tm, nt) = (format!("{stem}_F{}", sp.position()), sp.primer.tm, sp.primer.seq.len());
+                                    let reads = fmt_range(sp.reads_start, sp.reads_end);
+                                    let (rs, re) = (sp.reads_start, sp.reads_end);
+                                    let at = sp.position();
+                                    rsx! {
+                                        tr {
+                                            onclick: move |_| ori.select(Sel::Region {
+                                                start: rs,
+                                                end: re,
+                                                label: "sequencing read".into(),
+                                            }),
+                                            td { class: "name", title: "{name}", "{name}" }
+                                            td { class: "mono small-text", "{seq}" }
+                                            td { class: "num", "{at}" }
+                                            td { class: "num muted", "{tm:.0} °C · {nt} nt" }
+                                            td { class: "num muted", "{reads}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "panel-controls",
+                        button { class: "ghost", onclick: move |_| copy_to_clipboard(&sheet), "Copy order sheet" }
+                        button { class: "ghost", onclick: move |_| walk.set(None), "Clear" }
+                    }
+                }
+            }
+        }
+
         p { class: "muted small-text footnote",
             "Tm: SantaLucia 1998 nearest-neighbour, 50 mM Na⁺, 250 nM primer. Polymerase vendors' calculators (e.g. for Q5 or Phusion) use buffer-specific corrections and can read 3–8 °C higher."
         }
