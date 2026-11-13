@@ -42,7 +42,7 @@ async def main():
         await pg.wait_for_timeout(400)
 
         res["fragments"] = await rows(pg, ".panel table.list tbody tr")
-        res["product"] = " ".join((await pg.locator(".stats").first.inner_text()).split())
+        res["product"] = " ".join((await pg.locator(".panel .stats").first.inner_text()).split())
         res["primer_names"] = [await e.inner_text() for e in await pg.locator(".primer-title").all()]
         res["tails"] = [await e.inner_text() for e in await pg.locator("code .tail").all()]
         res["gibson_warnings"] = await rows(pg, "ul.warnings li")
@@ -55,22 +55,22 @@ async def main():
         # Golden Gate: pBR322 has an internal BsaI site, so it must warn.
         await pg.get_by_text("Golden Gate", exact=True).click()
         await pg.wait_for_timeout(500)
-        res["gg_enzyme_options"] = await pg.locator(".form-row select option").count()
+        res["gg_enzyme_options"] = await pg.locator(".panel .form-row select").first.locator("option").count()
         res["gg_warnings"] = await rows(pg, "ul.warnings li")
         res["gg_junctions"] = [r for r in await rows(pg, ".panel table.list tbody tr") if len(r.split()) > 2][-2:]
         res["gg_tails"] = [await e.inner_text() for e in await pg.locator("code .tail").all()]
         # The dropdown must show the enzyme actually used in the tails.
-        res["gg_shown_enzyme"] = await pg.locator(".form-row select").input_value()
+        res["gg_shown_enzyme"] = await pg.locator(".panel .form-row select").first.input_value()
         await pg.screenshot(path=f"{OUT}/31-goldengate.png", full_page=True)
 
         # Switching enzyme must change the site in the tails.
-        await pg.locator(".form-row select").select_option("BsmBI")
+        await pg.locator(".panel .form-row select").first.select_option("BsmBI")
         await pg.wait_for_timeout(400)
         res["bsmbi"] = {
-            "shown": await pg.locator(".form-row select").input_value(),
+            "shown": await pg.locator(".panel .form-row select").first.input_value(),
             "tail": await pg.locator("code .tail").first.inner_text(),
         }
-        await pg.locator(".form-row select").select_option("BsaI")
+        await pg.locator(".panel .form-row select").first.select_option("BsaI")
         await pg.wait_for_timeout(300)
 
         # Back to Gibson and build it.

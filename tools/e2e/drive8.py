@@ -70,7 +70,7 @@ async def main():
         # Substitutions only: the staged fragments keep their names and lengths.
         res["fragments_after"] = frags(await rows(pg, ".panel table.list tbody tr"))
         res["lengths_unchanged"] = res["fragments_after"] == before
-        res["product"] = " ".join((await pg.locator(".stats").first.inner_text()).split())
+        res["product"] = " ".join((await pg.locator(".panel .stats").first.inner_text()).split())
         await pg.screenshot(path=f"{OUT}/51-domesticated.png", full_page=True)
 
         # The product still builds and round-trips.

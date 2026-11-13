@@ -73,7 +73,7 @@ async def main():
         res["warnings_before"] = await checklist(pg)
         res["junctions_before"] = await junctions(pg)
         res["lengths_before"] = await lengths(pg)
-        res["product_before"] = " ".join((await pg.locator(".stats").first.inner_text()).split())
+        res["product_before"] = " ".join((await pg.locator(".panel .stats").first.inner_text()).split())
         await pg.screenshot(path=f"{OUT}/40-clash.png", full_page=True)
 
         # The shifts block is a `.rescues.shifts`, distinct from the
@@ -88,7 +88,7 @@ async def main():
         res["warnings_after"] = await checklist(pg)
         res["junctions_after"] = await junctions(pg)
         res["lengths_after"] = await lengths(pg)
-        res["product_after"] = " ".join((await pg.locator(".stats").first.inner_text()).split())
+        res["product_after"] = " ".join((await pg.locator(".panel .stats").first.inner_text()).split())
         res["shifts_block_gone"] = await pg.locator(".shifts").count() == 0
         await pg.screenshot(path=f"{OUT}/41-moved.png", full_page=True)
 

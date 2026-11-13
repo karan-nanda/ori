@@ -513,6 +513,175 @@ fn gc_penalty(oh: &[u8]) -> usize {
     usize::from(gc == 0 || gc == oh.len())
 }
 
+/// A set of junction moves that leaves *every* overhang clean at once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CleanSet {
+    /// The moves to make, in junction order. Empty when the set was already
+    /// clean and there is nothing to do.
+    pub shifts: Vec<Shift>,
+    /// The fragments with every move applied.
+    pub fragments: Vec<Fragment>,
+}
+
+impl CleanSet {
+    pub fn is_empty(&self) -> bool {
+        self.shifts.is_empty()
+    }
+
+    /// Total distance the boundaries move, which is what the user is being
+    /// asked to accept.
+    pub fn total_shift(&self) -> i64 {
+        self.shifts.iter().map(|s| s.delta.abs()).sum()
+    }
+}
+
+/// Give up rather than grind: the search is tiny for a sane assembly, and a
+/// pathological one isn't worth a frozen tab.
+const MAX_SEARCH_NODES: u32 = 200_000;
+
+/// Move as few junctions as possible, as little as possible, so that no
+/// overhang clashes with any other.
+///
+/// [`suggest_shifts`] fixes one junction against the others as they stand,
+/// which is the right offer when a single overhang is the problem. When
+/// several clash at once it can be a dead end: each junction's best move is
+/// blocked by an overhang that is itself about to move. This searches for the
+/// whole arrangement instead.
+///
+/// It is a small constraint problem rather than a greedy walk, and cheap for
+/// the reason the module header gives: junction *i*'s overhang is the start of
+/// fragment *i+1*, so moving junction *i* changes that overhang and no other.
+/// The choices are therefore independent, and only the fragment-length floor
+/// couples neighbours — which is why the answer is *built and checked* at the
+/// end rather than trusted.
+///
+/// Fewest junctions moved comes first (the arrangement is the user's, and each
+/// move is a different primer to order), then least total displacement. None
+/// when no combination within [`MAX_SHIFT`] works, which is a real answer: the
+/// fragments need redesigning, not nudging.
+pub fn clean_set(fragments: &[Fragment], enzyme: &'static Enzyme) -> Option<CleanSet> {
+    let n = fragments.len();
+    let k = overhang_len(enzyme);
+    if n < 2 || k == 0 {
+        return None;
+    }
+
+    // What each junction could become, including staying put. Only the checks
+    // a single overhang can fail on its own are applied here; keeping the set
+    // apart is what the search is for.
+    let options: Vec<Vec<(i64, Vec<u8>)>> =
+        (0..n).map(|i| junction_options(fragments, enzyme, i, k)).collect();
+    if options.iter().any(|o| o.is_empty()) {
+        return None;
+    }
+
+    // Fewest moves first: ask for a solution that leaves at least `n - budget`
+    // junctions alone, and stop at the first budget that can deliver one.
+    for budget in 0..=n {
+        let mut chosen: Vec<(i64, Vec<u8>)> = Vec::with_capacity(n);
+        let mut nodes = 0u32;
+        if search(&options, budget, &mut chosen, &mut nodes)
+            && let Some(set) = build(fragments, enzyme, &chosen)
+        {
+            return Some(set);
+        }
+    }
+    None
+}
+
+/// Every delta junction `i` could take, with the overhang it would produce.
+/// Ordered nearest-first, with staying put first of all.
+fn junction_options(
+    fragments: &[Fragment],
+    enzyme: &'static Enzyme,
+    i: usize,
+    k: usize,
+) -> Vec<(i64, Vec<u8>)> {
+    let n = fragments.len();
+    let before = |f: &Fragment| enzymes::find_sites(&f.seq, false, enzyme).len();
+    let was = before(&fragments[i]) + before(&fragments[(i + 1) % n]);
+    let mut out: Vec<(i64, Vec<u8>)> = (-MAX_SHIFT..=MAX_SHIFT)
+        .filter_map(|delta| {
+            let moved = if delta == 0 { fragments.to_vec() } else { shifted(fragments, i, delta).ok()? };
+            let bases = moved[(i + 1) % n].seq.get(..k)?.to_vec();
+            // The faults an overhang has all by itself.
+            if dna::revcomp(&bases) == bases || bases.iter().all(|&x| x == bases[0]) {
+                return None;
+            }
+            // And the one that would trade a misligation for a cut-up product.
+            if delta != 0 && before(&moved[i]) + before(&moved[(i + 1) % n]) > was {
+                return None;
+            }
+            Some((delta, bases))
+        })
+        .collect();
+    out.sort_by_key(|(d, b)| (d.abs(), gc_penalty(b), *d));
+    out
+}
+
+/// Depth-first over the junctions, keeping the chosen overhangs two bases
+/// apart, moving at most `budget` of them.
+fn search(
+    options: &[Vec<(i64, Vec<u8>)>],
+    budget: usize,
+    chosen: &mut Vec<(i64, Vec<u8>)>,
+    nodes: &mut u32,
+) -> bool {
+    let i = chosen.len();
+    if i == options.len() {
+        return true;
+    }
+    for (delta, bases) in &options[i] {
+        *nodes += 1;
+        if *nodes > MAX_SEARCH_NODES {
+            return false;
+        }
+        if *delta != 0 && budget == 0 {
+            continue;
+        }
+        if chosen.iter().any(|(_, b)| closeness(bases, b) < 2) {
+            continue;
+        }
+        chosen.push((*delta, bases.clone()));
+        let left = if *delta == 0 { budget } else { budget - 1 };
+        if search(options, left, chosen, nodes) {
+            return true;
+        }
+        chosen.pop();
+    }
+    false
+}
+
+/// Apply the chosen moves and check the result really is clean.
+///
+/// The moves are applied in junction order, which works because moving a
+/// junction shifts its own boundary by `delta` whatever happened upstream: the
+/// fragment it lengthens or shortens has already absorbed the earlier move.
+/// What this cannot assume is that the combination is *legal* — two junctions
+/// moving towards each other can squeeze the fragment between them under the
+/// length floor — so the set is built and then put through [`design`] and
+/// [`overhang_clash`], the same path the panel's warnings come from.
+fn build(
+    fragments: &[Fragment],
+    enzyme: &'static Enzyme,
+    chosen: &[(i64, Vec<u8>)],
+) -> Option<CleanSet> {
+    let mut moved = fragments.to_vec();
+    let mut shifts = Vec::new();
+    for (i, (delta, bases)) in chosen.iter().enumerate() {
+        if *delta == 0 {
+            continue;
+        }
+        moved = shifted(&moved, i, *delta).ok()?;
+        shifts.push(Shift { junction: i, delta: *delta, bases: bases.clone() });
+    }
+    let a = design(&moved, Method::GoldenGate { enzyme }, "check", 60.0, TmConditions::default()).ok()?;
+    if (0..a.junctions.len()).any(|i| overhang_clash(&a.junctions, i).is_some()) {
+        return None;
+    }
+    Some(CleanSet { shifts, fragments: moved })
+}
+
 /// The fragments with junction `junction` moved by `delta` bases.
 ///
 /// The bases change hands between the two fragments either side; the product is
@@ -937,6 +1106,109 @@ mod tests {
         let g = shifted(&f, 0, shifts[0].delta).unwrap();
         let b = design(&g, golden(), "p", 60.0, cond()).unwrap();
         assert_eq!(overhang_clash(&b.junctions, 0), None);
+    }
+
+    #[test]
+    fn a_whole_clean_set_when_every_overhang_clashes() {
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        let mut f = frags();
+        // Every fragment starting with the same four bases: all three
+        // junctions share one overhang, and no single move can fix that —
+        // whichever one is moved, the other two still share theirs.
+        let shared = f[0].seq[..4].to_vec();
+        f[1].seq.splice(0..4, shared.iter().copied());
+        f[2].seq.splice(0..4, shared.iter().copied());
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        let bad: Vec<usize> =
+            (0..a.junctions.len()).filter(|&i| overhang_clash(&a.junctions, i).is_some()).collect();
+        assert_eq!(bad, vec![0, 1, 2], "{:?}", a.warnings);
+
+        // One at a time really is a dead end, not merely slower.
+        let one = suggest_shifts(&f, bsai, 0);
+        assert!(!one.is_empty());
+        let after_one = shifted(&f, 0, one[0].delta).unwrap();
+        let b = design(&after_one, golden(), "p", 60.0, cond()).unwrap();
+        assert!(
+            (0..b.junctions.len()).any(|i| overhang_clash(&b.junctions, i).is_some()),
+            "one move shouldn't have been enough"
+        );
+
+        // The whole arrangement, in one answer.
+        let set = clean_set(&f, bsai).expect("a clean arrangement exists");
+        // Two is the minimum: three equal overhangs need two of them moved.
+        assert_eq!(set.shifts.len(), 2, "{:?}", set.shifts);
+        assert!(set.shifts.iter().all(|s| s.delta != 0 && s.delta.abs() <= MAX_SHIFT));
+        assert!(set.total_shift() > 0);
+
+        let c = design(&set.fragments, golden(), "p", 60.0, cond()).unwrap();
+        assert!(
+            (0..c.junctions.len()).all(|i| overhang_clash(&c.junctions, i).is_none()),
+            "{:?}",
+            c.warnings
+        );
+        // Each promised overhang is the one the design actually ends up with.
+        for s in &set.shifts {
+            assert_eq!(c.junctions[s.junction].bases, s.bases, "junction {}", s.junction);
+        }
+        // And the product is the same molecule: moving a boundary only trades
+        // bases between neighbours. Moving the *last* junction rotates the
+        // numbering, so this is equality up to rotation.
+        let before = a.plasmid.seq.clone();
+        let after = c.plasmid.seq.clone();
+        assert_eq!(before.len(), after.len());
+        let doubled = [before.clone(), before].concat();
+        assert!(doubled.windows(after.len()).any(|w| w == after.as_slice()), "the product changed");
+    }
+
+    #[test]
+    fn a_clean_set_asks_for_nothing_when_there_is_nothing_to_fix() {
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        // Three overhangs chosen to be at least two bases apart in both
+        // orientations, because the generated fixture's own starts are not:
+        // ACGA / TTCG / GAGC, none of them palindromic.
+        let mut f = frags();
+        f[0].seq.splice(0..4, b"GAGC".iter().copied()); // junction 2's overhang
+        f[1].seq.splice(0..4, b"ACGA".iter().copied()); // junction 0's
+        f[2].seq.splice(0..4, b"TTCG".iter().copied()); // junction 1's
+        let f = f;
+        let a = design(&f, golden(), "p", 60.0, cond()).unwrap();
+        assert!(
+            (0..a.junctions.len()).all(|i| overhang_clash(&a.junctions, i).is_none()),
+            "{:?}",
+            a.warnings
+        );
+
+        let set = clean_set(&f, bsai).unwrap();
+        assert!(set.is_empty());
+        assert_eq!(set.total_shift(), 0);
+        assert_eq!(set.fragments, f);
+
+        // Nothing to arrange with one fragment, and nothing to arrange for an
+        // enzyme that leaves blunt ends.
+        assert!(clean_set(&f[..1], bsai).is_none());
+        assert!(clean_set(&f, Enzyme::by_name("EcoRV").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_clean_set_never_buries_an_enzyme_site() {
+        let bsai = Enzyme::by_name("BsaI").unwrap();
+        let mut f = frags();
+        // All three overhangs shared, *and* a BsaI site straddling the first
+        // boundary — internal to neither fragment until something moves.
+        let shared = f[0].seq[..4].to_vec();
+        f[1].seq.splice(0..4, shared.iter().copied());
+        f[2].seq.splice(0..4, shared.iter().copied());
+        let n = f[0].seq.len();
+        f[0].seq.splice(n - 3..n, b"GGT".iter().copied());
+        f[1].seq.splice(0..3, b"CTC".iter().copied());
+        let was: usize = f.iter().map(|x| x.internal_sites(bsai).len()).sum();
+
+        if let Some(set) = clean_set(&f, bsai) {
+            let now: usize = set.fragments.iter().map(|x| x.internal_sites(bsai).len()).sum();
+            assert!(now <= was, "the arrangement cut the assembly apart");
+            let c = design(&set.fragments, golden(), "p", 60.0, cond()).unwrap();
+            assert!((0..c.junctions.len()).all(|i| overhang_clash(&c.junctions, i).is_none()));
+        }
     }
 
     #[test]

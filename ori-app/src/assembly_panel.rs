@@ -696,10 +696,49 @@ fn Shifts(enzyme: &'static Enzyme, junctions: Vec<Junction>) -> Element {
         return rsx! {};
     }
 
+    // With more than one junction in trouble, fixing them one at a time can be
+    // a dead end: each one's best move is blocked by an overhang that is itself
+    // about to move. So offer the whole arrangement as well.
+    let whole = (clashes.len() > 1).then(|| assembly::clean_set(&parts, enzyme)).flatten();
+
     rsx! {
         div { class: "rescues shifts",
             p { class: "small-text",
                 "A junction can be moved along the sequence without changing the finished plasmid at all — the bases simply change hands between the two fragments, so a different four become the sticky end. These are the nearest positions whose overhang is clean and at least two bases clear of every other junction."
+            }
+            if let Some(set) = whole {
+                {
+                    let moves = set
+                        .shifts
+                        .iter()
+                        .map(|s| format!("{} by {} bp", s.junction + 1, s.delta))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let (n_moves, total) = (set.shifts.len(), set.total_shift());
+                    let fragments = set.fragments.clone();
+                    rsx! {
+                        ul { class: "warnings",
+                            li {
+                                strong { "All {clashes.len()} junctions at once: " }
+                                "move {moves} — {n_moves} junction(s), {total} bp in all."
+                                button {
+                                    class: "primary",
+                                    title: "Move every junction that needs moving, in one step. The finished plasmid is unchanged.",
+                                    onclick: move |_| {
+                                        ori.assembly.write().parts = fragments.clone();
+                                    },
+                                    "Fix the whole set"
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if clashes.len() > 1 {
+                ul { class: "warnings",
+                    li { class: "muted",
+                        "No arrangement within {assembly::MAX_SHIFT} bases makes all {clashes.len()} clean together. The moves below fix one junction each; past that the fragments need re-cutting or reordering."
+                    }
+                }
             }
             for (i , why) in clashes {
                 {

@@ -12,6 +12,11 @@ def ring_pt(bp, n, r=R + 14):
 
 
 async def drag_select(pg, n, a, b, steps=25):
+    # Keep the map on screen first: a click lower down the page (the details
+    # card's buttons) can scroll it partly above the fold, and then a point
+    # computed from the live CTM lands on the sticky topbar instead of the DNA.
+    await pg.locator("svg.map").scroll_into_view_if_needed()
+    await pg.wait_for_timeout(120)
     x, y = await pg.evaluate(TO_SCREEN, ring_pt(a, n))
     await pg.mouse.move(x, y); await pg.mouse.down()
     for i in range(1, steps + 1):
