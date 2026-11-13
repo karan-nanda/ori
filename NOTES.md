@@ -100,12 +100,21 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 ## Next steps (in order)
 
-1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
-   - The downloaded files in `tools/refs/` are unused.
+1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**,
+   but no longer for want of a database — see "Auto-annotation" below for what was scoped on
+   2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
+   decision to take is a licensing one, not a technical one.
 2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
-   stage the fragment, then open the next), and nothing picks a good *order* for the fragments —
-   which is the bigger of the two, since the order decides which ends meet and so which overhangs
-   can clash in the first place. (Moving a whole set of junctions at once landed in `3b8acc9`.)
+   stage the fragment, then open the next). That is the only one left.
+   - **"Pick a good order for the fragments" is not a thing to build, and the earlier note saying
+     otherwise was wrong.** A junction's bases come from *one* fragment — Golden Gate from the
+     downstream fragment's start, Gibson from the upstream fragment's end — so the set of overhangs
+     (or arms) is whatever the fragments themselves begin and end with, in any order, and
+     `overhang_clash` compares every overhang against every other rather than only its neighbours.
+     Reordering therefore cannot clear a clash; what it does is build a different molecule.
+     `reordering_the_fragments_is_a_different_plasmid_and_fixes_nothing` pins both halves of that
+     so nobody spends an afternoon on it again. Moving a whole set of junctions (`3b8acc9`) is the
+     fix that does work.
 3. **Pasted-sequence follow-ups are done** (`0757160`): bare bases load linear, the topology in
    the title bar is a control, the ORF panel starts at `MIN_INFERRED_AA`, and the sequence view
    says whose reading its translations are. What's left is one judgement call — a paste is still
@@ -348,6 +357,55 @@ Things to know before touching it:
   classic Kazusa K-12 set (4,290 CDSs); what Kazusa serves under that name today is a 14-CDS stub.
   `codon_check.py` compares it to W3110 (4,332 CDSs, the same organism recounted), which agrees
   everywhere to within 0.5 per thousand. Don't "fix" it by pulling the 14-CDS table.
+
+## Auto-annotation
+
+Scoped 2026-11-13, no code written. The feature is: open an unannotated sequence and have the
+standard parts named — AmpR, the pUC origin, lacZα, a T7 promoter. It is SnapGene's headline
+trick and the one thing Ori can't do with a blank map.
+
+**Don't restart the old approach.** The ten GenBank vectors in `tools/refs/` were a attempt to
+harvest a feature library out of other people's annotations. Measured: 645 feature lines across the
+ten, but only 62 distinct names, several of them junk (`conflict`, `BglII linker`, "derived from
+cloning vector pBR322"), and the same β-lactamase under five names (`bla`, `blaTEM`,
+`beta-lactamase`, `Tn3 beta-lactamase gene site`, "confers ampicillin resistance"). Boundaries
+disagree between files too, so the same feature would land with different extents depending on
+which reference matched. Ten *E. coli* cloning vectors cannot be a library.
+
+**There is a real library, and it is the ancestor of SnapGene's.** GenoLIB (Adames et al., NAR
+2015) was built from ~1,900 widely used plasmid files: 112 categories, 17 libraries, published in
+SBOL. pLannotate's paper states that SnapGene's feature database was first constructed as GenoLIB,
+and pLannotate searches a compiled GenoLIB set of **13,240 features with BLASTN at a 98% identity
+cutoff**.
+
+That 98% is the finding that matters here. Engineered parts are *copied*, not inherited, so naming
+them is near-exact matching rather than homology search — which is implementable in WASM with a
+k-mer index over a bundled library, no aligner required. Rough size: 13k features at a few hundred
+bp is single-digit MB raw, well under the 37 MB the protein model already asks for, and it could
+ship bundled rather than fetched.
+
+pLannotate's other three databases answer different questions and are not this feature: FPbase
+(762, DIAMOND) and Swiss-Prot (547,899, DIAMOND at 10% identity) are protein homology, Rfam (3,940,
+Infernal) is covariance models for ncRNA. All three need real aligners; none belongs in a browser.
+
+**What is actually unresolved is the licence, and that is the decision to take before any code.**
+- pLannotate's *code* is GPL-3.0 — so its code can't be copied into Ori, though that doesn't
+  restrict using data.
+- The *feature data* has no stated licence in either the paper or the repo, and the pLannotate
+  paper describes the set as SnapGene-derived. That provenance is the problem: a database
+  descended from a commercial product's curation is not obviously redistributable in a bundled app.
+- Rfam is CC0 and UniProt/Swiss-Prot is CC BY 4.0 (attribution), both fine to ship — but they are
+  the ones Ori doesn't need.
+- Not yet checked: where the GenoLIB dataset can be obtained today (GenoCAD, its original home, is
+  long gone), and whether the dataset carries its own terms separate from the CC BY 4.0 paper.
+
+**The other half of the problem is not legal.** Everything else in Ori reports a measurement — a
+cut site, a Tm, a CAI, a constraint score. Naming a feature *asserts an identity*, and a map
+labelled AmpR over a kanamycin cassette is worse than a blank map because nothing downstream can
+tell. If this is built, it needs the hedge the protein strip and the inferred frames already have:
+the identity shown as a match against a named reference with its percentage, not as a bare label.
+That is also the shape of the smaller version worth considering first — "this 1,200 bp stretch is
+98% identical to pBR322 86..1276" is a measurement, and needs no curated library at all.
 
 ## Exporting the map
 

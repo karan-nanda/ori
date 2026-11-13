@@ -1109,6 +1109,69 @@ mod tests {
     }
 
     #[test]
+    fn reordering_the_fragments_is_a_different_plasmid_and_fixes_nothing() {
+        // Both methods take a junction's bases from *one* fragment: Golden Gate
+        // from the downstream fragment's start, Gibson from the upstream
+        // fragment's end. So the set of overhangs — or of homology arms — is
+        // whatever the fragments themselves begin and end with, in any order,
+        // and `overhang_clash` compares every overhang against every other
+        // rather than only its neighbours. Reordering therefore cannot clear a
+        // clash. What it does do is build a different molecule.
+        for method in [golden(), gibson()] {
+            // Each method needs its own collision, which is the asymmetry
+            // itself: Golden Gate reads fragment starts, Gibson fragment ends.
+            let mut f = frags();
+            match method {
+                Method::GoldenGate { .. } => {
+                    let shared = f[0].seq[..4].to_vec();
+                    f[1].seq.splice(0..4, shared);
+                }
+                Method::Gibson { homology } => {
+                    let tail = f[0].seq[f[0].seq.len() - homology..].to_vec();
+                    let end = f[1].seq.len() - homology;
+                    f[1].seq.splice(end.., tail);
+                }
+            }
+            let swapped = vec![f[0].clone(), f[2].clone(), f[1].clone()];
+            let a = design(&f, method, "p", 60.0, cond()).unwrap();
+            let b = design(&swapped, method, "p", 60.0, cond()).unwrap();
+            // The root of it: the set of junction bases is whatever the
+            // fragments themselves begin or end with, in any order.
+            let bases = |x: &Assembly| {
+                let mut v: Vec<Vec<u8>> = x.junctions.iter().map(|j| j.bases.clone()).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(bases(&a), bases(&b), "{method:?}: the set of junction bases moved");
+            // Two of them are the same, and stay the same, in both orders.
+            let collided = bases(&a);
+            assert!(collided.windows(2).any(|w| w[0] == w[1]), "{method:?}: the fixture should collide");
+
+            // Golden Gate's clash check reads only that set, so it can't move
+            // either. (Gibson's own warnings are a separate function; this
+            // asserts nothing about them beyond the bases above.)
+            if matches!(method, Method::GoldenGate { .. }) {
+                let bad = |x: &Assembly| {
+                    (0..x.junctions.len())
+                        .filter(|&i| overhang_clash(&x.junctions, i).is_some())
+                        .count()
+                };
+                assert!(bad(&a) > 0);
+                assert_eq!(bad(&a), bad(&b));
+            }
+
+            // ...and the product is not the same molecule, nor a rotation of it.
+            let (x, y) = (a.plasmid.seq.clone(), b.plasmid.seq.clone());
+            assert_eq!(x.len(), y.len());
+            let doubled = [x.clone(), x].concat();
+            assert!(
+                !doubled.windows(y.len()).any(|w| w == y.as_slice()),
+                "{method:?}: reordering gave the same molecule back"
+            );
+        }
+    }
+
+    #[test]
     fn a_whole_clean_set_when_every_overhang_clashes() {
         let bsai = Enzyme::by_name("BsaI").unwrap();
         let mut f = frags();
