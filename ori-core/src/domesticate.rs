@@ -1555,6 +1555,24 @@ mod tests {
     const STUCK_PASTE: &str = "ATGGACCAGGTGGAGCGCTTACTGATGATACGTGGCGCCGATCCAATCCACAATGGTGGCCTTATGTATCCCTATGTGTCAAAAGCACTGGGCACCGTTGCAAACGGTTACCCATCAGTCTCTGGTGACAGACATATCACATCACACCGACCGAAAAAGGGCCTTACAATCCGGGAAACTCTGTTGGCAGGCACAGGCTTTTCCGTCGATCGTGGTCTCGCCAGCAAGTTTAAAATAGCGGAACATCTAGTCCCGGTTGAATCTTGGGGCACGCTCCTAGCATACGCAACCCGGTCCTCCCCGGAGATGGGAATATCACCAACACCCGTTTCGACACATGCGGGAACCCTTGCAAACACAAATCCCCGGTCCAACGCACAGCCGACGCTACCCTGCTGGGCGTGCTTAAAAAGCCTGATCTCTTCCAGAGTGTATGAGTACGGATTAGATTCCTAA";
 
     #[test]
+    fn the_stuck_paste_is_a_dead_end_whichever_topology_it_is_read_as() {
+        // A pasted sequence has no topology of its own. Ori reads bare bases
+        // as linear and the topology control can make them circular, so the
+        // dead end has to hold both ways round — otherwise the browser test
+        // and the unit test below would be describing different sequences
+        // while appearing to agree.
+        let seq = STUCK_PASTE.as_bytes().to_vec();
+        for circular in [false, true] {
+            assert_eq!(sites(&seq, circular, &[bsai()]).len(), 1, "circular={circular}");
+            assert!(reading_frames(&seq, circular, &[]).len() >= 2, "circular={circular}");
+            let p = plan(&seq, circular, &[], &[bsai()], &[]);
+            assert!(p.changes.is_empty(), "circular={circular}: {:?}", p.changes);
+            assert_eq!(p.unfixable.len(), 1, "circular={circular}");
+            assert!(p.unfixable[0].reason.contains("ORF"), "circular={circular}");
+        }
+    }
+
+    #[test]
     fn a_pasted_gene_with_no_silent_fix_is_a_dead_end_not_a_mangling() {
         // Two inferred frames over the same bases, so every silent change in
         // one alters the protein in the other. Before frames were inferred at

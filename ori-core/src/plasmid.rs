@@ -51,6 +51,37 @@ pub struct Plasmid {
     pub features: Vec<Feature>,
 }
 
+/// What a byte slice looks like. The UI needs this too — a paste has a
+/// topology nobody stated, and saying which one was assumed means knowing the
+/// input was bare bases — so the sniffing lives here rather than being
+/// repeated by every caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    SnapGene,
+    GenBank,
+    Fasta,
+    /// Bare sequence: no header, so nothing states a name or a topology.
+    Bases,
+}
+
+impl Format {
+    pub fn of(data: &[u8]) -> Format {
+        // SnapGene is binary, so it's sniffed before any whitespace is skipped.
+        if crate::snapgene::is_snapgene(data) {
+            return Format::SnapGene;
+        }
+        let start = data.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
+        let head = &data[start..];
+        if head.starts_with(b"LOCUS") {
+            Format::GenBank
+        } else if head.starts_with(b">") {
+            Format::Fasta
+        } else {
+            Format::Bases
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LoadError(pub String);
 
@@ -114,25 +145,27 @@ impl Plasmid {
 
     /// Auto-detect SnapGene / GenBank / FASTA / raw sequence.
     pub fn parse(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
-        let text_start = data.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
-        let head = &data[text_start..];
-        if crate::snapgene::is_snapgene(data) {
-            // Binary, so it's sniffed before any leading whitespace is skipped.
-            crate::snapgene::parse(data, fallback_name)
-        } else if head.starts_with(b"LOCUS") {
-            Self::from_genbank(data)
-        } else if head.starts_with(b">") {
-            Self::from_fasta(data, fallback_name)
-        } else {
-            let seq = dna::clean(data);
-            validate_seq(&seq)?;
-            Ok(Plasmid {
-                name: fallback_name.to_string(),
-                description: String::new(),
-                seq,
-                circular: true,
-                features: vec![],
-            })
+        match Format::of(data) {
+            Format::SnapGene => crate::snapgene::parse(data, fallback_name),
+            Format::GenBank => Self::from_genbank(data),
+            Format::Fasta => Self::from_fasta(data, fallback_name),
+            Format::Bases => {
+                let seq = dna::clean(data);
+                validate_seq(&seq)?;
+                Ok(Plasmid {
+                    name: fallback_name.to_string(),
+                    description: String::new(),
+                    seq,
+                    // Bare bases are what someone pastes, and what people paste
+                    // is overwhelmingly a gene they have had synthesised rather
+                    // than a plasmid. Topology isn't cosmetic — it decides what
+                    // can run through the origin, and so which reading frames
+                    // are found — so the quieter wrong answer is the linear one,
+                    // and the UI says which was assumed.
+                    circular: false,
+                    features: vec![],
+                })
+            }
         }
     }
 
@@ -340,6 +373,16 @@ ORIGIN
         let p = Plasmid::parse(b"  1 acgt acgt\n 9 ggcc", "pasted").unwrap();
         assert_eq!(p.seq, b"ACGTACGTGGCC");
         assert!(Plasmid::parse(b"ACGTXQ", "bad").is_err());
+
+        // A FASTA file is usually a plasmid; bare pasted bases are usually a
+        // gene. Topology decides which reading frames are found, so the two
+        // defaults differ deliberately and the UI says which it assumed.
+        assert!(Plasmid::parse(b">pX my vector\nACGT\n", "f").unwrap().circular);
+        assert!(!Plasmid::parse(b"acgtacgt", "pasted").unwrap().circular);
+        assert_eq!(Format::of(b"acgtacgt"), Format::Bases);
+        assert_eq!(Format::of(b"  \n>x\nACGT"), Format::Fasta);
+        assert_eq!(Format::of(GB.as_bytes()), Format::GenBank);
+        assert_eq!(Format::of(b""), Format::Bases);
     }
 
     #[test]

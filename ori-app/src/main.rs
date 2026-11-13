@@ -13,7 +13,7 @@ use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::find::{self, Match};
 use ori_core::orf::{self, Orf};
-use ori_core::plasmid::{Plasmid, Strand};
+use ori_core::plasmid::{Format, Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
 use ori_core::snapgene::{self, SavedPrimer};
 
@@ -190,13 +190,23 @@ impl Ori {
                 // A SnapGene file also carries the primers the author saved,
                 // which `open` would otherwise clear.
                 let primers = snapgene::saved_primers(data);
-                let notice = snapgene::is_snapgene(data).then(|| {
-                    let mut s = format!("Imported {name} from SnapGene · {} feature(s)", p.features.len());
-                    if !primers.is_empty() {
-                        s += &format!(" · {} saved primer(s)", primers.len());
+                let notice = match Format::of(data) {
+                    Format::SnapGene => {
+                        let mut s =
+                            format!("Imported {name} from SnapGene · {} feature(s)", p.features.len());
+                        if !primers.is_empty() {
+                            s += &format!(" · {} saved primer(s)", primers.len());
+                        }
+                        Some(s)
                     }
-                    s
-                });
+                    // Bare bases state no topology, so say which one was assumed
+                    // rather than letting it decide the reading frames in silence.
+                    Format::Bases => Some(format!(
+                        "Loaded {} bases as a linear sequence · if it's a plasmid, click “linear” above to close it",
+                        p.len()
+                    )),
+                    _ => None,
+                };
                 self.open(p, false, notice);
                 self.saved_primers.set(primers);
             }
@@ -325,6 +335,51 @@ impl Ori {
             }
             Err(e) => self.notice.set(Some(format!("Couldn't edit: {e}"))),
         }
+    }
+
+    /// Switch the molecule between circular and linear.
+    ///
+    /// This is not the map's ◯/— toggle, which only decides how the same
+    /// molecule is *drawn*. Topology decides what can run through the origin,
+    /// and so which enzyme sites, ORFs and reading frames exist at all — which
+    /// is why a pasted sequence, whose topology nobody stated, needs a way to
+    /// say so rather than a view that merely looks right.
+    ///
+    /// Going linear, a feature that ran through the origin has nowhere to go:
+    /// it is clipped at the end of the sequence and the notice names it, the
+    /// way an edit reports what it trimmed.
+    pub fn set_topology(mut self, circular: bool) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        if old.circular == circular {
+            return;
+        }
+        let mut msg = format!("Now {}", if circular { "circular" } else { "linear" });
+        if !circular {
+            let mut clipped: Vec<&str> = old
+                .features
+                .iter()
+                .filter(|f| f.end <= f.start)
+                .map(|f| f.label.as_str())
+                .collect();
+            clipped.dedup();
+            if !clipped.is_empty() {
+                msg += &format!(" · clipped at the end: {}", clipped.join(", "));
+            }
+        }
+        self.annotate(&msg, move |p| {
+            p.circular = circular;
+            if !circular {
+                let n = p.len();
+                for f in &mut p.features {
+                    if f.end <= f.start {
+                        f.end = n;
+                    }
+                }
+            }
+            None
+        });
+        // The drawing follows the molecule; the map's toggle can still override.
+        self.linear_view.set(!circular);
     }
 
     /// Change annotations only (sequence untouched), as one undoable step.
@@ -528,7 +583,9 @@ pub fn file_stem(name: &str) -> String {
 #[component]
 fn App() -> Element {
     let plasmid = use_signal(|| None::<Rc<Plasmid>>);
-    let min_orf_aa = use_signal(|| 100usize);
+    // Start where inference does, so a frame the Assembly tab talks about is
+    // never missing from the ORF list (ori_core::domesticate::MIN_INFERRED_AA).
+    let min_orf_aa = use_signal(|| ori_core::domesticate::MIN_INFERRED_AA);
     let primer_query = use_signal(String::new);
     let find_query = use_signal(String::new);
     let find_protein = use_signal(|| false);
@@ -690,7 +747,7 @@ fn Header() -> Element {
     let ori = use_ori();
     let info = ori.plasmid.read().as_ref().map(|p| {
         let gc = ori_core::dna::gc_fraction(&p.seq) * 100.0;
-        (p.name.clone(), p.len(), if p.circular { "circular" } else { "linear" }, gc)
+        (p.name.clone(), p.len(), p.circular, gc)
     });
     let loaded = info.is_some();
     let (can_undo, can_redo, dirty) = (!ori.undo.read().is_empty(), !ori.redo.read().is_empty(), *ori.dirty.read());
@@ -713,14 +770,25 @@ fn Header() -> Element {
                     span { "Ori" }
                 }
             }
-            if let Some((name, len, topo, gc)) = info {
+            if let Some((name, len, circular, gc)) = info {
                 div { class: "seqinfo",
                     strong { "{name}" }
                     if dirty {
                         span { class: "dirty", title: "Unsaved edits (Ctrl+S saves GenBank)", "● edited" }
                     }
                     span { "{len} bp" }
-                    span { "{topo}" }
+                    // Not decoration: topology decides what can run through the
+                    // origin, so a pasted sequence needs this to be settable.
+                    button {
+                        class: "link topology",
+                        title: if circular {
+                            "Circular — click to make it linear. This is the molecule, not just how it's drawn: it decides what can run through the origin."
+                        } else {
+                            "Linear — click to make it circular. This is the molecule, not just how it's drawn: it decides what can run through the origin."
+                        },
+                        onclick: move |_| ori.set_topology(!circular),
+                        if circular { "circular" } else { "linear" }
+                    }
                     span { "GC {gc:.1}%" }
                 }
             }

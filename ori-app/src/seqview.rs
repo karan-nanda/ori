@@ -436,6 +436,8 @@ pub fn SeqView() -> Element {
         format!("{} · {} bp", fmt_range(r.start, r.end), p.region_len(r.start, r.end))
     });
     let ready = cw() > 0.0 && width_px() > 0.0;
+    // Frames Ori read for itself, which only happens when nothing is annotated.
+    let inferred = inferred_frames(&p);
 
     rsx! {
         div {
@@ -458,6 +460,14 @@ pub fn SeqView() -> Element {
                     }
                 }
                 ProteinToggle {}
+            }
+            // The colour and the details card already carry this, but neither
+            // says it: a translation under an unannotated sequence is Ori's own
+            // reading of an open reading frame, not something in the file.
+            if !inferred.is_empty() {
+                p { class: "muted small-text seq-inferred",
+                    "No CDS is annotated, so the {inferred.len()} translation(s) below are Ori's own reading: open reading frames of {ori_core::domesticate::MIN_INFERRED_AA} codons or more, on either strand. Nothing is added to the sequence, and a chance frame at this length is not rare."
+                }
             }
             // Observed rather than measured once: the stylesheet (and its
             // monospace font) may apply after mount.
