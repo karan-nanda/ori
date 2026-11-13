@@ -50,11 +50,22 @@ pub struct AssemblyState {
     pub homology: usize,
     pub enzyme: &'static str,
     pub target_tm: f64,
+    /// Whose codon preferences domestication ranks synonyms by, by
+    /// `dna::Host` name. Only affects which of several silent changes is
+    /// picked — never whether a site can be cleared.
+    pub host: &'static str,
 }
 
 impl Default for AssemblyState {
     fn default() -> Self {
-        Self { parts: vec![], gibson: true, homology: 25, enzyme: "BsaI", target_tm: 60.0 }
+        Self {
+            parts: vec![],
+            gibson: true,
+            homology: 25,
+            enzyme: "BsaI",
+            target_tm: 60.0,
+            host: ori_core::dna::Host::ecoli().name,
+        }
     }
 }
 

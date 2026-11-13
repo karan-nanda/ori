@@ -32,15 +32,19 @@ Working and tested:
   first use downloads ~37 MB of model. See "Protein scoring" below.
 - **Domestication**: with Golden Gate chosen, any staged fragment holding an internal site of the
   chosen enzyme gets a one-click fix that mutates the site away. Inside a CDS the change is always
-  silent and picks the synonymous codon *E. coli* prefers; elsewhere it's reported as being in a
-  named feature (risky) or in bare DNA. A site with no safe change is left alone and says why.
+  silent and picks the synonymous codon the chosen host reads most often; elsewhere it's reported
+  as being in a named feature (risky) or in bare DNA. A site with no safe change is left alone and
+  says why.
+- **Codon usage for eight hosts** (*E. coli*, yeast, *Pichia*, *B. subtilis*, human, CHO, Sf9,
+  *Arabidopsis*), picked from a dropdown beside Domestication. It changes which silent codon wins,
+  never whether a site can be cleared. See "Codon usage" below.
 - **Domestication rescue**: when nothing silent clears a site, the protein model is asked what else
   would fit and the answers are offered one at a time, each with its numbers. The offers are never
   applied in bulk — they're kept out of `Plan::seq` and `Plan::changes` entirely, so there is no
   code path that could. See "Rescue" below.
 
 Tests:
-- `cargo test -p ori-core`: 88 pass
+- `cargo test -p ori-core`: 91 pass
 - `cargo test -p ori-app --no-default-features`: 21 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -115,6 +119,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive9.py` | protein tolerance strip (slow: downloads the model) |
 | `drive10.py` | domestication rescue: a site with no silent fix, and what's offered (slow, as drive9) |
 | `drive11.py` | junction shifting: two fragments sharing an overhang, and moving the join |
+| `drive12.py` | codon usage host: the same site domesticated for each of the eight organisms |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -139,6 +144,16 @@ of them. The unit tests build their own `.dna` files, so on their own they only 
 agrees with the writer in its own test module. Nothing is vendored into the repo.
 `cargo run -p ori-core --example dump -- file.dna` prints one file the same way, for reading by eye.
 
+The codon usage tables have the same kind of check, also network-only:
+
+```sh
+python tools/codon_check.py
+```
+
+It re-downloads all eight tables from Kazusa and compares every one of the 64 entries. The unit
+tests can only prove a table sums to 1000 and covers every amino acid, which catches a mangled
+number but not a plausible wrong one.
+
 ## How the code is laid out
 
 - **`ori-core`**: all the biology. It has no UI.
@@ -158,13 +173,14 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
     acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
     `plan_with` additionally takes a `Tolerance` and fills `Unfixable::rescues` — see "Rescue".
     `assembly::overhang_clash` / `suggest_shifts` / `shifted` are the junction-moving trio —
-    see "Overhangs".
+    see "Overhangs". `plan_with` takes its host and protein model in one `Advice` struct.
   - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
     here. The module header documents the packet layout and the two awkward parts: qualifier text
     is HTML inside XML, and a feature through the origin is a descending range.
   - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`
   - `genbank.rs`: export
-  - also `enzymes`, `orf`, `primer`, `digest`, `dna`
+  - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code and the
+    eight `Host` codon usage tables — see "Codon usage")
   - Coordinates are 0-based half-open. A region through the origin on a circular plasmid has `end <= start`.
 - **`ori-app`**: the Dioxus web UI.
   - `main.rs`: the `Ori` context. Signals hold state, and memos compute sites, ORFs and primer hits.
@@ -192,6 +208,40 @@ agrees with the writer in its own test module. Nothing is vendored into the repo
   - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
+
+## Codon usage
+
+`dna::Host` is a codon usage table plus who it came from. Eight of them ship, counted by the
+Kazusa codon usage database over GenBank CDSs; `HOSTS` lists them, cloning strain first, and
+`Host::ecoli()` is the default everywhere one isn't chosen.
+
+Why it earns its place rather than being a decoration: **the host changes the answer.** pBR322's
+only BsaI site sits on *bla*'s G239 (GGG), and domesticating it gives three different codons
+depending on who you are expressing in — GGC for *E. coli*, *B. subtilis*, human and CHO, GGT for
+yeast, *Pichia* and Sf9, GGA for *Arabidopsis*. All silent, all clear the site, and three of them
+are the wrong choice for any given bench. `drive12.py` asserts exactly that, and
+`a_different_host_picks_a_different_synonym` pins the same thing in core.
+
+Things to know before touching it:
+
+- **The host only ever breaks a tie.** Which synonyms exist is the genetic code's business, so
+  every host clears the same sites. That makes a wrong host *quiet* — the construct is correct
+  and slow — which is the whole reason the picker is visible in the panel instead of a constant.
+- **`Advice` exists so the signature stops growing.** `plan_with` now takes one struct holding the
+  host and the protein-model `Tolerance`, both defaulting to the quiet option. They are both about
+  choosing between changes rather than about what counts as one; put the next such thing there too
+  rather than adding a seventh argument.
+- **The tables are transcribed data, so they are checked two ways.** The unit test asserts each
+  sums to 1000 and has a codon for every amino acid, which catches a mangled number.
+  `python tools/codon_check.py` re-downloads all eight from Kazusa and compares every entry, which
+  catches a plausible wrong one. It passes with all seven new tables matching exactly.
+- **Sample sizes vary by three orders of magnitude** — 38,777 codons for Sf9 against 40,662,582
+  for human — so `Host::codons` is carried and shown in the panel. A ranking off the Sf9 table is
+  a much weaker claim, and the reader should be able to see that before acting on it.
+- **The *E. coli* table is the only one that can't be re-checked against itself.** It is the
+  classic Kazusa K-12 set (4,290 CDSs); what Kazusa serves under that name today is a 14-CDS stub.
+  `codon_check.py` compares it to W3110 (4,332 CDSs, the same organism recounted), which agrees
+  everywhere to within 0.5 per thousand. Don't "fix" it by pulling the 14-CDS table.
 
 ## Overhangs
 

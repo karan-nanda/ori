@@ -5,6 +5,7 @@
 
 use dioxus::prelude::*;
 use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Junction, Method};
+use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::primer::TmConditions;
@@ -34,6 +35,16 @@ fn unique_name(parts: &[Fragment], name: &str) -> String {
 
 fn show(seq: &[u8]) -> String {
     String::from_utf8_lossy(seq).into_owned()
+}
+
+/// 1363228 → "1.4M". Codon counts are shown so the reader can weigh a ranking,
+/// and for that only the order of magnitude matters.
+fn compact(n: u32) -> String {
+    match n {
+        n if n >= 1_000_000 => format!("{:.1}M", f64::from(n) / 1e6),
+        n if n >= 1_000 => format!("{}k", n / 1_000),
+        n => n.to_string(),
+    }
 }
 
 #[component]
@@ -328,6 +339,7 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
     let mut ori = use_ori();
     let protein = use_protein();
     let parts = ori.assembly.read().parts.clone();
+    let host = Host::by_name(ori.assembly.read().host).unwrap_or_else(Host::ecoli);
 
     // Only fragments with a site to fix; planning is skipped for the rest.
     let jobs: Vec<Job> = {
@@ -337,13 +349,14 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
         // the model prefer it, so fewer substitutions clear MIN_ODDS, not more.
         let (scores, masked) = (protein.scores.read(), protein.masked.read());
         let tol = Lookup { scores: &scores, masked: &masked };
+        let advice = domesticate::Advice { host: Some(host), tolerance: Some(&tol) };
         parts
             .iter()
             .enumerate()
             .filter_map(|(at, f)| {
                 let found = f.internal_sites(enzyme).len();
                 (found > 0).then(|| {
-                    let (clean, plan) = f.domesticated_with(enzyme, Some(&tol));
+                    let (clean, plan) = f.domesticated_with(enzyme, advice);
                     Job { at, staged: f.clone(), clean, found, plan }
                 })
             })
@@ -403,9 +416,34 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
     rsx! {
         h3 { "Domestication" }
         p { class: "muted small-text",
-            "{enzyme.name} cuts every copy of its site, including the ones inside a fragment, so the assembly would come apart. These point mutations remove them: inside a CDS only where the protein is untouched, choosing the synonymous codon "
-            i { "E. coli" }
-            " prefers. The fragment ends are left alone, since the junctions are built on them. Where no silent change will do, Ori can ask a protein model what else would fit and offer those one at a time."
+            "{enzyme.name} cuts every copy of its site, including the ones inside a fragment, so the assembly would come apart. These point mutations remove them: inside a CDS only where the protein is untouched, choosing the synonymous codon the host below reads most often. The fragment ends are left alone, since the junctions are built on them. Where no silent change will do, Ori can ask a protein model what else would fit and offer those one at a time."
+        }
+        div { class: "form-row",
+            label {
+                "Codon usage "
+                select {
+                    value: "{host.name}",
+                    onchange: move |e| {
+                        if let Some(h) = Host::by_name(&e.value()) {
+                            ori.assembly.write().host = h.name;
+                        }
+                    },
+                    for h in ori_core::dna::HOSTS {
+                        option {
+                            value: "{h.name}",
+                            selected: h.name == host.name,
+                            title: "{h.latin} — Kazusa, {compact(h.codons)} codons counted",
+                            "{h.name}"
+                        }
+                    }
+                }
+            }
+            span { class: "muted small-text",
+                i { "{host.latin}" }
+                // Shown because the tables differ by three orders of
+                // magnitude, and how much a ranking is worth depends on it.
+                " · {compact(host.codons)} codons counted"
+            }
         }
         if fixable.len() > 1 {
             div { class: "panel-controls",

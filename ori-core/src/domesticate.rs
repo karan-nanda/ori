@@ -45,7 +45,7 @@
 
 use std::collections::HashSet;
 
-use crate::dna;
+use crate::dna::{self, Host};
 use crate::enzymes::{self, Enzyme};
 use crate::plasmid::{Feature, Strand, region_len};
 
@@ -321,29 +321,55 @@ pub fn plan(
     targets: &[&'static Enzyme],
     frozen: &[(usize, usize)],
 ) -> Plan {
-    plan_with(seq, circular, features, targets, frozen, None)
+    plan_with(seq, circular, features, targets, frozen, Advice::default())
+}
+
+/// What the planner knows besides the DNA itself.
+///
+/// Both fields are about *choosing* between changes, not about what counts as
+/// a change, and both default to the quiet option — which is why they live in
+/// one struct rather than growing [`plan_with`]'s argument list each time
+/// another source of judgement turns up.
+#[derive(Clone, Copy, Default)]
+pub struct Advice<'a> {
+    /// Whose codon preferences to rank synonyms by. `None` is *E. coli*.
+    ///
+    /// Every synonymous change is silent in the protein, so this never decides
+    /// *whether* a site can be cleared — only which of the equally silent
+    /// codons gets picked. Getting it wrong is therefore quiet, which is the
+    /// argument for making it visible in the UI.
+    pub host: Option<&'static Host>,
+    /// A protein model's per-residue numbers, if there are any. See
+    /// [`Tolerance`].
+    pub tolerance: Option<&'a dyn Tolerance>,
+}
+
+impl Advice<'_> {
+    pub fn host(&self) -> &'static Host {
+        self.host.unwrap_or_else(Host::ecoli)
+    }
 }
 
 /// [`plan`], plus an offer for the sites it has to leave behind.
 ///
-/// `tol` changes nothing about what gets applied: the sequence, the changes and
-/// the refusals come out exactly as they do from [`plan`]. What it adds is
-/// [`Unfixable::rescues`] — for each site nothing silent could clear, the
-/// protein-changing substitutions that would, ranked best first and carrying
-/// the numbers behind the ranking.
+/// A [`Advice::tolerance`] changes nothing about what gets applied: the
+/// sequence, the changes and the refusals come out exactly as they do from
+/// [`plan`]. What it adds is [`Unfixable::rescues`] — for each site nothing
+/// silent could clear, the protein-changing substitutions that would, ranked
+/// best first and carrying the numbers behind the ranking.
 pub fn plan_with(
     seq: &[u8],
     circular: bool,
     features: &[Feature],
     targets: &[&'static Enzyme],
     frozen: &[(usize, usize)],
-    tol: Option<&dyn Tolerance>,
+    advice: Advice,
 ) -> Plan {
     let mut cur = seq.to_vec();
     let mut changes = Vec::new();
     let mut unfixable = Vec::new();
     let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq, circular)).collect();
-    let cx = Ctx { circular, features, cdss: &cdss, targets, frozen };
+    let cx = Ctx { circular, features, cdss: &cdss, targets, frozen, host: advice.host() };
     let mut given_up: HashSet<(&str, usize, bool)> = HashSet::new();
     let mut stranded: Vec<enzymes::CutSite> = Vec::new();
 
@@ -380,7 +406,7 @@ pub fn plan_with(
     // one in hand when the site was given up: by then the silent changes
     // elsewhere have all landed, and a rescue has to be a valid change to what
     // the user will actually order.
-    if let Some(tol) = tol {
+    if let Some(tol) = advice.tolerance {
         for (u, site) in unfixable.iter_mut().zip(&stranded) {
             let (rescues, why) = rescues_for(&cur, &cx, site, tol);
             // When the model backs nothing, say what it found. Otherwise the
@@ -468,6 +494,9 @@ struct Ctx<'a> {
     cdss: &'a [Cds],
     targets: &'a [&'static Enzyme],
     frozen: &'a [(usize, usize)],
+    /// Whose codon preferences rank the synonyms. Only ever changes which of
+    /// several equally silent changes wins, never whether one is allowed.
+    host: &'static Host,
 }
 
 /// Why one candidate change was turned down.
@@ -608,7 +637,7 @@ fn candidates(
             }
             match classify(seq, pos, to, n, cx.features, cx.cdss, tol) {
                 Ok(reason) => {
-                    let key = rank(&reason, pos, to, cx.cdss, n);
+                    let key = rank(&reason, pos, to, cx.cdss, n, cx.host);
                     found.push((
                         key,
                         Change {
@@ -643,7 +672,7 @@ type Key = (u8, i64, i64, u8, usize, u8);
 /// whole design rests on it never being applied by accident.
 const CLASS_CODING: u8 = 3;
 
-fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
+fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize, host: &Host) -> Key {
     // Usage keys are negated and scaled to integers: the key sorts ascending,
     // and a better codon should come first.
     let scaled = |x: f64| -(x * 1000.0) as i64;
@@ -666,8 +695,8 @@ fn rank(reason: &Reason, pos: usize, to: u8, cdss: &[Cds], n: usize) -> Key {
                 .map_or(0, |(_, off)| off);
             (
                 1,
-                scaled(dna::relative_codon_usage(new)),
-                scaled(dna::codon_usage(new) - dna::codon_usage(old)),
+                scaled(host.relative_codon_usage(new)),
+                scaled(host.codon_usage(new) - host.codon_usage(old)),
                 2 - off as u8,
             )
         }
@@ -1005,8 +1034,46 @@ mod tests {
         assert!(p.is_clean(), "{:?}", p);
         assert_eq!(dna::translate(&p.seq), dna::translate(&seq));
         let Reason::Silent { from, to, .. } = &p.changes[0].reason else { panic!("{:?}", p.changes[0]) };
-        assert_eq!(dna::relative_codon_usage(to), 1.0, "{} → {} isn't the preferred synonym", show(from), show(to));
+        assert_eq!(Host::ecoli().relative_codon_usage(to), 1.0, "{} → {} isn't the preferred synonym", show(from), show(to));
         assert!(matches!(show(to).as_str(), "CGC" | "CTG"), "picked {}", show(to));
+    }
+
+    #[test]
+    fn a_different_host_picks_a_different_synonym() {
+        // The same site as above. Which synonyms are silent is fixed by the
+        // genetic code, so every host clears it — but which one is *worth*
+        // picking is not: E. coli reads Arg as CGC and Leu as CTG, while yeast
+        // reads neither, so telling Ori the wrong host produces a gene that is
+        // correct and slow.
+        let bsmbi = Enzyme::by_name("BsmBI").unwrap();
+        let seq = coding(&[b"ATG", b"CGT", b"CTC", b"AAA", b"TAA"]);
+        let f = vec![cds("x", 0, seq.len(), Strand::Forward)];
+
+        let pick = |host: &'static Host| {
+            let advice = Advice { host: Some(host), ..Default::default() };
+            let p = plan_with(&seq, false, &f, &[bsmbi], &[], advice);
+            assert!(p.is_clean(), "{host:?} {p:?}");
+            // Whoever the host is, the protein is untouched and the site gone.
+            assert_eq!(dna::translate(&p.seq), dna::translate(&seq));
+            assert!(sites(&p.seq, false, &[bsmbi]).is_empty());
+            let Reason::Silent { to, .. } = &p.changes[0].reason else { panic!("{:?}", p.changes[0]) };
+            show(to)
+        };
+
+        let (ec, yeast) = (Host::ecoli(), Host::by_name("Yeast").unwrap());
+        let (a, b) = (pick(ec), pick(yeast));
+        assert_ne!(a, b, "the host made no difference");
+        // Each one's pick beats the other's *by its own table*. Not "is that
+        // host's favourite codon" — the wobble only reaches three of the
+        // synonyms, and yeast's favourite Leu codon (TTG) isn't among them.
+        assert!(ec.codon_usage(a.as_bytes()) > ec.codon_usage(b.as_bytes()));
+        assert!(yeast.codon_usage(b.as_bytes()) > yeast.codon_usage(a.as_bytes()));
+        // No host named is E. coli, so the old behaviour is exactly preserved.
+        let Reason::Silent { to, .. } = &plan(&seq, false, &f, &[bsmbi], &[]).changes[0].reason
+        else {
+            panic!()
+        };
+        assert_eq!(show(to), pick(ec));
     }
 
     #[test]
@@ -1225,7 +1292,7 @@ mod tests {
             }
         };
 
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         // Nothing is applied: that is the whole contract.
         assert_eq!(p.seq, seq, "a rescue must never be applied by the planner");
         assert!(p.changes.is_empty());
@@ -1281,7 +1348,7 @@ mod tests {
         let tol = |_: &str, _: usize| {
             Some(residue(0.9, &[(b'G', 0.93), (b'S', 0.02), (b'A', 0.01), (b'L', 0.95)]))
         };
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         assert_eq!(p.seq, seq);
         assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
         assert_eq!((p.offered(), p.stuck()), (0, 1));
@@ -1304,7 +1371,7 @@ mod tests {
         let tol = |_: &str, _: usize| {
             Some(residue(0.4, &[(b'G', 0.8), (b'S', 0.08), (b'A', 0.06), (b'C', 0.06), (b'L', 0.9)]))
         };
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         assert!(p.unfixable[0].rescues.is_empty(), "{:?}", p.unfixable[0].rescues);
         assert!(p.unfixable[0].reason.contains("much less than the G"), "{}", p.unfixable[0].reason);
     }
@@ -1322,7 +1389,7 @@ mod tests {
                 residue(0.612, &[(b'A', 0.66), (b'T', 0.14), (b'V', 0.10), (b'S', 0.06), (b'G', 0.012)])
             })
         };
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         let rescues = &p.unfixable[0].rescues;
         assert!(!rescues.is_empty(), "a confident model was silenced: {:?}", p.unfixable[0].reason);
 
@@ -1338,7 +1405,7 @@ mod tests {
     fn an_unscored_protein_gets_no_offer() {
         let (seq, f, frozen) = stuck_fixture();
         let tol = |_: &str, _: usize| None;
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         assert!(p.unfixable[0].rescues.is_empty());
         assert!(p.unfixable[0].reason.contains("not been scored"), "{}", p.unfixable[0].reason);
         // And with no model at all the plan is exactly the old one.
@@ -1365,7 +1432,7 @@ mod tests {
             }
         };
 
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         assert_eq!(p.seq, seq);
         let best = &p.unfixable[0].rescues[0];
         // Forward it was position 3, G→A. Here it is the complement, mirrored.
@@ -1383,7 +1450,7 @@ mod tests {
         let tol = |_: &str, i: usize| {
             (i == 1).then(|| residue(0.2, &[(b'G', 0.4), (b'S', 0.35)]))
         };
-        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Some(&tol));
+        let p = plan_with(&seq, false, &f, &[bsai()], &frozen, Advice { tolerance: Some(&tol), ..Default::default() });
         let s = p.summary();
         assert!(s.contains("LEFT IN PLACE"), "{s}");
         assert!(s.contains("OFFERED (changes the protein)"), "{s}");

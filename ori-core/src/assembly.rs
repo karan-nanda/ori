@@ -104,11 +104,12 @@ impl Fragment {
     /// at each end are left alone, since they are the junction overhangs the
     /// rest of the design is built on.
     pub fn domesticated(&self, enzyme: &'static Enzyme) -> (Fragment, domesticate::Plan) {
-        self.domesticated_with(enzyme, None)
+        self.domesticated_with(enzyme, domesticate::Advice::default())
     }
 
-    /// [`Fragment::domesticated`], with a protein model's per-residue numbers on
-    /// hand so a site nothing silent can fix comes back with ranked
+    /// [`Fragment::domesticated`], told which host's codon preferences to rank
+    /// synonyms by and, where there is one, a protein model's per-residue
+    /// numbers so a site nothing silent can fix comes back with ranked
     /// substitutions to offer (see [`domesticate::plan_with`]).
     ///
     /// The returned fragment is the same either way: an offered substitution
@@ -117,12 +118,13 @@ impl Fragment {
     pub fn domesticated_with(
         &self,
         enzyme: &'static Enzyme,
-        tol: Option<&dyn domesticate::Tolerance>,
+        advice: domesticate::Advice,
     ) -> (Fragment, domesticate::Plan) {
         let n = self.seq.len();
         let k = overhang_len(enzyme).min(n);
         let frozen = [(0, k), (n - k, n)];
-        let plan = domesticate::plan_with(&self.seq, false, &self.features, &[enzyme], &frozen, tol);
+        let plan =
+            domesticate::plan_with(&self.seq, false, &self.features, &[enzyme], &frozen, advice);
         (Fragment { seq: plan.seq.clone(), ..self.clone() }, plan)
     }
 
