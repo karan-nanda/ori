@@ -2,6 +2,11 @@
 
 Last updated: 2026-11-13
 
+Where the last session got to: `79b4aa2` codon usage for eight hosts, `1dc737b` reading frames
+inferred for a pasted sequence (it used to mutate a pasted gene's codons and call them "outside
+every feature"), `ec66d8e` the conserved strip on a paste plus the two ways home. Nothing is
+half-finished and the tree is clean — start from "Next steps".
+
 ## State right now
 
 Working and tested:
@@ -65,7 +70,17 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    stage the fragment, then open the next). Also: nothing picks a good *order* for the fragments,
    and a junction can still only be moved one at a time, so a set where every overhang clashes
    takes several clicks and never searches for a whole clean set.
-3. **Rescue follow-ups**, none of them urgent:
+3. **Pasted-sequence follow-ups** (the inference landed in `1dc737b` / `ec66d8e`; these are what
+   it left open):
+   - A pasted raw sequence loads as **circular**, which is `Plasmid::parse`'s default for bare
+     bases. A synthetic gene is linear, and the topology changes which ORFs are found. Worth
+     either asking, or defaulting a paste to linear and letting the toggle fix it.
+   - The ORF *panel* still has its own minimum (`min_orf_aa`, default 100 aa) while inference
+     uses a fixed 60, so a frame the Assembly tab talks about can be missing from the ORF list.
+     One number, or an explanation of why there are two.
+   - Nothing says in the sequence view that those translations are inferred; the colour and the
+     details card carry it. A one-line note above the view would say it outright.
+4. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
      anything is classified. That is right for a junction overhang, but it means a site that sits
      in a fragment's last four bases is a dead end with nothing to say about it. Telling the user
@@ -135,9 +150,13 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 annotated over its only BsaI site, which is what leaves that site with no silent fix. Its header
 explains why a plain single CDS essentially never produces one, and
 `cargo run -p ori-core --example stuck -- samples/pBR322.gb` is the tool for finding such sites.
-`mkorf.py` builds `drive13.py`'s two pastes: a synthetic gene with one in-frame BsaI site, and the
-dead-end one, which it reads out of `STUCK_PASTE` in `ori-core/src/domesticate.rs` so the browser
-test and the unit test can't drift apart.
+`mkorf.py` builds the pastes for `drive13.py` and `drive14.py`: a synthetic gene with one in-frame
+BsaI site, and the dead-end one, which it reads out of `STUCK_PASTE` in
+`ori-core/src/domesticate.rs` so the browser test and the unit test can't drift apart.
+
+Each run starts a fresh browser profile, so every model test pays the ~37 MB download again:
+drive9, 10, 13 and 14 take minutes each. Run them in the background, and don't touch `ori-app`
+while they're going (see Gotchas).
 
 The scripts print JSON and don't assert: read the output. Keys that are booleans or that name a
 measurement (`cw_vs_text`, `zoom`, `clear`, …) are the ones that are really being checked, so
@@ -178,11 +197,11 @@ number but not a plausible wrong one.
     the new sequence plus a `Change` per base with the reason (silent in a named CDS, bare DNA, or
     inside some other feature), and an `Unfixable` for any site it refuses to touch. A candidate is
     accepted only if the whole sequence ends up with *fewer* target sites, which is what stops a
-    change quietly creating a site somewhere else. Reading frames come from the CDS features
-    (honouring `codon_start`); a CDS whose length isn't a multiple of 3 has been clipped, so its
-    frame is unknown and its bases are refused rather than guessed at. Synonyms are ranked by
-    `dna::relative_codon_usage` (E. coli), not raw usage, which can't be compared between amino
-    acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
+    change quietly creating a site somewhere else. Reading frames come from `reading_frames()`:
+    the CDS features (honouring `codon_start`), or, for a sequence with none, its own ORFs — see
+    "Pasted sequences". A CDS whose length isn't a multiple of 3 has been clipped, so its frame is
+    unknown and its bases are refused rather than guessed at. Synonyms are ranked by
+    `Host::relative_codon_usage`, not raw usage, which can't be compared between amino acids. `Fragment::domesticated` wraps it for assembly and freezes the junction overhangs.
     `plan_with` additionally takes a `Tolerance` and fills `Unfixable::rescues` — see "Rescue".
     `assembly::overhang_clash` / `suggest_shifts` / `shifted` are the junction-moving trio —
     see "Overhangs". `plan_with` takes its host and protein model in one `Advice` struct.
@@ -200,6 +219,10 @@ number but not a plausible wrong one.
     - `doc` is bumped only on load. It keys the map, so edits keep the zoom.
     - Keyboard lives in one `document::eval` listener that posts strings back: Ctrl+Z / Ctrl+Shift+Z
       / Ctrl+Y / Ctrl+S, and Escape to clear the selection. It ignores keys typed into a field.
+    - `ori.home()` goes back to the start screen, from the wordmark and from the `⌂` button. It
+      confirms through `window.confirm` when the plasmid is dirty, and `close()` underneath it is
+      the mirror of `open()` — same fields, cleared — so a field added to one belongs in both.
+      Staged assembly fragments are the deliberate exception and are kept.
   - `map.rs`: the SVG map, as a ring or a line. Geometry is memoized and ignores hover,
     selection and zoom.
     - A `Frame` decides whether a base becomes an angle or an x, and everything else — drag,
@@ -216,6 +239,9 @@ number but not a plausible wrong one.
   - `details.rs`: the selection card and `EditBox`.
   - `seqview.rs`: the base-level view. `layout()` is pure and unit-tested. Everything is placed in
     character columns via `--cw` (one monospace char in px, observed with `onresize` on a hidden span).
+    A `Frame` is one translated reading frame — an annotated CDS, or an inferred one from
+    `inferred_frames()` — and `AaLine.sel` is what the line stands for, which is why it holds a
+    `Sel` rather than a feature index.
   - `panels.rs`: the Features, Enzymes, Primers, Digest and Assembly tabs.
   - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
@@ -454,6 +480,19 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **`dx serve` hot-reloads rsx only.** Add a Rust item — a method on `Ori`, a new component — and
+  the log says `Hotreloading: \src\main.rs` and the browser keeps running the old code, so a
+  browser test passes or fails against a build that doesn't contain the change. Kill `dx` and
+  restart it (`Build completed successfully … launching app` in the log is the real thing). This
+  has now wasted an afternoon twice.
+- **Don't edit app files while a browser test is running**, for the same reason in reverse: the
+  rebuild reloads the page mid-test and the run fails in a way that looks like a regression.
+  `drive10` "lost" all its rescue offers that way; it passed untouched.
+- `tools/e2e/*.py` call `asyncio.run(main())` at import, so one script can't import a helper from
+  another — copy the helper and say where it came from (`base_xy` in `drive14.py`).
+- The junction-shifting block and the rescue block are both `.rescues`; the shifts one also has
+  `.shifts`. An e2e selector for the offers wants `.rescues:not(.shifts)`, or it waits on the
+  wrong block and reads "Move junction" rows as model offers.
 - Measure font metrics with `onresize`, not once in `onmounted`: the stylesheet can apply after mount, which gave a 1.4x-too-wide `--cw`.
 - Playwright `mouse.click` doesn't scroll. Scroll the sequence view into view before clicking bases.
 - Playwright `inner_text()` fails on SVG nodes ("not an HTMLElement"); use `text_content()`.
