@@ -2,10 +2,11 @@
 
 Last updated: 2026-11-13
 
-Where the last session got to: `79b4aa2` codon usage for eight hosts, `1dc737b` reading frames
-inferred for a pasted sequence (it used to mutate a pasted gene's codons and call them "outside
-every feature"), `ec66d8e` the conserved strip on a paste plus the two ways home. Nothing is
-half-finished and the tree is clean — start from "Next steps".
+Where the last session got to: seven tools on top of the map, each with its own core module and
+tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
+sites, `4df518a` excision, `866dc2b` selection export, `87b7792` the sequencing walk, and
+`582ad16` the browser test that drives all seven. Nothing is half-finished and the tree is clean
+— start from "Next steps".
 
 ## State right now
 
@@ -54,9 +55,30 @@ Working and tested:
   would fit and the answers are offered one at a time, each with its numbers. The offers are never
   applied in bulk — they're kept out of `Plan::seq` and `Plan::changes` entirely, so there is no
   code path that could. See "Rescue" below.
+- **Find** (its own tab): a motif as bases — both strands, through the origin, IUPAC codes in the
+  pattern, a mismatch budget — or as residues across all six frames, annotated or not. Clicking a
+  hit selects it. See "Searching" below.
+- **Composition**: base counts, GC, AT, GC skew and molecular weight for the selection, plus the
+  single-stranded weight and a Tm when it's short enough to order. With nothing selected the card
+  carries the whole molecule's composition and names its AT-richest and GC-richest windows, each a
+  button that selects that region.
+- **Codon optimisation**: a coding selection gets its codon adaptation index for the chosen host
+  and a one-click rewrite into that host's favourite synonyms. The protein is identical by
+  construction; the stop codon and clipped frames are left alone. See "Codon usage" below.
+- **Silent cut sites**: the inverse of domestication. Write an enzyme's site *into* a gene by
+  moving the third base of a codon or two, with every candidate confirmed by `find_sites` and the
+  protein unchanged. The picker says how often each enzyme already cuts, since uniqueness is the
+  thing this can't know. See "Silent sites" below.
+- **Excision**: with something selected, the Enzymes tab lists the two-cut digests that release it
+  whole — fragment size, padding either side, and a button that loads those enzymes into the
+  virtual digest and shows the gel.
+- **Selection export**: Copy DNA, Copy ⇄ (reverse complement), Copy protein, and Save FASTA for
+  just the selection.
+- **Sequencing walk**: in the Primers tab, a set of forward primers spaced so every base is read,
+  each checked for binding exactly once, with an order sheet to copy. See "Sequencing" below.
 
 Tests:
-- `cargo test -p ori-core`: 98 pass
+- `cargo test -p ori-core`: 132 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -80,7 +102,26 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
      One number, or an explanation of why there are two.
    - Nothing says in the sequence view that those translations are inferred; the colour and the
      details card carry it. A one-line note above the view would say it outright.
-4. **Rescue follow-ups**, none of them urgent:
+4. **Export the map as a picture.** The one obvious gap left: there's no way to get the map out as
+   an image for a figure or a slide. Two viable routes, neither free. Either read the live SVG's
+   `outerHTML` and inline the styling it needs — the map is styled by `main.css` classes, CSS
+   custom properties (`--inv`, `--vbh`) and generated highlight rules, so a bare `outerHTML` is an
+   unstyled mess — by walking `document.styleSheets` and embedding the rules whose selectors touch
+   the map. Or render a standalone SVG in Rust from the same memoized geometry, with presentation
+   attributes on each shape instead of classes, which is cleaner and testable but is a second
+   renderer to keep in step with `map.rs`. Don't ship a half version: a download that produces a
+   broken file is worse than no button.
+5. **New-tool follow-ups**, all small:
+   - The sequencing walk is forward-only. Reverse primers for the other strand, and honouring the
+     file's saved primers as free coverage, would both be worth having.
+   - `silent_sites` works on one gene with no view of the molecule, so it can't rank by whether
+     the new site would be unique — the panel says the cut count instead. Passing the site table in
+     would let it sort unique-making candidates first.
+   - Nothing shows Find hits on the map; clicking one selects it, which is the only highlight.
+     Drawing all of them at once would need a second highlight channel in `map.rs`.
+   - `excisions` requires a two-cut digest. Three-cut sets where the region is still cleanly on one
+     fragment are usable and not offered.
+6. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
      anything is classified. That is right for a junction overhang, but it means a site that sits
      in a fragment's last four bases is a dead end with nothing to say about it. Telling the user
@@ -144,6 +185,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive12.py` | codon usage host: the same site domesticated for each of the eight organisms |
 | `drive13.py` | pasted sequences: a synthetic gene domesticated, the host, and the model (slow, as drive9) |
 | `drive14.py` | the conserved strip on a pasted gene, and the two ways home (slow, as drive9) |
+| `drive15.py` | find, composition, codon optimisation, silent sites, excision, export, the walk |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -208,14 +250,23 @@ number but not a plausible wrong one.
   - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
     here. The module header documents the packet layout and the two awkward parts: qualifier text
     is HTML inside XML, and a feature through the origin is a descending range.
-  - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`
+  - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`, plus
+    `substitute` for same-length point changes, which remaps nothing at all
   - `genbank.rs`: export
-  - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code and the
-    eight `Host` codon usage tables — see "Codon usage")
+  - `find.rs`: motif search, as bases or as residues — see "Searching"
+  - `stats.rs`: base counts, molecular weight, and the GC extremes over a rolling window
+  - `optimize.rs`: codon optimisation and the codon adaptation index — see "Codon usage"
+  - `silent.rs`: writing an enzyme site *into* a gene silently — see "Silent sites"
+  - `excise.rs`: the two-cut digests that release a region whole
+  - `sequencing.rs`: a primer set that reads the whole molecule — see "Sequencing"
+  - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code,
+    `synonyms()`, and the eight `Host` codon usage tables — see "Codon usage")
   - Coordinates are 0-based half-open. A region through the origin on a circular plasmid has `end <= start`.
 - **`ori-app`**: the Dioxus web UI.
   - `main.rs`: the `Ori` context. Signals hold state, and memos compute sites, ORFs and primer hits.
-    - `ori.edit()` and `ori.annotate()` are the only ways the plasmid changes. Each pushes an undo step.
+    - `ori.edit()`, `ori.mutate()` and `ori.annotate()` are the only ways the plasmid changes.
+      Each pushes an undo step. `mutate` is for substitutions: same length, so every coordinate
+      including the selection's is still valid, and it deliberately leaves the selection alone.
     - `doc` is bumped only on load. It keys the map, so edits keep the zoom.
     - Keyboard lives in one `document::eval` listener that posts strings back: Ctrl+Z / Ctrl+Shift+Z
       / Ctrl+Y / Ctrl+S, and Escape to clear the selection. It ignores keys typed into a field.
@@ -262,9 +313,22 @@ are the wrong choice for any given bench. `drive12.py` asserts exactly that, and
 
 Things to know before touching it:
 
-- **The host only ever breaks a tie.** Which synonyms exist is the genetic code's business, so
-  every host clears the same sites. That makes a wrong host *quiet* — the construct is correct
-  and slow — which is the whole reason the picker is visible in the panel instead of a constant.
+- **The host only ever breaks a tie *in domestication*.** Which synonyms exist is the genetic
+  code's business, so every host clears the same sites. That makes a wrong host *quiet* — the
+  construct is correct and slow — which is the whole reason the picker is visible in the panel
+  instead of a constant.
+- **In `optimize` the host is the whole decision.** `optimize::optimize` rewrites every codon that
+  has a choice as the host's favourite, and `optimize::cai` reports the codon adaptation index
+  (Sharp & Li) before and after, leaving out the codons with nothing to choose between — the three
+  stops, and Met and Trp. It deliberately leaves the stop codon as written (a stop is not a
+  residue), refuses a CDS whose coding length isn't a whole number of codons (it's clipped, so
+  nobody knows where its codons begin — the same refusal `domesticate` makes), and ignores enzyme
+  sites, because whether a new one matters depends on the molecule around the gene, which the
+  function never sees. Optimise, then domesticate.
+- **The host lives in `Ori::host`, app-wide**, not in `AssemblyState`. Domestication breaks ties
+  with it and optimisation is decided outright by it, and two controls that could disagree about
+  which organism you're expressing in is a way to get a quietly wrong answer. The Assembly tab's
+  picker and the details card's are two views of one value.
 - **`Advice` exists so the signature stops growing.** `plan_with` now takes one struct holding the
   host and the protein-model `Tolerance`, both defaulting to the quiet option. They are both about
   choosing between changes rather than about what counts as one; put the next such thing there too
@@ -280,6 +344,59 @@ Things to know before touching it:
   classic Kazusa K-12 set (4,290 CDSs); what Kazusa serves under that name today is a 14-CDS stub.
   `codon_check.py` compares it to W3110 (4,332 CDSs, the same organism recounted), which agrees
   everywhere to within 0.5 per thousand. Don't "fix" it by pulling the 14-CDS table.
+
+## Searching
+
+`find::find_dna` reads both strands and runs through the origin; `find::find_protein` reads all
+six frames off the DNA with no reference to annotation, which is the point — the sequences where
+you most need to find a His tag or an active-site motif are the ones with nothing on them.
+
+- **An `N` in the *sequence* counts as a mismatch, not a wildcard.** Ambiguity codes work in the
+  *pattern* (`TATAWAW` is a consensus). In the sequence they are not known to be anything, and
+  reporting a match there would be a claim about a base nobody has read. Same rule as
+  `enzymes::find_sites`.
+- **A palindromic motif is reported once.** Both strands read it identically, so two rows would be
+  one fact twice.
+- **The protein search doubles a circular sequence and keeps starts in the first copy**, which is
+  how a frame reads through the origin and each match is still found exactly once. `X` in the
+  query matches any residue and `*` a stop.
+- The mismatch budget is capped at 5 and the hit list at 200, both because a pattern allowed to
+  miss most of itself matches everywhere.
+
+## Silent sites
+
+`silent::silent_sites` writes an enzyme's site into a coding sequence by moving the third base of
+a codon or two. Three things make an offer honest, and all three are asserted:
+
+- **Every rewritten codon is synonymous** — the whole translation has to come out identical, which
+  the pBR322 test checks for every candidate across seven enzymes and both genes.
+- **The site is confirmed by `enzymes::find_sites`**, not by the pattern match that proposed it.
+- **An ambiguous codon, a part-codon or a stop is left alone**, since "silent" can't be claimed
+  there. A site already present isn't an offer either.
+
+What it cannot know is whether the enzyme cuts elsewhere — it sees one coding sequence and nothing
+around it — so the card's picker labels every enzyme with its current cut count and says when a
+new site wouldn't be unique. NotI (8 bp of pure GC) usually has nowhere to go, and the panel says
+so rather than showing an empty table. The budget is three bases: past that you'd synthesise the
+fragment instead of ordering a mutagenic primer.
+
+## Sequencing
+
+`sequencing::walk` places forward primers so that every base is read by something.
+
+- **Reaching the gap is a requirement, not a ranking.** The first version chose each primer by
+  melting temperature alone and left 39 bp of pUC19 and 100 bp of pBR322 unread *between*
+  consecutive reads — a hole in the middle of the thing being verified. A candidate only counts if
+  its reliable read covers the first base not yet read.
+- **Uniqueness is a requirement too.** A primer binding twice gives a mixed trace, and a plasmid
+  is full of repeats, so each candidate must bind exactly once, forward, with no mismatches.
+- **`reads_len` is authoritative, not `reads_start`/`reads_end`.** A read can be as long as the
+  whole molecule, and then the start and end coincide and say nothing on their own.
+- The 40 bases after a primer aren't readable and the spacing accounts for it; the read length is
+  a conservative 800, because an optimistic figure leaves gaps. A linear molecule's first bases
+  can't be reached by anything facing forward, and `Walk::uncovered` says so.
+- The pBR322 test asserts no primer in the set is redundant: drop any one and part of the molecule
+  goes unread.
 
 ## Overhangs
 
@@ -480,6 +597,21 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **An rsx format string can't hold an expression.** `"{if x { \"a\" } else { \"b\" }}"` is a parse
+  error from the macro, not a type error, and the message points at the whole string. Compute the
+  value into a binding above the `rsx!` and interpolate that.
+- **Hooks before early returns.** A component that does `let Some(p) = ... else { return }` before
+  a `use_signal` changes its hook order the first time that branch is taken. The existing panels
+  get away with it because the workspace only renders them when a plasmid is loaded; new ones
+  shouldn't rely on that — put every hook at the top.
+- **Rewriting a whole feature through `replace` deletes it.** An edit that covers a feature
+  entirely removes the annotation, so replacing a CDS with its optimised codons would delete the
+  very CDS being optimised. `Plasmid::substitute` is the primitive for same-length changes.
+- **Map a gene's own offsets back with `Plasmid::feature_positions`.** It gives the top-strand
+  position of each base in the order `feature_seq` reads them, so a reverse gene's codons land
+  back to front; the bases still need complementing, which is the caller's job. Doing this
+  arithmetic inline is how you get something that works on forward genes and is silently wrong on
+  reverse ones.
 - **`dx serve` hot-reloads rsx only.** Add a Rust item — a method on `Ori`, a new component — and
   the log says `Hotreloading: \src\main.rs` and the browser keeps running the old code, so a
   browser test passes or fails against a build that doesn't contain the change. Kill `dx` and
