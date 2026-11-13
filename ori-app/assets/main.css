@@ -208,7 +208,6 @@ button:disabled:hover { background: var(--surface); border-color: var(--border-s
 /* --- details --- */
 .details { margin-top: 14px; background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 16px 18px; }
-.details.empty { color: var(--muted); text-align: center; }
 .details-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   align-items: baseline; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .details-head h2 { font-family: var(--serif); font-size: 19px; font-weight: 600; }

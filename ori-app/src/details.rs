@@ -3,10 +3,114 @@
 use dioxus::prelude::*;
 use ori_core::dna;
 use ori_core::plasmid::{Feature, Strand};
+use ori_core::primer::{self, TmConditions};
+use ori_core::stats;
 
 use crate::{Sel, Tab, copy_to_clipboard, fmt_range, resolve, sel_key, strand_symbol, use_ori};
 
 const MAX_SHOWN_BP: usize = 3000;
+
+/// Longest selection for which the single-stranded weight and a melting
+/// temperature are the interesting numbers — i.e. one you might order as an
+/// oligo rather than hold as a duplex.
+const OLIGO_BP: usize = 60;
+
+/// Weight at the scale it belongs to: a primer in g/mol, a plasmid in MDa.
+fn fmt_mw(mw: f64) -> String {
+    if mw >= 1e6 {
+        format!("{:.2} MDa", mw / 1e6)
+    } else if mw >= 1e4 {
+        format!("{:.1} kDa", mw / 1e3)
+    } else {
+        format!("{mw:.1} g/mol")
+    }
+}
+
+/// Base counts, GC and weight for a stretch of DNA.
+#[component]
+fn CompositionBlock(seq: Vec<u8>) -> Element {
+    let c = stats::composition(&seq);
+    let (gc, at) = (c.gc() * 100.0, c.at() * 100.0);
+    let skew = c.gc_skew();
+    let short = c.len <= OLIGO_BP;
+    let mw_ds = c.molecular_weight(true);
+    // Single-stranded weight and Tm are for things you'd order, not for a
+    // whole plasmid, where neither number means much.
+    let mw_ss = short.then(|| c.molecular_weight(false)).flatten();
+    let tm = short.then(|| primer::tm(&seq, TmConditions::default())).flatten();
+
+    rsx! {
+        div { class: "stats",
+            span { "A {c.a}" }
+            span { "C {c.c}" }
+            span { "G {c.g}" }
+            span { "T {c.t}" }
+            if c.other > 0 {
+                span { class: "warn", title: "IUPAC ambiguity codes: counted as neither GC nor AT", "other {c.other}" }
+            }
+            span { "GC {gc:.1}%" }
+            span { "AT {at:.1}%" }
+            if let Some(s) = skew {
+                span { class: "muted", title: "(G − C) / (G + C) on the top strand", "skew {s:+.2}" }
+            }
+            match mw_ds {
+                Some(m) => rsx! {
+                    span { title: "Anhydrous free acid, both strands", "{fmt_mw(m)} ds" }
+                },
+                None => rsx! {
+                    span { class: "muted", "weight needs A/C/G/T only" }
+                },
+            }
+            if let Some(m) = mw_ss {
+                span { title: "One strand, as an oligo datasheet quotes it", "{fmt_mw(m)} ss" }
+            }
+            if let Some(t) = tm {
+                span { title: "SantaLucia 1998, 50 mM Na⁺, 250 nM", "Tm {t:.1} °C" }
+            }
+        }
+    }
+}
+
+/// Whole-molecule composition, shown when nothing is selected.
+#[component]
+fn MoleculeStats() -> Element {
+    let ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    // A tenth of the molecule, bounded either side: wide enough to be a
+    // region rather than noise, narrow enough to be somewhere to look.
+    let window = (p.len() / 10).clamp(50, 500);
+    let extremes = (p.len() >= 200).then(|| stats::gc_extremes(&p.seq, p.circular, window)).flatten();
+
+    rsx! {
+        h3 { "This molecule" }
+        CompositionBlock { seq: p.seq.to_vec() }
+        if let Some((lo, hi)) = extremes {
+            p { class: "muted small-text",
+                "Over {window} bp windows, the "
+                button {
+                    class: "link",
+                    onclick: move |_| ori.select(Sel::Region {
+                        start: lo.start,
+                        end: lo.end,
+                        label: "AT-richest window".into(),
+                    }),
+                    "AT-richest"
+                }
+                " is {fmt_range(lo.start, lo.end)} at GC {lo.gc * 100.0:.0}%, the "
+                button {
+                    class: "link",
+                    onclick: move |_| ori.select(Sel::Region {
+                        start: hi.start,
+                        end: hi.end,
+                        label: "GC-richest window".into(),
+                    }),
+                    "GC-richest"
+                }
+                " {fmt_range(hi.start, hi.end)} at GC {hi.gc * 100.0:.0}%."
+            }
+        }
+    }
+}
 
 /// Lines of 60 bases split into blocks of 10, GenBank-style.
 fn format_seq(seq: &[u8], first_pos: usize) -> Vec<(usize, String)> {
@@ -26,8 +130,11 @@ pub fn Details() -> Element {
     let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
     let Some(sel) = ori.selection.read().clone() else {
         return rsx! {
-            div { class: "details empty",
-                "Click a feature, cut site or ORF on the map, or drag along the DNA to select a region. Selections can be edited and annotated."
+            div { class: "details",
+                p { class: "muted",
+                    "Click a feature, cut site or ORF on the map, or drag along the DNA to select a region. Selections can be edited and annotated."
+                }
+                MoleculeStats {}
             }
         };
     };
@@ -104,6 +211,7 @@ pub fn Details() -> Element {
                     }
                 }
             }
+            CompositionBlock { seq: seq.clone() }
             if editing() {
                 EditBox {
                     key: "{key}",

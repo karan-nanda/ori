@@ -14,3 +14,4 @@ pub mod orf;
 pub mod plasmid;
 pub mod primer;
 pub mod snapgene;
+pub mod stats;
