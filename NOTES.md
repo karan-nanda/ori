@@ -38,13 +38,17 @@ Working and tested:
 - **Codon usage for eight hosts** (*E. coli*, yeast, *Pichia*, *B. subtilis*, human, CHO, Sf9,
   *Arabidopsis*), picked from a dropdown beside Domestication. It changes which silent codon wins,
   never whether a site can be cleared. See "Codon usage" below.
+- **Inferred reading frames**: a sequence with no CDS annotated — anything pasted — has its own
+  open reading frames (≥ 60 codons, either strand) read as coding, so a pasted gene is
+  domesticated silently, ranked by the host, and rescued by the model like an annotated one. The
+  card names the frames it inferred. See "Pasted sequences" below.
 - **Domestication rescue**: when nothing silent clears a site, the protein model is asked what else
   would fit and the answers are offered one at a time, each with its numbers. The offers are never
   applied in bulk — they're kept out of `Plan::seq` and `Plan::changes` entirely, so there is no
   code path that could. See "Rescue" below.
 
 Tests:
-- `cargo test -p ori-core`: 91 pass
+- `cargo test -p ori-core`: 98 pass
 - `cargo test -p ori-app --no-default-features`: 21 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -70,6 +74,11 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
      priorities would be better.
 
 Smaller loose ends:
+- The sequence view's translation track, and so the tolerance strip under it, still comes from CDS
+  features only. Domestication reads inferred reading frames (see "Pasted sequences"), the
+  sequence view doesn't, so a pasted gene has no translation row to put a strip under. Feeding
+  `domesticate::reading_frames` into `seqview` would close that, but it changes the main view for
+  every unannotated file, which is a product decision rather than a bug.
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
 - The undo history stores whole plasmid copies. That's fine for plasmids, but would get heavy for 100 kb+ sequences.
 - The notice bar under the map stays until dismissed.
@@ -120,12 +129,16 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive10.py` | domestication rescue: a site with no silent fix, and what's offered (slow, as drive9) |
 | `drive11.py` | junction shifting: two fragments sharing an overhang, and moving the join |
 | `drive12.py` | codon usage host: the same site domesticated for each of the eight organisms |
+| `drive13.py` | pasted sequences: a synthetic gene domesticated, the host, and the model (slow, as drive9) |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
 annotated over its only BsaI site, which is what leaves that site with no silent fix. Its header
 explains why a plain single CDS essentially never produces one, and
 `cargo run -p ori-core --example stuck -- samples/pBR322.gb` is the tool for finding such sites.
+`mkorf.py` builds `drive13.py`'s two pastes: a synthetic gene with one in-frame BsaI site, and the
+dead-end one, which it reads out of `STUCK_PASTE` in `ori-core/src/domesticate.rs` so the browser
+test and the unit test can't drift apart.
 
 The scripts print JSON and don't assert: read the output. Keys that are booleans or that name a
 measurement (`cw_vs_text`, `zoom`, `clear`, …) are the ones that are really being checked, so
@@ -280,6 +293,44 @@ the product's origin, so the assembled sequence comes out rotated — the same c
 numbered from a different base. And a single fragment can't be shifted at all: there is no
 neighbour to trade with, so the only way to change that overhang is to open the vector elsewhere,
 which is what `shifted` says rather than failing silently.
+
+## Pasted sequences
+
+A pasted sequence has no file around it, so nothing says where its coding sequence is — and what
+people paste into an assembly is usually a gene they have just had synthesised. Everything
+coding-aware used to read frames off CDS features alone, which made such a sequence look like a
+non-coding stretch where any base is free to change.
+
+That was a real bug, not just a missing nicety. Pasting a 456 bp synthetic gene with one BsaI
+site, Ori proposed `124 G→A`, labelled it "outside every feature", and offered it under a
+"Domesticate" button — `GGT→AGT`, Gly to Ser, through the first base of a codon. True of the
+annotation, false of the DNA.
+
+`domesticate::reading_frames` is the fix: with no CDS annotated, the sequence's own open reading
+frames of `MIN_INFERRED_AA` (60) codons or more, on either strand, are read as coding and handed
+to the planner as `Feature`s. All three places that built reading frames — `plan_with`,
+`proteins`, `residues_at` — go through it, so the silent change, the host ranking and the model's
+rescue offers all cover a paste together, rather than one of them lagging.
+
+Things to know:
+
+- **Inference runs only when nothing is annotated.** One real CDS is a statement about the
+  sequence, and guessing alongside it would be second-guessing the author.
+  `an_annotated_sequence_is_never_second_guessed` pins that.
+- **60 codons is the threshold, and it is deliberately low.** The two mistakes aren't the same
+  size: a real gene missed is a protein quietly broken by a one-click fix, while a chance ORF only
+  makes Ori cautious about bases it could have changed freely, in words the card prints. Chance
+  ones are common at this length — `drive8.py`'s insert is 500 random bases and has a 99-codon
+  frame on the reverse strand, which it now reports as `ORF 185-481 (reverse)`. Don't read that as
+  a bug; read it as the cost. Below the threshold, bare DNA still behaves like bare DNA
+  (`a_short_open_reading_frame_is_not_a_gene`).
+- **The frames are never written into the user's sequence.** They are labelled `ORF 1-456` (plus
+  `(reverse)`), they carry a `/note` saying they aren't annotated, and the card says in words that
+  the frame is Ori's own. Nothing invents a gene name, and nothing is exported.
+- **A paste can be a dead end, and then the model works on it too.** Two inferred frames over the
+  same bases leave a site with no silent way out, exactly as an overlapping annotation does, and
+  the rescue path runs unchanged: `STUCK_PASTE` in `domesticate.rs` is a gene found by search
+  where that happens, and `drive13.py` pastes it, turns the model on and applies an offer.
 
 ## Protein scoring
 

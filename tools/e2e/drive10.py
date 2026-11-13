@@ -58,26 +58,26 @@ async def main():
         # With the model off: the dead end is reported, nothing is offered, and
         # the card says what would change that.
         res["stuck_before"] = [w for w in await rows(pg, ".dom-card ul.warnings li") if "has to stay" in w]
-        res["offers_before_model"] = await pg.locator(".rescues").count()
+        res["offers_before_model"] = await pg.locator(".rescues:not(.shifts)").count()
         res["hint"] = await rows(pg, ".dom-card ~ p, .panel p.small-text")
         res["hint"] = [h for h in res["hint"] if "no silent way out" in h]
         await pg.screenshot(path=f"{OUT}/60-stuck.png", full_page=True)
 
         # Turn the model on from here, then wait for the masked passes.
         await pg.get_by_role("button", name="Score the proteins").click()
-        await pg.wait_for_selector(".rescues", timeout=420000)
+        await pg.wait_for_selector(".rescues:not(.shifts)", timeout=420000)
         # The offers are ranked as each masked position lands, so let the queue
         # drain before reading them.
         await pg.wait_for_timeout(20000)
 
-        offers = await rows(pg, ".rescues ul.warnings li")
+        offers = await rows(pg, ".rescues:not(.shifts) ul.warnings li")
         res["offers"] = offers
         res["offer_count"] = len(offers)
         # Each offer names the CDS and the mutation, and the best one is in bla:
         # ESM wants alanine at G239 far more than the glycine that's there, and
         # that is the single most useful thing it has to say about this site.
         res["all_name_a_mutation"] = all(re.search(r" (bla|orfX) [A-Z]\d+[A-Z] ", o) for o in offers)
-        res["best_is_bla"] = " bla G239A " in offers[0]
+        res["best_is_bla"] = bool(offers) and " bla G239A " in offers[0]
         res["all_have_numbers"] = all(re.search(r"[A-Z] \d+% vs [A-Z] \d+%", o) for o in offers)
         # Best first means the residue the model most expects there.
         res["ranked"] = [int(re.search(r"([A-Z]) (\d+)% vs", o).group(2)) for o in offers]

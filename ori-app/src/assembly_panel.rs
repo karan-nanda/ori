@@ -472,6 +472,18 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
         for job in jobs {
             {
                 let Job { at, staged, clean, found, plan } = job;
+                // A pasted fragment arrives as bare bases, so the frames come
+                // from the sequence itself. Named here because everything below
+                // is reasoning about a frame Ori inferred rather than one the
+                // author wrote down, and the reader is entitled to know which.
+                let inferred: Vec<String> = if domesticate::has_cds(&staged.features) {
+                    vec![]
+                } else {
+                    domesticate::reading_frames(&staged.seq, false, &staged.features)
+                        .iter()
+                        .map(|f| f.label.clone())
+                        .collect()
+                };
                 rsx! {
                     div { class: "primer-card dom-card", key: "dom-{at}-{clean.name}",
                         div { class: "primer-title",
@@ -489,6 +501,17 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
                                     "Domesticate ({plan.changes.len()} change"
                                     {if plan.changes.len() == 1 { ")" } else { "s)" }}
                                 }
+                            }
+                        }
+                        if !inferred.is_empty() {
+                            p { class: "muted small-text inferred-frames",
+                                "Nothing is annotated on this fragment, so the reading "
+                                {if inferred.len() == 1 { "frame is" } else { "frames are" }}
+                                " Ori's own: "
+                                span { class: "mono", "{inferred.join(\", \")}" }
+                                ". Changes below are judged against "
+                                {if inferred.len() == 1 { "it" } else { "those" }}
+                                ", not against an annotation — an open reading frame of {domesticate::MIN_INFERRED_AA} codons or more is read as coding, on either strand."
                             }
                         }
                         ul { class: "warnings",

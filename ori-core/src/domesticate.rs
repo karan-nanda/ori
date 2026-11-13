@@ -39,7 +39,10 @@
 //! as part of a "fix everything" button.
 //!
 //! Reading frames come from the CDS features themselves (honouring
-//! `codon_start`). A CDS whose length isn't a multiple of three has been
+//! `codon_start`), or, for a sequence with no CDS annotated at all — a pasted
+//! gene, say — from its own open reading frames; see [`reading_frames`], which
+//! is what keeps a bare sequence from being treated as non-coding. A CDS whose
+//! length isn't a multiple of three has been
 //! clipped — by [`crate::assembly::Fragment::from_region`], say — so its frame
 //! is unknowable and its bases are refused instead of guessed at.
 
@@ -368,7 +371,8 @@ pub fn plan_with(
     let mut cur = seq.to_vec();
     let mut changes = Vec::new();
     let mut unfixable = Vec::new();
-    let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq, circular)).collect();
+    let frames = reading_frames(seq, circular, features);
+    let cdss: Vec<Cds> = frames.iter().map(|f| Cds::new(f, seq, circular)).collect();
     let cx = Ctx { circular, features, cdss: &cdss, targets, frozen, host: advice.host() };
     let mut given_up: HashSet<(&str, usize, bool)> = HashSet::new();
     let mut stranded: Vec<enzymes::CutSite> = Vec::new();
@@ -429,15 +433,82 @@ pub fn plan_with(
     Plan { seq: cur, changes, unfixable }
 }
 
+/// How long, in codons, an unannotated open reading frame has to be before it
+/// is read as coding.
+///
+/// Short enough to cover the small things people paste — ubiquitin is 76
+/// residues, and plenty of pasted inserts are a single domain — which is the
+/// direction to err in. The two mistakes are not the same size: a real gene
+/// missed is a protein quietly broken by a "fix everything" button, while an
+/// open reading frame that is there by chance only makes Ori cautious about
+/// bases it could have changed freely.
+///
+/// Chance ones are *not* rare at this length. A few hundred bases of random
+/// DNA throw up a 60-codon frame often enough to see: `drive8.py`'s insert is
+/// 500 random bases and carries a 99-codon one on the reverse strand. So the
+/// inference is announced in the UI rather than assumed, and it is the reason
+/// those frames are labelled `ORF 185-481` instead of being given a name.
+pub const MIN_INFERRED_AA: usize = 60;
+
+/// Is there an annotated reading frame here at all?
+pub fn has_cds(features: &[Feature]) -> bool {
+    features.iter().any(|f| f.kind == "CDS")
+}
+
+/// The reading frames to plan against: the annotated CDSs, or, for a sequence
+/// that has none, the open reading frames long enough to be genes.
+///
+/// A pasted sequence is the case this exists for. It arrives as bare bases
+/// with no file around it, and yet what people paste into an assembly is
+/// usually a gene they have just had synthesised. Reading frames off the
+/// annotation alone leaves such a sequence looking like a non-coding stretch
+/// where any base may be changed freely — so the planner would happily mutate
+/// a type IIS site away through the middle of a codon and call it "outside
+/// every feature", which is true of the annotation and false of the DNA.
+///
+/// Inference runs only when nothing is annotated: one real CDS is a statement
+/// about the sequence, and guessing alongside it would be second-guessing the
+/// author. Both strands are considered, because a pasted fragment can perfectly
+/// well be the reverse complement of the gene.
+///
+/// The frames come back as [`Feature`]s so they travel through the planner the
+/// way annotated ones do, and they are labelled `ORF 124-480` rather than given
+/// a gene name: these are inferred, and everything the planner says about them
+/// repeats the label, so the reader can see which they are.
+pub fn reading_frames(seq: &[u8], circular: bool, features: &[Feature]) -> Vec<Feature> {
+    if has_cds(features) {
+        return features.iter().filter(|f| f.kind == "CDS").cloned().collect();
+    }
+    crate::orf::find_orfs(seq, circular, MIN_INFERRED_AA)
+        .into_iter()
+        .map(|o| Feature {
+            kind: "CDS".into(),
+            label: format!(
+                "ORF {}-{}{}",
+                o.start + 1,
+                o.end,
+                if o.strand == Strand::Reverse { " (reverse)" } else { "" }
+            ),
+            start: o.start,
+            end: o.end,
+            strand: o.strand,
+            qualifiers: vec![("note".into(), "open reading frame, not annotated".into())],
+        })
+        .collect()
+}
+
 /// The distinct proteins of the CDSs in `features`, as [`Tolerance`] keys.
 ///
 /// This is what a caller scores: ask for these, and a lookup built from the
 /// answers will line up with what the planner asks about. A CDS whose frame
 /// can't be trusted — a clipped one — contributes nothing, since nothing will
 /// ever be offered inside it.
+///
+/// Unannotated sequences are covered too, via [`reading_frames`], so a pasted
+/// gene is scored like any other.
 pub fn proteins(seq: &[u8], circular: bool, features: &[Feature]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for f in features.iter().filter(|f| f.kind == "CDS") {
+    for f in reading_frames(seq, circular, features).iter() {
         let p = Cds::new(f, seq, circular).protein;
         if !p.is_empty() && !out.contains(&p) {
             out.push(p);
@@ -463,7 +534,8 @@ pub fn residues_at(
     if n == 0 {
         return vec![];
     }
-    let cdss: Vec<Cds> = features.iter().filter(|f| f.kind == "CDS").map(|f| Cds::new(f, seq, circular)).collect();
+    let frames = reading_frames(seq, circular, features);
+    let cdss: Vec<Cds> = frames.iter().map(|f| Cds::new(f, seq, circular)).collect();
     let mut out: Vec<(String, usize)> = Vec::new();
     for off in 0..len {
         let pos = (start + off) % n;
@@ -506,8 +578,12 @@ struct Ctx<'a> {
 /// change collapse into a single sentence, while the model's findings are each
 /// worth their own clause.
 enum No {
-    /// It would change this residue — "G239 of bla".
-    Residue(String),
+    /// It would change these residues — ["G239 of bla"], or one entry per gene
+    /// where the base falls in two frames at once. Kept as a list rather than a
+    /// phrase so [`Refusals`] can dedupe residue by residue: with two reading
+    /// frames over the same bases, phrases would repeat the same residue in
+    /// every combination it appears in.
+    Residue(Vec<String>),
     /// Anything else, already a phrase.
     Other(String),
 }
@@ -521,12 +597,19 @@ struct Refusals {
 
 impl Refusals {
     fn add(&mut self, no: No) {
-        let (list, text) = match no {
-            No::Residue(t) => (&mut self.residues, t),
-            No::Other(t) => (&mut self.other, t),
-        };
-        if !list.contains(&text) {
-            list.push(text);
+        match no {
+            No::Residue(names) => {
+                for t in names {
+                    if !self.residues.contains(&t) {
+                        self.residues.push(t);
+                    }
+                }
+            }
+            No::Other(t) => {
+                if !self.other.contains(&t) {
+                    self.other.push(t);
+                }
+            }
         }
     }
 
@@ -542,15 +625,6 @@ impl Refusals {
         }
         parts.extend(self.other.iter().cloned());
         parts.join("; ")
-    }
-}
-
-/// "a", "a and b", "a, b and c".
-fn join_and(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -753,7 +827,7 @@ fn classify(
         [one] => return offer(one, tol),
         // Two overlapping genes rewritten by one base is not a trade-off to
         // put in a list, so each residue is simply recorded as out of reach.
-        many => return Err(No::Residue(join_and(&many.iter().map(Altered::describe).collect::<Vec<_>>()))),
+        many => return Err(No::Residue(many.iter().map(Altered::describe).collect())),
     }
 
     Ok(coding.unwrap_or_else(|| Reason::Neutral {
@@ -793,7 +867,7 @@ fn offer(a: &Altered, tol: Option<&dyn Tolerance>) -> Result<Reason, No> {
     // Without a model this is simply off limits, and the refusal is the one
     // that reaches the user as the site's reason for staying.
     let at = format!("{}{} of {}", was as char, codon + 1, c.label);
-    let Some(tol) = tol else { return Err(No::Residue(at)) };
+    let Some(tol) = tol else { return Err(No::Residue(vec![at])) };
 
     // Inside the rescue pass the refusals are the model's own findings, so they
     // stand on their own and are reported alongside the site's reason rather
@@ -1457,6 +1531,182 @@ mod tests {
         assert!(s.contains("G2S"), "{s}");
         // An offer must never appear in the list of changes made.
         assert!(!s.contains("4 G→A\tBsaI"), "{s}");
+    }
+
+    /// What someone pastes: a synthetic gene, bare bases, no annotation.
+    /// ATG, ordinary codons, one BsaI site in frame on a Gly-Leu pair, a stop.
+    /// Mirrored by `tools/e2e/mkorf.py`, which pastes the same thing into the
+    /// browser.
+    fn pasted_gene() -> Vec<u8> {
+        const FILLER: [&[u8]; 12] = [
+            b"GCT", b"AAG", b"ACC", b"GTT", b"CAT", b"TCT", b"GAA", b"ATC", b"CCA", b"TTG", b"AAC",
+            b"CAA",
+        ];
+        let mut codons: Vec<&[u8]> = (0..150).map(|i| FILLER[i % FILLER.len()]).collect();
+        codons[40] = b"GGT";
+        codons[41] = b"CTC";
+        let mut seq = b"ATG".to_vec();
+        seq.extend(codons.concat());
+        seq.extend(b"TAA");
+        assert_eq!(sites(&seq, false, &[bsai()]).len(), 1);
+        seq
+    }
+
+    /// A pasteable gene whose BsaI site has *no* silent way out, found by
+    /// search (the second reading frame over the same bases is what does it —
+    /// a wobble in one frame is a first or second position in the other).
+    ///
+    /// Read by `tools/e2e/mkorf.py`, which pastes this very string into the
+    /// browser, so the fixture has one home.
+    const STUCK_PASTE: &str = "ATGGACCAGGTGGAGCGCTTACTGATGATACGTGGCGCCGATCCAATCCACAATGGTGGCCTTATGTATCCCTATGTGTCAAAAGCACTGGGCACCGTTGCAAACGGTTACCCATCAGTCTCTGGTGACAGACATATCACATCACACCGACCGAAAAAGGGCCTTACAATCCGGGAAACTCTGTTGGCAGGCACAGGCTTTTCCGTCGATCGTGGTCTCGCCAGCAAGTTTAAAATAGCGGAACATCTAGTCCCGGTTGAATCTTGGGGCACGCTCCTAGCATACGCAACCCGGTCCTCCCCGGAGATGGGAATATCACCAACACCCGTTTCGACACATGCGGGAACCCTTGCAAACACAAATCCCCGGTCCAACGCACAGCCGACGCTACCCTGCTGGGCGTGCTTAAAAAGCCTGATCTCTTCCAGAGTGTATGAGTACGGATTAGATTCCTAA";
+
+    #[test]
+    fn a_pasted_gene_with_no_silent_fix_is_a_dead_end_not_a_mangling() {
+        // Two inferred frames over the same bases, so every silent change in
+        // one alters the protein in the other. Before frames were inferred at
+        // all, this site was "cleared" by a change through a codon.
+        let seq = STUCK_PASTE.as_bytes().to_vec();
+        assert_eq!(sites(&seq, false, &[bsai()]).len(), 1);
+        assert!(reading_frames(&seq, false, &[]).len() >= 2);
+
+        let p = plan(&seq, false, &[], &[bsai()], &[]);
+        assert!(p.changes.is_empty(), "{:?}", p.changes);
+        assert_eq!(p.seq, seq, "a dead end must leave the sequence alone");
+        assert_eq!(p.unfixable.len(), 1);
+        assert!(p.unfixable[0].reason.contains("ORF"), "{}", p.unfixable[0].reason);
+        // Each residue once. Two frames over the same bases is where the
+        // refusal sentence used to repeat itself, because the refusals were
+        // deduped as whole phrases: "G72 of ORF 1-456, G72 of ORF 1-456 and
+        // V55 of ORF 53-238, V55 of ORF 53-238, …".
+        let why = &p.unfixable[0].reason;
+        for r in ["G72", "L73", "V55", "S56"] {
+            assert_eq!(why.matches(r).count(), 1, "{r} repeats in: {why}");
+        }
+
+        // And with a model to ask, the dead end becomes a choice — the same
+        // path drive10 walks for an annotated plasmid.
+        // A model with no strong view: every residue it is asked about is one
+        // it finds several things plausible at, which is when a substitution
+        // is worth offering at all.
+        let tol = |_: &str, _: usize| {
+            Some(residue(0.2, &[(b'A', 0.2), (b'G', 0.2), (b'S', 0.2), (b'V', 0.2), (b'R', 0.2)]))
+        };
+        let p = plan_with(&seq, false, &[], &[bsai()], &[], Advice { tolerance: Some(&tol), ..Default::default() });
+        let offers = &p.unfixable[0].rescues;
+        assert!(!offers.is_empty(), "nothing offered for a pasted gene: {:?}", p.unfixable[0].reason);
+        assert!(offers.iter().all(|c| c.reason.changes_protein()));
+        // An offer is never applied on its own, pasted or not.
+        assert!(p.changes.is_empty() && p.seq == seq);
+        let fixed = p.with(&offers[0]);
+        assert!(sites(&fixed, false, &[bsai()]).is_empty());
+    }
+
+    #[test]
+    fn a_pasted_gene_keeps_its_protein() {
+        // The bug this exists for: with frames read off the annotation alone,
+        // a bare gene looks like a non-coding stretch, and the fix for its
+        // BsaI site went through the first base of a codon — Gly to Ser, in a
+        // change the "Domesticate" button applied and labelled "outside every
+        // feature".
+        let seq = pasted_gene();
+        let p = plan(&seq, false, &[], &[bsai()], &[]);
+        assert!(p.is_clean() && p.changes.len() == 1, "{p:?}");
+        assert!(sites(&p.seq, false, &[bsai()]).is_empty());
+        assert_eq!(dna::translate(&p.seq), dna::translate(&seq));
+
+        // And it says which frame it reasoned about, by a name that can't be
+        // mistaken for an annotation.
+        let Reason::Silent { cds, aa, .. } = &p.changes[0].reason else { panic!("{:?}", p.changes[0]) };
+        assert!(cds.starts_with("ORF "), "{cds}");
+        assert!(*aa == b'G' || *aa == b'L', "{}", *aa as char);
+    }
+
+    #[test]
+    fn a_pasted_gene_reads_on_either_strand() {
+        // A fragment can perfectly well arrive as the reverse complement of
+        // the gene, and nothing about that makes its codons safe to break.
+        let seq = dna::revcomp(&pasted_gene());
+        let p = plan(&seq, false, &[], &[bsai()], &[]);
+        assert!(p.is_clean() && p.changes.len() == 1, "{p:?}");
+        assert!(sites(&p.seq, false, &[bsai()]).is_empty());
+        assert_eq!(dna::translate(&dna::revcomp(&p.seq)), dna::translate(&dna::revcomp(&seq)));
+        let Reason::Silent { cds, .. } = &p.changes[0].reason else { panic!("{:?}", p.changes[0]) };
+        assert!(cds.contains("(reverse)"), "{cds}");
+    }
+
+    #[test]
+    fn the_host_reaches_a_pasted_gene_too() {
+        // Inferring the frame is what makes the host picker mean anything for
+        // a pasted sequence: before, every host got the same answer, because
+        // no change was being ranked as a synonym of anything.
+        let seq = pasted_gene();
+        let pick = |host: &'static Host| {
+            let advice = Advice { host: Some(host), ..Default::default() };
+            let p = plan_with(&seq, false, &[], &[bsai()], &[], advice);
+            assert_eq!(dna::translate(&p.seq), dna::translate(&seq));
+            let Reason::Silent { to, .. } = &p.changes[0].reason else { panic!() };
+            show(to)
+        };
+        let (ec, at) = (Host::ecoli(), Host::by_name("Arabidopsis").unwrap());
+        let (a, b) = (pick(ec), pick(at));
+        assert_ne!(a, b, "the host made no difference to a pasted gene");
+        assert!(ec.codon_usage(a.as_bytes()) > ec.codon_usage(b.as_bytes()));
+        assert!(at.codon_usage(b.as_bytes()) > at.codon_usage(a.as_bytes()));
+    }
+
+    #[test]
+    fn the_model_is_offered_a_pasted_gene_to_score() {
+        // The rescue path needs two things from an unannotated sequence: a
+        // protein to score, and the residues one site turns on. Both came back
+        // empty before, so a pasted gene could never be rescued.
+        let seq = pasted_gene();
+        let ps = proteins(&seq, false, &[]);
+        assert_eq!(ps.len(), 1, "{ps:?}");
+        assert!(ps[0].starts_with("MAKTVHSEIPLNQ"), "{}", ps[0]);
+        assert!(!ps[0].contains('*'), "the stop is not part of the protein");
+
+        let site = sites(&seq, false, &[bsai()])[0].site_start;
+        let at = residues_at(&seq, false, &[], site, 6);
+        assert!(!at.is_empty());
+        assert!(at.iter().all(|(p, _)| *p == ps[0]));
+        // The ATG is residue 0, so the fixture's 41st filler codon is 41.
+        let mut idx: Vec<usize> = at.iter().map(|(_, i)| *i).collect();
+        idx.sort();
+        assert_eq!(idx, vec![41, 42]);
+    }
+
+    #[test]
+    fn an_annotated_sequence_is_never_second_guessed() {
+        // One real CDS is a statement about the sequence. Ori reads frames off
+        // it and does not go looking for others, even where an ORF plainly
+        // runs through the same bases on the other strand.
+        let seq = pasted_gene();
+        let f = vec![cds("mine", 0, 60, Strand::Forward)];
+        let frames = reading_frames(&seq, false, &f);
+        assert_eq!(frames, f);
+        // And with nothing annotated, the inferred frames say what they are.
+        let inferred = reading_frames(&seq, false, &[]);
+        assert!(!inferred.is_empty());
+        assert!(inferred.iter().all(|x| x.kind == "CDS" && x.label.starts_with("ORF ")));
+        assert!(inferred.iter().all(|x| x.qualifiers.iter().any(|(k, v)| k == "note" && v.contains("not annotated"))));
+        assert!(has_cds(&f) && !has_cds(&[]));
+    }
+
+    #[test]
+    fn a_short_open_reading_frame_is_not_a_gene() {
+        // Bare DNA has to keep behaving like bare DNA: a stretch of junk with
+        // an ATG in it is not a coding sequence, and treating every chance ORF
+        // as one would refuse changes that are perfectly free to make.
+        let mut seq = dna_seq(400, 7);
+        // A real but short frame — 20 codons — right over the site.
+        let orf: Vec<u8> = [&b"ATG"[..], &b"GCT".repeat(19)[..], &b"TAA"[..]].concat();
+        seq.splice(80..80 + orf.len(), orf);
+        seq.splice(100..106, *b"GGTCTC");
+        assert!(reading_frames(&seq, false, &[]).iter().all(|f| region_len(seq.len(), false, f.start, f.end) >= 3 * MIN_INFERRED_AA));
+
+        let p = plan(&seq, false, &[], &[bsai()], &[]);
+        assert!(p.is_clean() && p.changes.len() == 1, "{p:?}");
+        assert!(sites(&p.seq, false, &[bsai()]).is_empty());
     }
 
     #[test]
