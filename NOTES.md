@@ -1,6 +1,6 @@
 # Where to pick up
 
-Last updated: 2026-11-12
+Last updated: 2026-11-13
 
 ## State right now
 
@@ -27,9 +27,12 @@ Working and tested:
 - **SnapGene `.dna` import**: features (including ones through the origin), the description, and
   the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
   GenBank and FASTA.
-- **Protein tolerance strip**: an opt-in track under the CDS translations in the sequence view
-  showing which residues evolution has held fixed. Off until the user clicks it, because the
-  first use downloads ~37 MB of model. See "Protein scoring" below.
+- **Protein tolerance strip**: an opt-in track under the translations in the sequence view
+  showing which residues evolution has held fixed — under the inferred frames of an unannotated
+  sequence as much as under annotated CDSs. Off until the user clicks it, because the first use
+  downloads ~37 MB of model. See "Protein scoring" below.
+- **Home**: the wordmark and a `⌂` button both go back to the start screen, confirming first if
+  there are unsaved edits. Staged assembly fragments survive it on purpose.
 - **Domestication**: with Golden Gate chosen, any staged fragment holding an internal site of the
   chosen enzyme gets a one-click fix that mutates the site away. Inside a CDS the change is always
   silent and picks the synonymous codon the chosen host reads most often; elsewhere it's reported
@@ -49,7 +52,7 @@ Working and tested:
 
 Tests:
 - `cargo test -p ori-core`: 98 pass
-- `cargo test -p ori-app --no-default-features`: 21 pass
+- `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
@@ -74,11 +77,6 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
      priorities would be better.
 
 Smaller loose ends:
-- The sequence view's translation track, and so the tolerance strip under it, still comes from CDS
-  features only. Domestication reads inferred reading frames (see "Pasted sequences"), the
-  sequence view doesn't, so a pasted gene has no translation row to put a strip under. Feeding
-  `domesticate::reading_frames` into `seqview` would close that, but it changes the main view for
-  every unannotated file, which is a product decision rather than a bug.
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
 - The undo history stores whole plasmid copies. That's fine for plasmids, but would get heavy for 100 kb+ sequences.
 - The notice bar under the map stays until dismissed.
@@ -130,6 +128,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive11.py` | junction shifting: two fragments sharing an overhang, and moving the join |
 | `drive12.py` | codon usage host: the same site domesticated for each of the eight organisms |
 | `drive13.py` | pasted sequences: a synthetic gene domesticated, the host, and the model (slow, as drive9) |
+| `drive14.py` | the conserved strip on a pasted gene, and the two ways home (slow, as drive9) |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -327,6 +326,12 @@ Things to know:
 - **The frames are never written into the user's sequence.** They are labelled `ORF 1-456` (plus
   `(reverse)`), they carry a `/note` saying they aren't annotated, and the card says in words that
   the frame is Ori's own. Nothing invents a gene name, and nothing is exported.
+- **The sequence view translates them too, so the strip has something to hang on.** Without this
+  a pasted gene had no translation row at all, and "Show which residues are conserved" drew
+  nothing whatever — the thing the model is for was invisible on exactly the sequences people
+  paste. The lines are drawn in the ORF colour, not the CDS blue, and they are keyed by
+  `Sel::Orf`, so the same frame highlights in the map, the ORF list and the strip, and the
+  details panel translates it. `seqview::inferred_frames` is the one place that decides.
 - **A paste can be a dead end, and then the model works on it too.** Two inferred frames over the
   same bases leave a site with no silent way out, exactly as an overlapping annotation does, and
   the rescue path runs unchanged: `STUCK_PASTE` in `domesticate.rs` is a gene found by search

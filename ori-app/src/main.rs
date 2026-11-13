@@ -191,6 +191,47 @@ impl Ori {
         self.doc.set(d + 1);
     }
 
+    /// Back to the start screen.
+    ///
+    /// Unsaved edits are confirmed first, for the same reason closing the tab
+    /// is (see [`Ori::set_dirty`]): going home drops the edited sequence and
+    /// the undo history with it, and a misplaced click on the wordmark
+    /// shouldn't be able to throw away an afternoon's work.
+    ///
+    /// Staged assembly fragments are deliberately kept. They already survive
+    /// opening another file — that's how a fragment from one plasmid gets
+    /// combined with the next — and coming back to the start screen to open
+    /// the other half of an assembly is exactly that journey.
+    pub fn home(self) {
+        if !*self.dirty.peek() {
+            self.close();
+            return;
+        }
+        spawn(async move {
+            let ask = "return window.confirm('Leave this sequence? Unsaved edits will be lost.');";
+            if document::eval(ask).join::<bool>().await.unwrap_or(false) {
+                self.close();
+            }
+        });
+    }
+
+    fn close(mut self) {
+        self.plasmid.set(None);
+        self.selection.set(None);
+        self.hover.set(None);
+        self.digest_set.set(vec![]);
+        self.primer_query.set(String::new());
+        self.saved_primers.set(vec![]);
+        self.error.set(None);
+        self.notice.set(None);
+        self.undo.set(vec![]);
+        self.redo.set(vec![]);
+        // Clears the beforeunload guard too: there is nothing left to lose.
+        self.set_dirty(false);
+        let d = *self.doc.peek();
+        self.doc.set(d + 1);
+    }
+
     pub fn select(mut self, s: Sel) {
         self.selection.set(Some(s));
     }
@@ -563,9 +604,22 @@ fn Header() -> Element {
     let (can_undo, can_redo, dirty) = (!ori.undo.read().is_empty(), !ori.redo.read().is_empty(), *ori.dirty.read());
     rsx! {
         header { class: "topbar",
-            div { class: "brand",
-                span { class: "logo", "◯" }
-                span { "Ori" }
+            // The wordmark is the way home, the way it is on most sites. On the
+            // start screen it is already home, so it stays a plain heading
+            // rather than a button that does nothing.
+            if loaded {
+                button {
+                    class: "brand",
+                    title: "Home — back to the start screen",
+                    onclick: move |_| ori.home(),
+                    span { class: "logo", "◯" }
+                    span { "Ori" }
+                }
+            } else {
+                div { class: "brand",
+                    span { class: "logo", "◯" }
+                    span { "Ori" }
+                }
             }
             if let Some((name, len, topo, gc)) = info {
                 div { class: "seqinfo",
@@ -580,6 +634,13 @@ fn Header() -> Element {
             }
             div { class: "actions",
                 if loaded {
+                    button {
+                        class: "ghost icon",
+                        title: "Home — back to the start screen",
+                        "aria-label": "Home",
+                        onclick: move |_| ori.home(),
+                        "⌂"
+                    }
                     div { class: "btn-group",
                         button {
                             class: "ghost icon",

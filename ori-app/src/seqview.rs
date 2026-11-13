@@ -9,7 +9,9 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use ori_core::domesticate;
 use ori_core::dna;
+use ori_core::orf::Orf;
 use ori_core::plasmid::{Plasmid, Strand};
 
 use crate::protein::{MODEL_MB, ScoreMap, Scores, Status, constraint_color, constraint_word, use_protein};
@@ -37,7 +39,9 @@ pub struct Bar {
 pub struct AaLine {
     /// One char per column: amino acid under the middle base of its codon, else space.
     pub text: String,
-    pub feature: usize,
+    /// What clicking the line selects: the annotated CDS, or the open reading
+    /// frame it was read from when nothing was annotated.
+    pub sel: Sel,
     pub color: &'static str,
     /// Per-codon constraint blocks, when the protein model has scored this CDS.
     pub strip: Vec<StripCell>,
@@ -111,19 +115,68 @@ pub fn protein_key(p: &Plasmid, f: &ori_core::plasmid::Feature) -> String {
     dna::translate(&p.feature_seq(f)).trim_end_matches('*').to_string()
 }
 
-/// The distinct proteins of the visible CDSs, in the order they appear.
+/// The reading frames Ori infers for a sequence with nothing annotated on it —
+/// anything pasted. Empty for a sequence that has a CDS of its own.
+///
+/// The same frames `domesticate` plans against, so the strip shows exactly the
+/// residues the Assembly tab reasons about, and they are translated here
+/// because otherwise an unannotated sequence has no translation row at all, and
+/// so nowhere to hang the conserved/variable strip: "show which residues are
+/// conserved" did nothing whatever on a pasted gene.
+pub fn inferred_frames(p: &Plasmid) -> Vec<ori_core::plasmid::Feature> {
+    if domesticate::has_cds(&p.features) {
+        return vec![];
+    }
+    domesticate::reading_frames(&p.seq, p.circular, &p.features)
+}
+
+/// An inferred frame as a selection, which is the ORF the map and the ORF list
+/// already know — so the same frame highlights in all three places, and the
+/// details panel translates it.
+fn frame_sel(p: &Plasmid, f: &ori_core::plasmid::Feature) -> Sel {
+    // `aa_len` counted the way `orf::find_orfs` counts it — codons less the
+    // stop — so the key matches the ORF the map and the list already hold.
+    let len = p.region_len(f.start, f.end);
+    Sel::Orf(Orf { start: f.start, end: f.end, strand: f.strand, aa_len: (len / 3).saturating_sub(1) })
+}
+
+/// The distinct proteins of the visible CDSs and of any inferred frames, in
+/// the order they appear. This is what gets scored.
 pub fn cds_proteins(p: &Plasmid, vis: &[usize]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for &i in vis {
-        if p.features[i].kind != "CDS" {
-            continue;
-        }
-        let s = protein_key(p, &p.features[i]);
+    let mut push = |s: String| {
         if !s.is_empty() && !out.contains(&s) {
             out.push(s);
         }
+    };
+    for &i in vis {
+        if p.features[i].kind == "CDS" {
+            push(protein_key(p, &p.features[i]));
+        }
+    }
+    for f in inferred_frames(p) {
+        push(protein_key(p, &f));
     }
     out
+}
+
+/// How the map draws an ORF, reused for an inferred frame's translation so the
+/// two read as the same thing.
+const ORF_COLOR: &str = "#8b8fb0";
+
+/// One frame being translated under the bases, whether annotated or inferred.
+struct Frame<'a> {
+    sel: Sel,
+    /// Amino acids, stop included — indexed by codon number.
+    prot: Vec<u8>,
+    scores: Option<&'a Scores>,
+    color: &'static str,
+    /// Linear stretches, split at the origin if it wraps.
+    pieces: Vec<(usize, usize)>,
+    start: usize,
+    /// Exclusive, with 0 read as the full length.
+    end: usize,
+    strand: Strand,
 }
 
 /// Wrap the plasmid into rows of `width` bases.
@@ -146,13 +199,24 @@ pub fn layout(
             (i, pieces(f.start, f.end, n, p.circular))
         })
         .collect();
-    let proteins: Vec<(usize, Vec<u8>, Option<&Scores>)> = vis
+    // Every frame to translate: the visible CDSs, then — for a sequence with
+    // no CDS at all — the frames inferred from the DNA itself, drawn in the
+    // ORF colour so they don't read as something the author annotated.
+    let inferred = inferred_frames(p);
+    let frames: Vec<Frame> = vis
         .iter()
         .filter(|&&i| p.features[i].kind == "CDS")
-        .map(|&i| {
-            let f = &p.features[i];
-            let sc = scores.get(&protein_key(p, f));
-            (i, dna::translate(&p.feature_seq(f)).into_bytes(), sc)
+        .map(|&i| (Sel::Feature(i), &p.features[i], feature_color("CDS")))
+        .chain(inferred.iter().map(|f| (frame_sel(p, f), f, ORF_COLOR)))
+        .map(|(sel, f, color)| Frame {
+            sel,
+            prot: dna::translate(&p.feature_seq(f)).into_bytes(),
+            scores: scores.get(&protein_key(p, f)),
+            color,
+            pieces: pieces(f.start, f.end, n, p.circular),
+            start: f.start,
+            end: if f.end == 0 { n } else { f.end },
+            strand: f.strand,
         })
         .collect();
     let mut cuts: Vec<(usize, &'static str, usize, bool)> = sites
@@ -214,17 +278,16 @@ pub fn layout(
 
             // Translations: each amino acid under the middle base of its codon.
             let mut aa = vec![];
-            for (i, prot, sc) in &proteins {
-                let f = &p.features[*i];
-                let fe = if f.end == 0 { n } else { f.end };
+            for fr in &frames {
+                let (prot, sc) = (&fr.prot, fr.scores);
                 let mut buf = vec![b' '; r1 - r0];
                 let mut strip = vec![];
                 let mut any = false;
-                for &(a, b) in feats.iter().find(|(j, _)| j == i).map(|(_, ps)| ps).into_iter().flatten() {
+                for &(a, b) in fr.pieces.iter() {
                     for pos in a.max(r0)..b.min(r1) {
-                        let off = match f.strand {
-                            Strand::Reverse => (fe - 1 + n - pos) % n,
-                            _ => (pos + n - f.start) % n,
+                        let off = match fr.strand {
+                            Strand::Reverse => (fr.end - 1 + n - pos) % n,
+                            _ => (pos + n - fr.start) % n,
                         };
                         if off % 3 != 1 {
                             continue;
@@ -260,8 +323,8 @@ pub fn layout(
                 if any {
                     aa.push(AaLine {
                         text: String::from_utf8(buf).unwrap_or_default(),
-                        feature: *i,
-                        color: feature_color(&f.kind),
+                        sel: fr.sel.clone(),
+                        color: fr.color,
                         strip,
                     });
                 }
@@ -559,16 +622,22 @@ fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>) -> Element {
                 for line in row.aa.iter().cloned() {
                     div {
                         class: "aa",
-                        "data-key": sel_key(&Sel::Feature(line.feature)),
+                        "data-key": sel_key(&line.sel),
                         style: "color: {line.color}",
-                        onclick: move |_| pick(Sel::Feature(line.feature)),
+                        onclick: {
+                            let sel = line.sel.clone();
+                            move |_| pick(sel.clone())
+                        },
                         "{line.text}"
                     }
                     if !line.strip.is_empty() {
                         div {
                             class: "aa-strip",
-                            "data-key": sel_key(&Sel::Feature(line.feature)),
-                            onclick: move |_| pick(Sel::Feature(line.feature)),
+                            "data-key": sel_key(&line.sel),
+                            onclick: {
+                                let sel = line.sel.clone();
+                                move |_| pick(sel.clone())
+                            },
                             for cell in line.strip.iter() {
                                 div {
                                     class: "aa-cell",
@@ -653,6 +722,56 @@ mod tests {
         let rows = layout(&p, 20, &[0], &vec![], 0, &Default::default());
         assert_eq!(rows[0].aa[0].text, "  *  A  M  ");
         assert_eq!(rows[0].bars[0].tip, Some(Strand::Reverse));
+    }
+
+    /// ATG, 70 ordinary codons, a stop: long enough to be read as a frame.
+    fn pasted_gene() -> String {
+        format!("ATG{}TAA", "GCTAAGACCGTTCATTCTGAAATCCCATTGAACCAA".repeat(7))
+    }
+
+    #[test]
+    fn a_pasted_sequence_gets_its_frame_translated() {
+        // The complaint this answers: with no CDS annotated there was no
+        // translation row at all, so "show which residues are conserved" had
+        // nothing to draw on and a pasted gene showed nothing whatever.
+        let p = plasmid(&pasted_gene(), false, vec![]);
+        let rows = layout(&p, 30, &[], &vec![], 0, &Default::default());
+        let line = &rows[0].aa[0];
+        // The frame starts at base 0, so each letter sits one column in, under
+        // the middle base of its codon.
+        assert!(line.text.starts_with(" M  A  K"), "{:?}", line.text);
+        // Drawn as an ORF, not as something the author annotated, and clicking
+        // it selects the ORF the map and the ORF list already know.
+        assert_eq!(line.color, ORF_COLOR);
+        let Sel::Orf(o) = &line.sel else { panic!("{:?}", line.sel) };
+        // 85 residues plus the stop, and `aa_len` counted the way
+        // `orf::find_orfs` counts it, so the key is the very same ORF.
+        assert_eq!((o.start, o.end, o.aa_len), (0, p.len(), 85));
+        assert_eq!(
+            ori_core::orf::find_orfs(&p.seq, false, 60).first().map(|o| o.aa_len),
+            Some(85)
+        );
+        assert_eq!(sel_key(&line.sel), format!("o0-{}-f", p.len()));
+    }
+
+    #[test]
+    fn an_annotated_sequence_keeps_exactly_its_own_frames() {
+        // One CDS, so nothing is inferred beside it — not even over the rest
+        // of a sequence that is one long open reading frame.
+        let gene = pasted_gene();
+        let p = plasmid(&gene, false, vec![feat("CDS", 0, 9, Strand::Forward)]);
+        let rows = layout(&p, 30, &[0], &vec![], 0, &Default::default());
+        assert_eq!(rows[0].aa.len(), 1);
+        assert_eq!(rows[0].aa[0].sel, Sel::Feature(0));
+        assert_eq!(rows[0].aa[0].color, feature_color("CDS"));
+        assert!(inferred_frames(&p).is_empty());
+    }
+
+    #[test]
+    fn short_bare_dna_is_still_bare() {
+        let p = plasmid("CATGGCCTAAC", false, vec![]);
+        assert!(inferred_frames(&p).is_empty());
+        assert!(layout(&p, 20, &[], &vec![], 0, &Default::default())[0].aa.is_empty());
     }
 
     #[test]
