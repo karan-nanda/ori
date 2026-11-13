@@ -1080,6 +1080,7 @@ fn MapLayer(geo: Memo<Option<Rc<Geometry>>>) -> Element {
         g { class: "map-layer",
             path { class: "select-ring", fill_rule: "evenodd", d: "{band}" }
             SelectionWedge { frame: g.frame, fwd_edge: g.fwd_edge, rev_edge: g.rev_edge }
+            FindMarks { frame: g.frame }
             match g.frame {
                 Frame::Circular => rsx! {
                     circle { class: "backbone", cx: "{CX}", cy: "{CY}", r: "{R}" }
@@ -1179,6 +1180,68 @@ fn SelectionWedge(frame: Frame, fwd_edge: f64, rev_edge: f64) -> Element {
     rsx! {
         for d in parts {
             path { class, d: "{d}" }
+        }
+    }
+}
+
+/// Most Find hits to mark on the map. The same ceiling the hit list uses: past
+/// a couple of hundred the map is a band of accent colour and says nothing.
+const MAX_MARKS: usize = 200;
+
+/// Every Find hit, marked on the DNA.
+///
+/// The hits change on every keystroke, so this sits beside [`SelectionWedge`]
+/// rather than in the memoized geometry — the thing the memo exists to avoid
+/// re-running. Selecting a hit highlights one; this is the answer to "where is
+/// this motif?", which is a question about all of them at once.
+#[component]
+fn FindMarks(frame: Frame) -> Element {
+    let ori = use_ori();
+    let view = use_context::<View>();
+    let hits = ori.find_hits.read().clone();
+    let Some(p) = ori.plasmid.peek().clone() else { return rsx! {} };
+    if hits.is_empty() {
+        return rsx! {};
+    }
+    let n = p.len() as f64;
+    let label = {
+        let needle = crate::find_needle(&ori.find_query.read(), *ori.find_protein.read());
+        format!("{} match", String::from_utf8_lossy(&needle))
+    };
+
+    // A six-base motif is a thousandth of a plasmid, so each mark needs a
+    // floor to be visible at all — the same trick the selection wedge uses.
+    let mut marks: Vec<(String, usize, usize)> = Vec::new();
+    for h in hits.iter().take(MAX_MARKS) {
+        for sp in pieces(&p, frame, h.start, h.end) {
+            let d = match frame {
+                Frame::Circular => {
+                    let a0 = ang(sp.0, n);
+                    arc_shape(a0, ang(sp.1, n).max(a0 + 0.005), R, 19.0, Strand::None)
+                }
+                Frame::Linear => {
+                    let x0 = x_of(sp.0, n);
+                    bar_shape(x0, x_of(sp.1, n).max(x0 + 1.4), LY, 19.0, Strand::None)
+                }
+            };
+            marks.push((d, h.start, h.end));
+        }
+    }
+
+    rsx! {
+        for (d , start , end) in marks {
+            path {
+                class: "find-mark",
+                d: "{d}",
+                onclick: {
+                    let label = label.clone();
+                    move |_| {
+                        if !*view.panned.peek() {
+                            ori.select(Sel::Region { start, end, label: label.clone() });
+                        }
+                    }
+                },
+            }
         }
     }
 }
