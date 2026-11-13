@@ -6,8 +6,8 @@ use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::primer::{self, TmConditions};
 
 use crate::{
-    EnzymeFilter, Hover, Sel, Tab, sel_key, copy_to_clipboard, feature_color, fmt_range, gel, resolve, strand_symbol, use_ori,
-    visible_features,
+    EnzymeFilter, Hover, MIN_FIND_AA, MIN_FIND_DNA, Sel, Tab, sel_key, copy_to_clipboard, feature_color, find_needle,
+    fmt_range, gel, resolve, strand_symbol, use_ori, visible_features,
 };
 
 #[component]
@@ -18,6 +18,7 @@ pub fn Panels() -> Element {
         nav { class: "tabs",
             for (t , name) in [
                 (Tab::Features, "Features"),
+                (Tab::Find, "Find"),
                 (Tab::Enzymes, "Enzymes"),
                 (Tab::Primers, "Primers"),
                 (Tab::Digest, "Digest"),
@@ -34,6 +35,7 @@ pub fn Panels() -> Element {
         div { class: "panel",
             match tab {
                 Tab::Features => rsx! { FeaturesPanel {} },
+                Tab::Find => rsx! { FindPanel {} },
                 Tab::Enzymes => rsx! { EnzymesPanel {} },
                 Tab::Primers => rsx! { PrimersPanel {} },
                 Tab::Digest => rsx! { DigestPanel {} },
@@ -159,6 +161,125 @@ fn FeaturesPanel() -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Longest hit list worth rendering. A short motif in a plasmid can match
+/// hundreds of times, and a thousand rows is a scroll, not an answer.
+const MAX_HITS: usize = 200;
+
+/// Motif search: bases, with IUPAC codes and a mismatch budget, or residues
+/// read across all six frames.
+#[component]
+fn FindPanel() -> Element {
+    let mut ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let query = ori.find_query.read().clone();
+    let protein = *ori.find_protein.read();
+    let budget = *ori.find_mismatches.read();
+    let hits = ori.find_hits.read().clone();
+    let needle = find_needle(&query, protein);
+    let needle_str = String::from_utf8_lossy(&needle).into_owned();
+    let min = if protein { MIN_FIND_AA } else { MIN_FIND_DNA };
+    let typed = !query.trim().is_empty();
+    let n_hits = hits.len();
+    let (unit, unit_short) = if protein { ("residues", "aa") } else { ("bases", "nt") };
+    let needle_len = needle.len();
+
+    rsx! {
+        div { class: "panel-controls",
+            span { "Search:" }
+            for (is_protein , name) in [(false, "DNA"), (true, "protein")] {
+                label { class: "check",
+                    input {
+                        r#type: "radio",
+                        name: "findmode",
+                        checked: is_protein == protein,
+                        onchange: move |_| ori.find_protein.set(is_protein),
+                    }
+                    "{name}"
+                }
+            }
+            if !protein {
+                label {
+                    "mismatches "
+                    select {
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<usize>() {
+                                ori.find_mismatches.set(v);
+                            }
+                        },
+                        for k in 0..=ori_core::find::MAX_MISMATCHES {
+                            option { value: "{k}", selected: k == budget, "{k}" }
+                        }
+                    }
+                }
+            }
+        }
+        input {
+            class: "mono wide",
+            placeholder: if protein { "e.g. HHHHHH, or GXGXXG (X matches anything)" } else { "e.g. GAATTC, or TATAWAW (IUPAC codes allowed)" },
+            value: "{query}",
+            oninput: move |e| ori.find_query.set(e.value()),
+        }
+        p { class: "muted small-text",
+            if protein {
+                "Residues, searched in all six reading frames whether or not anything is annotated. X matches any residue, * a stop codon."
+            } else {
+                "Bases, searched on both strands and through the origin. Ambiguity codes (N, R, W, …) match as they should."
+            }
+        }
+
+        if typed && needle.len() < min {
+            p { class: "muted", "Type at least {min} {unit}." }
+        } else if typed {
+            div { class: "stats",
+                span { class: if n_hits == 0 { "warn" } else { "" },
+                    "{n_hits} match(es)"
+                }
+                span { "{needle_len} {unit_short}" }
+                if !protein && budget > 0 {
+                    span { class: "muted", "up to {budget} mismatch(es)" }
+                }
+            }
+            for h in hits.iter().take(MAX_HITS).copied() {
+                {
+                    // What the motif reads as on the strand it was found on.
+                    let top = p.subseq(h.start, h.end);
+                    let hit_seq = if h.strand == ori_core::plasmid::Strand::Reverse {
+                        ori_core::dna::revcomp(&top)
+                    } else {
+                        top
+                    };
+                    let hit_seq = String::from_utf8_lossy(&hit_seq).into_owned();
+                    let len = p.region_len(h.start, h.end);
+                    // Name the hit by what was searched for, not by where it is:
+                    // the coordinates are already in the row.
+                    let label = format!("{needle_str} match");
+                    rsx! {
+                        div {
+                            class: "hit",
+                            onclick: move |_| ori.select(Sel::Region {
+                                start: h.start,
+                                end: h.end,
+                                label: label.clone(),
+                            }),
+                            "{strand_symbol(h.strand)} {fmt_range(h.start, h.end)}"
+                            span { class: "muted", " · {len} bp" }
+                            if h.mismatches > 0 {
+                                span { class: "muted", " · {h.mismatches} mismatch(es)" }
+                            }
+                            span { class: "mono small-text", " {hit_seq}" }
+                        }
+                    }
+                }
+            }
+            if n_hits > MAX_HITS {
+                p { class: "muted small-text",
+                    "Showing the first {MAX_HITS}. Lengthen the motif, or lower the mismatch budget, to narrow it down."
                 }
             }
         }

@@ -8,6 +8,7 @@ pub mod dna;
 pub mod domesticate;
 pub mod edit;
 pub mod enzymes;
+pub mod find;
 pub mod genbank;
 pub mod orf;
 pub mod plasmid;

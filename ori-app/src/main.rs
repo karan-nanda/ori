@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 use ori_core::assembly::Fragment;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
+use ori_core::find::{self, Match};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
@@ -34,6 +35,7 @@ fn main() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Features,
+    Find,
     Enzymes,
     Primers,
     Digest,
@@ -134,6 +136,11 @@ pub struct Ori {
     pub digest_set: Signal<Vec<&'static str>>,
     pub assembly: Signal<AssemblyState>,
     pub primer_query: Signal<String>,
+    /// The motif the Find tab is looking for: bases, or residues when
+    /// `find_protein` is set.
+    pub find_query: Signal<String>,
+    pub find_protein: Signal<bool>,
+    pub find_mismatches: Signal<usize>,
     /// Primers stored in the file we loaded (SnapGene keeps them there).
     pub saved_primers: Signal<Vec<SavedPrimer>>,
     pub error: Signal<Option<String>>,
@@ -148,6 +155,22 @@ pub struct Ori {
     pub sites: Memo<Rc<SiteTable>>,
     pub orfs: Memo<Rc<Vec<Orf>>>,
     pub primer_hits: Memo<Rc<Vec<BindingSite>>>,
+    pub find_hits: Memo<Rc<Vec<Match>>>,
+}
+
+/// Shortest motif worth searching for: below this nearly every sequence
+/// matches, so the hit list says nothing. Protein is lower because three
+/// residues already pin nine bases.
+pub const MIN_FIND_DNA: usize = 4;
+pub const MIN_FIND_AA: usize = 3;
+
+/// The query as the searcher will read it: bases, or residues.
+pub fn find_needle(query: &str, protein: bool) -> Vec<u8> {
+    if protein {
+        query.bytes().filter(|b| b.is_ascii_alphabetic() || *b == b'*').map(|b| b.to_ascii_uppercase()).collect()
+    } else {
+        ori_core::dna::clean(query.as_bytes())
+    }
 }
 
 impl Ori {
@@ -181,6 +204,7 @@ impl Ori {
         self.hover.set(None);
         self.digest_set.set(vec![]);
         self.primer_query.set(String::new());
+        self.find_query.set(String::new());
         self.saved_primers.set(vec![]);
         self.error.set(None);
         self.undo.set(vec![]);
@@ -221,6 +245,7 @@ impl Ori {
         self.hover.set(None);
         self.digest_set.set(vec![]);
         self.primer_query.set(String::new());
+        self.find_query.set(String::new());
         self.saved_primers.set(vec![]);
         self.error.set(None);
         self.notice.set(None);
@@ -460,6 +485,9 @@ fn App() -> Element {
     let plasmid = use_signal(|| None::<Rc<Plasmid>>);
     let min_orf_aa = use_signal(|| 100usize);
     let primer_query = use_signal(String::new);
+    let find_query = use_signal(String::new);
+    let find_protein = use_signal(|| false);
+    let find_mismatches = use_signal(|| 0usize);
 
     let sites = use_memo(move || {
         Rc::new(match &*plasmid.read() {
@@ -482,6 +510,20 @@ fn App() -> Element {
         })
     });
 
+    let find_hits = use_memo(move || {
+        let needle = find_needle(&find_query.read(), find_protein());
+        let mm = find_mismatches();
+        Rc::new(match &*plasmid.read() {
+            Some(p) if find_protein() && needle.len() >= MIN_FIND_AA => {
+                find::find_protein(&p.seq, p.circular, &needle)
+            }
+            Some(p) if !find_protein() && needle.len() >= MIN_FIND_DNA => {
+                find::find_dna(&p.seq, p.circular, &needle, mm)
+            }
+            _ => vec![],
+        })
+    });
+
     let ori = use_context_provider(|| Ori {
         plasmid,
         selection: Signal::new(None),
@@ -494,6 +536,9 @@ fn App() -> Element {
         digest_set: Signal::new(vec![]),
         assembly: Signal::new(AssemblyState::default()),
         primer_query,
+        find_query,
+        find_protein,
+        find_mismatches,
         saved_primers: Signal::new(vec![]),
         linear_view: Signal::new(false),
         error: Signal::new(None),
@@ -505,6 +550,7 @@ fn App() -> Element {
         sites,
         orfs,
         primer_hits,
+        find_hits,
     });
     use_context_provider(protein::ProteinModel::new);
 
