@@ -7,7 +7,9 @@ tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `
 sites, `4df518a` excision, `866dc2b` selection export, `87b7792` the sequencing walk, and
 `582ad16` the browser test that drives all seven. Then `b7bc0d3` map image export, `0757160` the
 pasted-sequence fixes (linear by default, and topology as a control), and `240be98` Find hits
-marked on the map. Nothing is half-finished and the tree is clean — start from "Next steps".
+marked on the map, `3b8acc9` fixing a whole set of clashing overhangs at once, and `bdff4dc` the
+refusal sentence saying each thing once. Nothing is half-finished and the tree is clean — start
+from "Next steps".
 
 ## State right now
 
@@ -30,7 +32,9 @@ Working and tested:
 - **Junction shifting**: a Golden Gate overhang that would misligate is not only warned about —
   Ori offers the nearest positions the junction could sit at instead, one click each. Moving a
   junction trades bases between the two fragments either side and leaves the product identical,
-  which is what makes it safe to offer. See "Overhangs" below.
+  which is what makes it safe to offer. When more than one junction clashes, `assembly::clean_set`
+  searches for an arrangement that clears them all at once, since one at a time can be a dead end.
+  See "Overhangs" below.
 - **SnapGene `.dna` import**: features (including ones through the origin), the description, and
   the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
   GenBank and FASTA.
@@ -88,7 +92,7 @@ Working and tested:
   removed when the box is emptied.
 
 Tests:
-- `cargo test -p ori-core`: 133 pass
+- `cargo test -p ori-core`: 137 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -99,9 +103,9 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**. Don't restart the old approach.
    - The downloaded files in `tools/refs/` are unused.
 2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
-   stage the fragment, then open the next). Also: nothing picks a good *order* for the fragments,
-   and a junction can still only be moved one at a time, so a set where every overhang clashes
-   takes several clicks and never searches for a whole clean set.
+   stage the fragment, then open the next), and nothing picks a good *order* for the fragments —
+   which is the bigger of the two, since the order decides which ends meet and so which overhangs
+   can clash in the first place. (Moving a whole set of junctions at once landed in `3b8acc9`.)
 3. **Pasted-sequence follow-ups are done** (`0757160`): bare bases load linear, the topology in
    the title bar is a control, the ORF panel starts at `MIN_INFERRED_AA`, and the sequence view
    says whose reading its translations are. What's left is one judgement call — a paste is still
@@ -185,6 +189,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive16.py` | map image export: SVG and PNG, at two zoom levels, and that the file actually draws |
 | `drive17.py` | a pasted sequence: linear by default, topology as a control, the inferred-frame note |
 | `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
+| `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -344,6 +349,31 @@ Things to know before touching it:
   `codon_check.py` compares it to W3110 (4,332 CDSs, the same organism recounted), which agrees
   everywhere to within 0.5 per thousand. Don't "fix" it by pulling the 14-CDS table.
 
+## Exporting the map
+
+The map carries almost no paint of its own — `main.css` classes, custom properties and the
+generated highlight rules do all of it — so a copy of its markup is an unstyled mess, and the
+browser's own "save image" can't see an inline SVG at all. The export flattens every element's
+computed paint onto a copy and strips the classes.
+
+Three things each produced a plausible, wrong file first, and all three are cheap to reintroduce:
+
+- **Measure the copy, not the original.** Reading the live element and multiplying font sizes by
+  the zoom looks equivalent to un-zooming and isn't: `getComputedStyle` reports an inherited font
+  size on *every* element, paths included, while only the five `--inv` label classes counter-scale.
+  The copy is un-zoomed first (transform cleared, `--inv` back to 1) and simply measured.
+- **Stop animations on the copy before measuring.** A copy entering the document starts
+  `.map-layer`'s entrance animation over, and that fade begins at opacity 0 — which is what got
+  measured and inlined. The file had all 39 paths, correctly filled, and drew nothing, and it
+  passed every markup assertion in the test.
+- **A CSS background doesn't travel.** SVG doesn't paint `background`, so a rect of the surface
+  colour goes in behind everything or the file is transparent and its dark ink vanishes.
+
+Because of the second one, `drive16.py` renders the exported file and counts pixels that differ
+from the background. Byte count proves nothing: a blank 2000x1520 canvas of flat colour compresses
+to 64 kB. The real check is that exporting at 150% zoom gives the same ink fraction and colour
+count as exporting at 100%.
+
 ## Searching
 
 `find::find_dna` reads both strands and runs through the origin; `find::find_protein` reads all
@@ -428,6 +458,14 @@ Three things worth knowing before changing any of it:
   gets cut apart. `suggest_shifts` counts the sites in both fragments before and after and drops
   any candidate that increases them. `a_shift_is_never_offered_that_swallows_an_enzyme_site`
   pins it.
+
+**When several clash at once, one at a time can be a dead end**, not merely slower: each
+junction's best move is blocked by an overhang that is itself about to move. `clean_set` searches
+for the whole arrangement — fewest junctions moved first, then least total displacement — and it
+is cheap for the same reason the search above is: junction *i*'s overhang is the start of fragment
+*i+1*, so the choices are independent. Only the fragment-length floor couples neighbours, two
+moving towards each other being able to squeeze the fragment between them, which is why the chosen
+set is *built* and then put through `design` and `overhang_clash` rather than trusted.
 
 Two consequences that are correct but surprising. Moving the *last* junction trades bases across
 the product's origin, so the assembled sequence comes out rotated — the same circular molecule,
@@ -611,6 +649,18 @@ is the house style of every generated dashboard, and it is what this was redesig
   back to front; the bases still need complementing, which is the caller's job. Doing this
   arithmetic inline is how you get something that works on forward genes and is silently wrong on
   reverse ones.
+- **Adding a control re-points the browser tests at the wrong element.** This has now happened
+  three times: the circle/line toggle shifting `.zoom-controls` indices, and in one session the
+  details card's composition block putting a `.stats` ahead of the assembly panel's product line
+  (drive5, drive8 and drive11 silently read base counts as fragment sizes) and its two pickers
+  making `.form-row select` ambiguous enough to throw. Scope e2e selectors to a pane
+  (`.panel .stats`, `.details .form-row`), and when you add a control to a card, grep the scripts
+  for the class you just reused.
+- **A taller card scrolls the map out from under a drag.** Playwright auto-scrolls the *button* it
+  clicks into view, so clicking in the details card can push the map partly above the fold; a point
+  computed from the live `getScreenCTM` then lands on the sticky topbar and the drag selects
+  nothing. Both drag helpers call `scroll_into_view_if_needed` on the map first. Same family as the
+  sequence-view note below.
 - **`dx serve` hot-reloads rsx only.** Add a Rust item — a method on `Ori`, a new component — and
   the log says `Hotreloading: \src\main.rs` and the browser keeps running the old code, so a
   browser test passes or fails against a build that doesn't contain the change. Kill `dx` and
