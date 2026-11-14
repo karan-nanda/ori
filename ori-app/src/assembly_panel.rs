@@ -3,11 +3,14 @@
 //! Fragments are staged in `ori.assembly` and survive opening another file, so
 //! a fragment from one plasmid can be combined with a fragment from the next.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANGE, Junction, Method};
 use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
+use ori_core::plasmid::Plasmid;
 use ori_core::primer::TmConditions;
 
 use crate::protein::{Lookup, MODEL_MB, Status, use_protein};
@@ -54,6 +57,12 @@ pub fn AssemblyPanel() -> Element {
     let plasmid = ori.plasmid.read().clone();
     let mut pasted = use_signal(String::new);
     let mut paste_name = use_signal(String::new);
+    // A file read for its fragments only: it is never opened, so the plasmid
+    // on screen stays put. Lives in the panel, so it is forgotten on a tab
+    // switch — the flow is pick file, pick part, add.
+    let mut donor = use_signal(|| None::<Rc<Plasmid>>);
+    let mut donor_pick = use_signal(|| "whole".to_string());
+    let mut donor_error = use_signal(|| None::<String>);
 
     let selection = plasmid.as_ref().and_then(|p| {
         ori.selection.read().as_ref().and_then(|s| resolve(p, s)).map(|r| (r.start, r.end, r.label))
@@ -173,6 +182,98 @@ pub fn AssemblyPanel() -> Element {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        details { class: "file-fragment",
+            summary { class: "muted small-text", "Take a fragment from another file" }
+            p { class: "muted small-text",
+                "Reads the file without opening it, so what you are looking at stays where it is. Pick the whole molecule, or one of its features — the annotations come along and end up on the product."
+            }
+            label { class: "button ghost",
+                "Choose a file…"
+                input {
+                    r#type: "file",
+                    accept: ".dna,.gb,.gbk,.genbank,.gbff,.ape,.fa,.fasta,.fna,.fas,.txt,.seq",
+                    style: "display:none",
+                    onchange: move |e| {
+                        let files = e.files();
+                        spawn(async move {
+                            let Some(f) = files.into_iter().next() else { return };
+                            match f.read_bytes().await {
+                                Ok(bytes) => match Plasmid::parse(&bytes, &f.name()) {
+                                    Ok(p) => {
+                                        donor.set(Some(Rc::new(p)));
+                                        donor_pick.set("whole".into());
+                                        donor_error.set(None);
+                                    }
+                                    Err(err) => {
+                                        donor.set(None);
+                                        donor_error.set(Some(format!("Couldn't read {}: {err}", f.name())));
+                                    }
+                                },
+                                Err(err) => donor_error.set(Some(format!("{err}"))),
+                            }
+                        });
+                    },
+                }
+            }
+            if let Some(msg) = donor_error.read().clone() {
+                p { class: "warn small-text", "{msg}" }
+            }
+            if let Some(d) = donor.read().clone() {
+                {
+                    // Only the features big enough to be a fragment, since
+                    // anything shorter can't be assembled anyway.
+                    let choices: Vec<(usize, String)> = d
+                        .features
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| d.region_len(f.start, f.end) >= assembly::MIN_FRAGMENT)
+                        .map(|(i, f)| {
+                            (i, format!("{} · {} bp · {}", f.label, d.region_len(f.start, f.end), f.kind))
+                        })
+                        .collect();
+                    let pick = donor_pick.read().clone();
+                    let (dname, dlen) = (d.name.clone(), d.len());
+                    let topo = if d.circular { "circular" } else { "linear" };
+                    let donor_p = d.clone();
+                    rsx! {
+                        div { class: "stats",
+                            span { "{dname}" }
+                            span { "{dlen} bp" }
+                            span { class: "muted", "{topo}" }
+                            span { class: "muted", "{choices.len()} feature(s) big enough" }
+                        }
+                        select {
+                            class: "wide",
+                            onchange: move |e| donor_pick.set(e.value()),
+                            option { value: "whole", selected: pick == "whole", "Whole molecule — {dlen} bp" }
+                            for (i , label) in choices.iter().cloned() {
+                                option { value: "{i}", selected: pick == i.to_string(), "{label}" }
+                            }
+                        }
+                        button {
+                            class: "primary",
+                            onclick: move |_| {
+                                let p = donor_p.clone();
+                                let frag = match donor_pick.peek().parse::<usize>() {
+                                    Ok(i) => p.features.get(i).map(|f| {
+                                        Fragment::from_region(&p, f.start, f.end, &f.label)
+                                    }),
+                                    // The whole molecule, opened at its first
+                                    // base: a circular donor has to be cut
+                                    // somewhere to become a fragment.
+                                    Err(_) => Some(Fragment::opened_at(&p, 0, &p.name)),
+                                };
+                                if let Some(frag) = frag {
+                                    add(frag);
+                                }
+                            },
+                            "Add fragment"
                         }
                     }
                 }

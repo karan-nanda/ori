@@ -95,7 +95,9 @@ async def main():
             await pg.get_by_role("button", name="Save .gb").click()
         path = f"{OUT}/assembled.gb"
         await (await dl2.value).save_as(path)
-        await pg.locator("input[type=file]").set_input_files(path)
+        # The Assembly panel has a file input of its own now (take a fragment
+        # from another file), so this has to name the one in the title bar.
+        await pg.locator(".topbar input[type=file]").set_input_files(path)
         await pg.wait_for_timeout(1000)
         res["reopened_header"] = " ".join((await pg.locator(".seqinfo").inner_text()).split())
 

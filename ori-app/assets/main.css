@@ -454,14 +454,14 @@ button.link:hover { background: none; color: var(--accent-hover); }
 /* ---------- assembly ---------- */
 .row-actions { display: flex; gap: 1px; align-items: center; justify-content: flex-end; }
 .row-actions button { padding: 1px 5px; font-size: 12px; }
-.paste-fragment { margin: 12px 0; display: grid; gap: 7px; }
-.paste-fragment summary { cursor: pointer; }
-.paste-fragment summary:hover { color: var(--accent); }
-.paste-fragment[open] summary { margin-bottom: 4px; }
+.paste-fragment, .file-fragment { margin: 12px 0; display: grid; gap: 7px; }
+.paste-fragment summary, .file-fragment summary { cursor: pointer; }
+.paste-fragment summary:hover, .file-fragment summary:hover { color: var(--accent); }
+.paste-fragment[open] summary, .file-fragment[open] summary { margin-bottom: 4px; }
 .paste-fragment textarea { font-family: var(--mono); font-size: 12px; padding: 9px 10px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
   resize: vertical; }
-.paste-fragment button { justify-self: start; }
+.paste-fragment button, .file-fragment button { justify-self: start; }
 .dom-card .primer-title { gap: 12px; align-items: baseline; }
 .dom-card ul.warnings { margin-top: 2px; }
 /* Offered substitutions change the protein, so they are set apart from the

@@ -396,8 +396,15 @@ Infernal) is covariance models for ncRNA. All three need real aligners; none bel
   descended from a commercial product's curation is not obviously redistributable in a bundled app.
 - Rfam is CC0 and UniProt/Swiss-Prot is CC BY 4.0 (attribution), both fine to ship — but they are
   the ones Ori doesn't need.
-- Not yet checked: where the GenoLIB dataset can be obtained today (GenoCAD, its original home, is
-  long gone), and whether the dataset carries its own terms separate from the CC BY 4.0 paper.
+- The databases themselves ship as a GitHub release asset of the pLannotate repo:
+  `.../releases/download/v{version}.0/BLAST_dbs.tar.gz`, fetched by `plannotate setupdb`. So they
+  are obtainable; what they are *licensed* as is the question, since they arrive from a GPL-3.0
+  repository with no separate statement.
+- **And Ori is MIT** (`license = "MIT"` in the workspace Cargo.toml, though there is no LICENSE
+  file yet). Bundling GPL-3.0 data into an MIT-licensed app doesn't work in that direction: it
+  would relicense Ori. That is the decision, and it is a licensing one, not an engineering one.
+- Still unchecked: whether GenoLIB's original dataset can be had from its own 2015 source, separate
+  from pLannotate's compilation of it, which might carry friendlier terms.
 
 **The other half of the problem is not legal.** Everything else in Ori reports a measurement — a
 cut site, a Tm, a CAI, a constraint score. Naming a feature *asserts an identity*, and a map
