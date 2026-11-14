@@ -8,8 +8,9 @@ sites, `4df518a` excision, `866dc2b` selection export, `87b7792` the sequencing 
 `582ad16` the browser test that drives all seven. Then `b7bc0d3` map image export, `0757160` the
 pasted-sequence fixes (linear by default, and topology as a control), and `240be98` Find hits
 marked on the map, `3b8acc9` fixing a whole set of clashing overhangs at once, and `bdff4dc` the
-refusal sentence saying each thing once. Nothing is half-finished and the tree is clean — start
-from "Next steps".
+refusal sentence saying each thing once. Then `746fc65` scoping auto-annotation and retiring the
+fragment-order idea, and `7fee284` taking a fragment from another file. Nothing is half-finished
+and the tree is clean — start from "Next steps".
 
 ## State right now
 
@@ -90,9 +91,12 @@ Working and tested:
   notice says which was assumed. See "Pasted sequences" below.
 - **Find hits on the map**: every hit of the current motif is marked on the DNA, clickable, and
   removed when the box is emptied.
+- **A fragment from another file**: the Assembly tab reads a donor file for its parts without
+  opening it, so the plasmid on screen stays put. Pick the whole molecule or any feature big
+  enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 137 pass
+- `cargo test -p ori-core`: 138 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -104,8 +108,10 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
    2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
    decision to take is a licensing one, not a technical one.
-2. **Assembly follow-ups**: pick inserts from a second open file directly (today you open the file,
-   stage the fragment, then open the next). That is the only one left.
+2. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
+   being opened. The one judgement left is that the donor is forgotten on a tab switch, since it
+   lives in the panel rather than in `AssemblyState` — fine for pick-file-pick-part-add, worth
+   moving if the flow ever grows.
    - **"Pick a good order for the fragments" is not a thing to build, and the earlier note saying
      otherwise was wrong.** A junction's bases come from *one* fragment — Golden Gate from the
      downstream fragment's start, Gibson from the upstream fragment's end — so the set of overhangs
@@ -199,6 +205,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive17.py` | a pasted sequence: linear by default, topology as a control, the inferred-frame note |
 | `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
+| `drive20.py` | a fragment taken from a donor file, which is read and never opened |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -720,7 +727,11 @@ is the house style of every generated dashboard, and it is what this was redesig
   (drive5, drive8 and drive11 silently read base counts as fragment sizes) and its two pickers
   making `.form-row select` ambiguous enough to throw. Scope e2e selectors to a pane
   (`.panel .stats`, `.details .form-row`), and when you add a control to a card, grep the scripts
-  for the class you just reused.
+  for the class you just reused. The fourth instance was reusing `paste-fragment` on a *file*
+  fragment block purely to borrow its styling, which broke four scripts at once; the fix belonged
+  in the app (its own class, both names in the stylesheet) rather than in the selectors, because
+  the shared class was making the markup lie about what the block was. A new file input also makes
+  `input[type=file]` ambiguous — name the pane.
 - **A taller card scrolls the map out from under a drag.** Playwright auto-scrolls the *button* it
   clicks into view, so clicking in the details card can push the map partly above the fold; a point
   computed from the live `getScreenCTM` then lands on the sticky topbar and the drag selects
