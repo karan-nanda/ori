@@ -448,6 +448,12 @@ Three things each produced a plausible, wrong file first, and all three are chea
 - **A CSS background doesn't travel.** SVG doesn't paint `background`, so a rect of the surface
   colour goes in behind everything or the file is transparent and its dark ink vanishes.
 
+**Plain** (the toggle beside SVG/PNG) exports the molecule without what happens to be selected or
+searched for. The wedge and the Find marks are real elements and are removed from the copy; the
+highlight emphasis is generated CSS keyed on `data-key`, so the keys are stripped *before* the
+computed styles are read — after, and the highlight colours are what gets inlined. Default is off,
+because what you see is still the least surprising export.
+
 Because of the second one, `drive16.py` renders the exported file and counts pixels that differ
 from the background. Byte count proves nothing: a blank 2000x1520 canvas of flat colour compresses
 to 64 kB. The real check is that exporting at 150% zoom gives the same ink fraction and colour

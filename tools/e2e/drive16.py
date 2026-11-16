@@ -158,6 +158,46 @@ async def main():
         res["line_has_fills"] = svg_l.count("fill:") > 50
         res["line_render"] = await ink_of(pg, svg_l)
 
+        # ---- a plain figure leaves the state out ------------------------
+        # Back to the ring, then put something on the map worth leaving out:
+        # a selection wedge and a set of Find marks.
+        await pg.locator(".zoom-controls button.view-toggle").click()
+        await pg.wait_for_timeout(900)
+        await pg.get_by_role("button", name="Find", exact=True).click()
+        await pg.wait_for_timeout(300)
+        await pg.locator(".panel input.mono.wide").first.fill("GAATTC")
+        await pg.wait_for_timeout(1200)
+        await pg.get_by_role("button", name="Features", exact=True).click()
+        await pg.wait_for_timeout(300)
+        await pg.locator(".panel table.list tbody tr").first.click()
+        await pg.wait_for_timeout(600)
+        res["marks_on_map"] = await pg.locator("svg.map .find-mark").count()
+        res["wedge_on_map"] = await pg.locator("svg.map .wedge").count()
+        res["state_is_showing"] = res["marks_on_map"] > 0 and res["wedge_on_map"] > 0
+
+        _, path_w = await grab(pg, "SVG", OUT)
+        svg_w = open(path_w, encoding="utf-8").read()
+        await pg.locator(".map-export button.plain-toggle").click()
+        await pg.wait_for_timeout(300)
+        res["toggle_shows_on"] = "on" in (
+            await pg.locator(".map-export button.plain-toggle").get_attribute("class")
+        )
+        _, path_pl = await grab(pg, "SVG", OUT)
+        svg_pl = open(path_pl, encoding="utf-8").read()
+        # The classes are stripped from both files, so the marks can't be
+        # counted by name. What distinguishes them is the accent paint the
+        # wedge and the marks carry, and the element count.
+        shapes = lambda s: s.count("<path") + s.count("<rect") + s.count("<circle")
+        res["with_state_shapes"] = shapes(svg_w)
+        res["plain_shapes"] = shapes(svg_pl)
+        res["plain_drops_shapes"] = (
+            res["plain_shapes"] == res["with_state_shapes"] - res["marks_on_map"] - res["wedge_on_map"]
+        )
+        # ...and it still draws: a plain map is smaller, not blank.
+        res["plain_render"] = await ink_of(pg, svg_pl)
+        res["plain_still_draws"] = res["plain_render"].get("ink_fraction", 0) > 0.01
+        res["plain_is_not_blank"] = res["plain_render"].get("distinct_colours", 0) > 3
+
         res["console_errors"] = errors
         print(json.dumps(res, indent=2))
         await b.close()

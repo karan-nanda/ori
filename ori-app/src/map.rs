@@ -54,11 +54,17 @@ fn export_stem(ori: &Ori) -> String {
 /// - The map's background is a CSS `background`, which SVG doesn't paint, so
 ///   an exported file would be transparent and its dark ink would vanish on a
 ///   dark background. A rect of that same colour goes in behind everything.
-fn export_map(png: bool, stem: &str) {
+/// `plain` drops everything that is *state* rather than the molecule: the
+/// selection wedge, the Find marks, and the highlight emphasis. Those are
+/// generated CSS on `data-key`, so stripping the keys before measuring is what
+/// un-highlights them — after measuring (where the keys were being removed
+/// anyway, to keep the file tidy) the emphasis is already baked in.
+fn export_map(png: bool, plain: bool, stem: &str) {
     let ev = document::eval(
         r#"
         const kind = await dioxus.recv();
         const stem = await dioxus.recv();
+        const plain = await dioxus.recv();
         const src = document.querySelector("svg.map");
         if (!src) { return "no map on screen"; }
 
@@ -89,6 +95,15 @@ fn export_map(png: bool, stem: &str) {
         for (const el of clone.querySelectorAll("*")) {
             el.style.animation = "none";
             el.style.transition = "none";
+        }
+        // A plain figure is the molecule without what happens to be selected
+        // or searched for. The wedge and the Find marks are real elements, so
+        // they go; the emphasis is CSS keyed on data-key, so the keys go too,
+        // and it has to happen *before* the computed styles are read or the
+        // highlight colours are what gets inlined.
+        if (plain) {
+            for (const el of clone.querySelectorAll(".wedge, .find-mark")) { el.remove(); }
+            for (const el of clone.querySelectorAll("[data-key]")) { el.removeAttribute("data-key"); }
         }
 
         const PAINT = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width",
@@ -171,6 +186,7 @@ fn export_map(png: bool, stem: &str) {
     );
     let _ = ev.send(if png { "png" } else { "svg" }.to_string());
     let _ = ev.send(stem.to_string());
+    let _ = ev.send(plain);
 }
 
 const W: f64 = 1000.0;
@@ -735,6 +751,8 @@ pub fn PlasmidMap() -> Element {
         panned: Signal::new(false),
         live: Signal::new(None),
     });
+    // Leave the selection and Find marks out of an exported image.
+    let mut plain = use_signal(|| false);
     // Screen rect of the SVG (for converting pointer px to map units).
     let mut rect = use_signal(|| (0.0f64, 0.0f64, 1.0f64, 1.0f64));
     let mut svg_el = use_signal(|| None::<Rc<MountedData>>);
@@ -941,13 +959,26 @@ pub fn PlasmidMap() -> Element {
             div { class: "map-export",
                 span { class: "export-label", "Image" }
                 button {
+                    class: if plain() { "plain-toggle on" } else { "plain-toggle" },
+                    title: if plain() {
+                        "Plain: the export leaves out the selection and any Find marks. Click to include them again."
+                    } else {
+                        "The export shows what you see, selection and Find marks included. Click for a plain figure."
+                    },
+                    onclick: move |_| {
+                        let v = plain();
+                        plain.set(!v);
+                    },
+                    "Plain"
+                }
+                button {
                     title: "Download the whole map as an SVG — vector, for a figure",
-                    onclick: move |_| export_map(false, &export_stem(&ori)),
+                    onclick: move |_| export_map(false, plain(), &export_stem(&ori)),
                     "SVG"
                 }
                 button {
                     title: "Download the whole map as a PNG at 2× — for a slide",
-                    onclick: move |_| export_map(true, &export_stem(&ori)),
+                    onclick: move |_| export_map(true, plain(), &export_stem(&ori)),
                     "PNG"
                 }
             }
