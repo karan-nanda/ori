@@ -130,6 +130,52 @@ async def main():
         after = await pg.locator(".panel table.list").last.locator("tbody tr").count()
         res["pbr322_orfs"] = [before, after]
         res["pbr322_features_kept"] = await pg.locator(".panel table.list").first.locator("tbody tr").count()
+        res["pbr322_drawn_as_line"] = await pg.locator("svg.map.line").count() == 1
+
+        # ---- undoing a topology change undoes the drawing too ----------
+        # The molecule always came back; the map didn't, so the title bar read
+        # "circular" over a straight map and the undo looked like a no-op.
+        await pg.keyboard.press("Control+z")
+        await pg.wait_for_timeout(900)
+        res["undo_topology"] = await text_of(pg, ".seqinfo .topology")
+        res["undo_drawn_as_ring"] = await pg.locator("svg.map.ring").count() == 1
+        res["undo_agrees_with_map"] = (
+            res["undo_topology"] == "circular" and res["undo_drawn_as_ring"]
+        )
+        res["undo_orfs_restored"] = (
+            await pg.locator(".panel table.list").last.locator("tbody tr").count() == before
+        )
+        await pg.keyboard.press("Control+Shift+z")
+        await pg.wait_for_timeout(900)
+        res["redo_topology"] = await text_of(pg, ".seqinfo .topology")
+        res["redo_drawn_as_line"] = await pg.locator("svg.map.line").count() == 1
+        res["redo_agrees_with_map"] = (
+            res["redo_topology"] == "linear" and res["redo_drawn_as_line"]
+        )
+        # An unrelated undo must NOT reset the view: unrolling a circular
+        # plasmid to read it is the user's choice, not something to tidy up.
+        # Back to circular, then unroll it by hand and make a plain edit.
+        await pg.keyboard.press("Control+z")
+        await pg.wait_for_timeout(900)
+        await pg.locator(".view-toggle").click()
+        await pg.wait_for_timeout(700)
+        res["unrolled_by_hand"] = await pg.locator("svg.map.line").count() == 1
+        await pg.get_by_role("button", name="Features", exact=True).click()
+        await pg.wait_for_timeout(300)
+        await pg.locator(".panel table.list").first.locator("tbody tr").first.click()
+        await pg.wait_for_timeout(500)
+        await pg.get_by_role("button", name="✎ Edit").click()
+        await pg.locator("textarea.bases").fill("gaattc")
+        await pg.get_by_role("button", name="Insert before").click()
+        await pg.wait_for_timeout(700)
+        res["unrelated_edit_ran"] = "4367 bp" in await text_of(pg, ".seqinfo")
+        await pg.locator("body").click(position={"x": 5, "y": 5})
+        await pg.keyboard.press("Control+z")
+        await pg.wait_for_timeout(900)
+        # The molecule is circular throughout, so the hand-chosen line view
+        # survives: only a topology step moves the drawing.
+        res["after_plain_undo"] = await text_of(pg, ".seqinfo .topology")
+        res["view_override_kept"] = await pg.locator("svg.map.line").count() == 1
 
         res["console_errors"] = errors
         await pg.screenshot(path=f"{OUT}/drive17.png", full_page=True)

@@ -208,7 +208,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive14.py` | the conserved strip on a pasted gene, and the two ways home (slow, as drive9) |
 | `drive15.py` | find, composition, codon optimisation, silent sites, excision, export, the walk |
 | `drive16.py` | map image export: SVG and PNG, at two zoom levels, and that the file actually draws |
-| `drive17.py` | a pasted sequence: linear by default, topology as a control, the inferred-frame note |
+| `drive17.py` | a pasted sequence: linear by default, topology as a control, undoing one, the inferred-frame note |
 | `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
@@ -737,6 +737,15 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **A state change made *beside* the plasmid doesn't get undone with it.** `undo`/`redo` restore
+  `ori.plasmid` and nothing else, so `set_topology`'s second half — pointing `linear_view` at the
+  new topology — survived an undo: the molecule came back circular while the map stayed a straight
+  line, the title bar and the map disagreed, and the undo read as a no-op. `follow_topology` now
+  moves the view with an undo, but *only* when that step changed the topology, since the map's ◯/—
+  toggle is a deliberate override that an unrelated undo must not tidy away. If you add another
+  signal that an `edit`/`mutate`/`annotate` caller sets alongside the plasmid, it needs the same
+  treatment or it will have the same bug. (`ori.dirty` is the deliberate exception: undoing back to
+  the loaded state still says "edited", which errs towards warning before the tab closes.)
 - **An rsx format string can't hold an expression.** `"{if x { \"a\" } else { \"b\" }}"` is a parse
   error from the macro, not a type error, and the message points at the whole string. Compute the
   value into a binding above the `rsx!` and interpolate that.

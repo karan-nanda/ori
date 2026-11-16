@@ -400,9 +400,28 @@ impl Ori {
         self.set_dirty(true);
     }
 
+    /// Keep the drawing honest across an undo or redo.
+    ///
+    /// [`Ori::set_topology`] changes `linear_view` as well as the molecule,
+    /// and that half used to survive an undo: undoing circular→linear put the
+    /// molecule back and left the map drawn as a line, so the title bar said
+    /// "circular" over a straight map and the undo looked like it had done
+    /// nothing.
+    ///
+    /// The view follows only when the step being undone actually changed the
+    /// topology. The map's ◯/— toggle is a deliberate override — unrolling a
+    /// circular plasmid to read it shouldn't be thrown away by an undo of some
+    /// unrelated edit — so every other step leaves the drawing alone.
+    fn follow_topology(mut self, from: &Plasmid, to: &Plasmid) {
+        if from.circular != to.circular {
+            self.linear_view.set(!to.circular);
+        }
+    }
+
     pub fn undo(mut self) {
         let Some(prev) = self.undo.write().pop() else { return };
         if let Some(cur) = self.plasmid.peek().clone() {
+            self.follow_topology(&cur, &prev);
             self.redo.write().push(cur);
         }
         self.plasmid.set(Some(prev));
@@ -414,6 +433,7 @@ impl Ori {
     pub fn redo(mut self) {
         let Some(next) = self.redo.write().pop() else { return };
         if let Some(cur) = self.plasmid.peek().clone() {
+            self.follow_topology(&cur, &next);
             self.undo.write().push(cur);
         }
         self.plasmid.set(Some(next));
