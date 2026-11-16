@@ -72,6 +72,17 @@ async def main():
         await pg.keyboard.press("Control+Shift+Z"); await pg.wait_for_timeout(200)
         res["after_redo"] = (await state(pg))["header"]
 
+        # 2b. "Edited" is a position in the history, not a latch. Undoing back
+        # to what was loaded leaves nothing to save, so the tab shouldn't warn
+        # about work that no longer exists.
+        res["redo_is_edited"] = "●" in res["after_redo"]
+        await pg.get_by_title("Undo (Ctrl+Z)").click(); await pg.wait_for_timeout(300)
+        res["undone_to_load"] = (await state(pg))["header"]
+        res["undone_to_load_is_clean"] = "●" not in res["undone_to_load"]
+        await pg.locator("body").click(position={"x": 5, "y": 5})
+        await pg.keyboard.press("Control+Shift+Z"); await pg.wait_for_timeout(300)
+        res["edited_again"] = "●" in (await state(pg))["header"]
+
         # 3. Delete a region overlapping the end of tet (tet = 86..1276).
         await drag_select(pg, n, 1200, 1400)
         if not await pg.locator("textarea.bases").count():
@@ -101,6 +112,13 @@ async def main():
         res["saved_locus"] = text.splitlines()[0]
         res["saved_has_feature"] = '/label="my insert"' in text
         res["dirty_after_save"] = await pg.locator(".dirty").count()
+        # The saved point moves with the save: stepping back off it is an
+        # unsaved change again, and stepping forward onto it is not.
+        await pg.locator("body").click(position={"x": 5, "y": 5})
+        await pg.keyboard.press("Control+z"); await pg.wait_for_timeout(300)
+        res["dirty_after_undoing_past_save"] = await pg.locator(".dirty").count()
+        await pg.keyboard.press("Control+Shift+Z"); await pg.wait_for_timeout(300)
+        res["dirty_back_at_save"] = await pg.locator(".dirty").count()
         await pg.locator("input[type=file]").set_input_files(path)
         await pg.wait_for_timeout(800)
         res["reopened"] = await state(pg)

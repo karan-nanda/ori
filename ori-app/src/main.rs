@@ -1,4 +1,4 @@
-//! Ori: a free, local-first plasmid map viewer and cloning toolkit.
+﻿//! Ori: a free, local-first plasmid map viewer and cloning toolkit.
 //!
 //! All analysis lives in `ori-core`; this crate is only UI. Files never
 //! leave the browser: parsing and analysis run in WebAssembly.
@@ -153,6 +153,12 @@ pub struct Ori {
     pub redo: Signal<Vec<Rc<Plasmid>>>,
     /// Edited since load/export.
     pub dirty: Signal<bool>,
+    /// Where the file on disk sits in the history: the undo depth at the last
+    /// load or export. `None` means nothing on disk matches this at all (an
+    /// assembly we built). Since a new edit clears the redo stack, the undo
+    /// depth is a unique position in a linear history, which is what lets
+    /// undoing back to the loaded state stop calling itself edited.
+    pub clean_at: Signal<Option<usize>>,
     /// One-line message after an edit ("Inserted 6 bp · trimmed: tet").
     pub notice: Signal<Option<String>>,
     pub sites: Memo<Rc<SiteTable>>,
@@ -230,6 +236,9 @@ impl Ori {
         self.undo.set(vec![]);
         self.redo.set(vec![]);
         self.notice.set(notice);
+        // A file we parsed is on disk as it stands; one we built never was, so
+        // there is no history position that counts as saved.
+        self.clean_at.set((!dirty).then_some(0));
         self.set_dirty(dirty);
         let d = *self.doc.peek();
         self.doc.set(d + 1);
@@ -271,6 +280,7 @@ impl Ori {
         self.notice.set(None);
         self.undo.set(vec![]);
         self.redo.set(vec![]);
+        self.clean_at.set(Some(0));
         // Clears the beforeunload guard too: there is nothing left to lose.
         self.set_dirty(false);
         let d = *self.doc.peek();
@@ -284,6 +294,15 @@ impl Ori {
     /// Drop the highlight. A click on empty map, or Escape.
     pub fn clear_selection(mut self) {
         self.selection.set(None);
+    }
+
+    /// Recompute "edited" from *where we are in the history*, rather than from
+    /// the fact that something happened. Undoing back to the state that was
+    /// loaded leaves nothing to save, and saying "edited" there means the tab
+    /// warns about work that doesn't exist.
+    fn refresh_dirty(self) {
+        let at = self.undo.peek().len();
+        self.set_dirty(*self.clean_at.peek() != Some(at));
     }
 
     fn set_dirty(mut self, d: bool) {
@@ -397,7 +416,7 @@ impl Ori {
         self.redo.write().clear();
         self.plasmid.set(Some(Rc::new(new)));
         self.hover.set(None);
-        self.set_dirty(true);
+        self.refresh_dirty();
     }
 
     /// Keep the drawing honest across an undo or redo.
@@ -427,7 +446,7 @@ impl Ori {
         self.plasmid.set(Some(prev));
         self.selection.set(None);
         self.notice.set(Some("Undone".into()));
-        self.set_dirty(true);
+        self.refresh_dirty();
     }
 
     pub fn redo(mut self) {
@@ -439,7 +458,7 @@ impl Ori {
         self.plasmid.set(Some(next));
         self.selection.set(None);
         self.notice.set(Some("Redone".into()));
-        self.set_dirty(true);
+        self.refresh_dirty();
     }
 
     /// Save as a file download (GenBank or FASTA).
@@ -453,6 +472,11 @@ impl Ori {
         let stem = file_stem(&p.name);
         download(&format!("{stem}.{ext}"), &text);
         if genbank {
+            // This history position is now the one on disk, so undoing away
+            // from it and back again is tracked from here. FASTA deliberately
+            // doesn't count: it carries no annotations, so saving one doesn't
+            // mean the edits are safe.
+            self.clean_at.set(Some(self.undo.peek().len()));
             self.set_dirty(false);
         }
         self.notice.set(Some(format!("Downloaded {stem}.{ext}")));
@@ -669,6 +693,7 @@ fn App() -> Element {
         undo: Signal::new(vec![]),
         redo: Signal::new(vec![]),
         dirty: Signal::new(false),
+        clean_at: Signal::new(Some(0)),
         notice: Signal::new(None),
         sites,
         orfs,
@@ -958,3 +983,4 @@ fn Notice() -> Element {
         }
     }
 }
+
