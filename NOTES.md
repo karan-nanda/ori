@@ -86,11 +86,12 @@ Working and tested:
 - **Sequencing walk**: in the Primers tab, a set of primers spaced so every base is read, each
   checked for binding exactly once, with an order sheet to copy. "Both strands" designs a second
   set facing the other way, so every base is read by two traces that had to agree, and the summary
-  says which of the three things it got — every base unread, read once, or read both ways. See
-  "Sequencing" below.
+  says which of the three things it got — every base unread, read once, or read both ways. The
+  primers saved in the file are counted as free coverage where they bind exactly once, marked
+  "have it", and left off the order sheet. See "Sequencing" below.
 - **Map image export**: SVG (vector, for a figure) or PNG at 2x (for a slide), from the group in
-  the map's bottom corner. Always the whole map, whatever the current zoom. See "Exporting the
-  map" below.
+  the map's bottom corner. Always the whole map, whatever the current zoom. **Plain** leaves out
+  the selection and any Find marks. See "Exporting the map" below.
 - **Topology as a control**: the word "circular"/"linear" in the title bar is a button, and it
   changes the molecule rather than the drawing — which enzyme sites, ORFs and reading frames exist
   at all. Bare pasted bases load as *linear* now (a FASTA file still loads circular), and the
@@ -102,7 +103,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 143 pass
+- `cargo test -p ori-core`: 146 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -132,16 +133,14 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    says whose reading its translations are. What's left is one judgement call — a paste is still
    never *asked* about, only told. If asking turns out to be better, it belongs on the welcome
    screen beside the textarea, not as a dialog after loading.
-4. **New-tool follow-ups**, all small:
-   - The sequencing walk reads both strands now. What's left there is honouring the file's saved
-     primers as free coverage, so an M13 pair already in the `.dna` isn't re-designed from scratch.
+4. **New-tool follow-ups**. The sequencing walk is **done** — both strands, and the file's saved
+   primers counted as free coverage. What's left:
    - `silent_sites` works on one gene with no view of the molecule, so it can't rank by whether
      the new site would be unique — the panel says the cut count instead. Passing the site table in
      would let it sort unique-making candidates first.
    - `excisions` requires a two-cut digest. Three-cut sets where the region is still cleanly on one
      fragment are usable and not offered.
-   - The map export carries whatever is highlighted, search marks included. That is what you see,
-     but a "plain figure" switch would be kinder than asking people to clear the box first.
+   - The map export's plain figure is **done** (the Plain toggle).
 5. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
      anything is classified. That is right for a junction overhang, but it means a site that sits
@@ -154,6 +153,9 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
      priorities would be better.
 
 Smaller loose ends:
+- **Done since**: "edited" is now a position in the history rather than a latch, so undoing back to
+  the loaded state clears it (`clean_at` in `main.rs`); undoing a topology change moves the map
+  back with the molecule; and opening a file clears the Primers tab's walk.
 - After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
 - The undo history stores whole plasmid copies. That's fine for plasmids, but would get heavy for 100 kb+ sequences.
 - The notice bar under the map stays until dismissed.
@@ -207,12 +209,12 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive13.py` | pasted sequences: a synthetic gene domesticated, the host, and the model (slow, as drive9) |
 | `drive14.py` | the conserved strip on a pasted gene, and the two ways home (slow, as drive9) |
 | `drive15.py` | find, composition, codon optimisation, silent sites, excision, export, the walk |
-| `drive16.py` | map image export: SVG and PNG, at two zoom levels, and that the file actually draws |
+| `drive16.py` | map image export: SVG and PNG, two zoom levels, the plain figure, and that each draws |
 | `drive17.py` | a pasted sequence: linear by default, topology as a control, undoing one, the inferred-frame note |
 | `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
-| `drive21.py` | the sequencing walk on both strands, and that a linear one stays a small set |
+| `drive21.py` | the walk on both strands, primers already in hand, and that a linear set stays small |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -840,4 +842,5 @@ is the house style of every generated dashboard, and it is what this was redesig
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
   one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
   it to be visible.
+
 
