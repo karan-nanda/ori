@@ -487,6 +487,14 @@ fn PrimersPanel() -> Element {
     let mut target_tm = use_signal(|| 60.0f64);
     // Computed on demand: a walk searches the whole molecule for each primer.
     let mut walk = use_signal(|| None::<sequencing::Walk>);
+    // ...and thrown away when a different molecule is opened. The walk lives
+    // in the panel rather than in `Ori`, so `open()` doesn't clear it, and a
+    // set of primers shown over the sequence they were *not* designed for is
+    // a quietly wrong answer of the worst kind. `doc` is bumped only on load.
+    use_effect(move || {
+        ori.doc.read();
+        walk.set(None);
+    });
 
     let query = ori.primer_query.read().clone();
     let cleaned = ori_core::dna::clean(query.as_bytes());
@@ -683,18 +691,33 @@ fn PrimersPanel() -> Element {
         }
         match walk.read().clone() {
             None => {
+                // Primers the file came with are free coverage: the walk
+                // designs around them rather than over them.
+                let in_hand: Vec<sequencing::Owned> = saved
+                    .iter()
+                    .map(|pr| sequencing::Owned { name: pr.name.clone(), seq: pr.seq.clone() })
+                    .collect();
                 // Each button owns a copy: two handlers can't share one.
-                let twice = p.clone();
+                let (twice, have) = (p.clone(), in_hand.clone());
                 rsx! {
+                    if !in_hand.is_empty() {
+                        p { class: "muted small-text",
+                            "The {in_hand.len()} primer(s) saved in this file are counted first, where they bind exactly once."
+                        }
+                    }
                     div { class: "panel-controls walk-start",
                         button {
                             class: "ghost",
-                            onclick: move |_| walk.set(Some(sequencing::walk(&p, *target_tm.peek(), cond))),
+                            onclick: move |_| {
+                                walk.set(Some(sequencing::walk_with(&p, *target_tm.peek(), cond, false, &in_hand)))
+                            },
                             "Design a sequencing walk"
                         }
                         button {
                             class: "ghost",
-                            onclick: move |_| walk.set(Some(sequencing::walk_both(&twice, *target_tm.peek(), cond))),
+                            onclick: move |_| {
+                                walk.set(Some(sequencing::walk_with(&twice, *target_tm.peek(), cond, true, &have)))
+                            },
                             "Both strands"
                         }
                     }
@@ -707,7 +730,9 @@ fn PrimersPanel() -> Element {
                 let complete = w.is_complete();
                 let confirmed = w.is_confirmed();
                 let reverse = w.primers.iter().filter(|sp| sp.letter() == 'R').count();
-                let both_ways = reverse > 0;
+                // Did we *walk* both strands? An owned reverse primer makes
+                // `reverse > 0` without that being true.
+                let both_ways = w.both_strands;
                 let counted = if both_ways {
                     format!("{} forward · {reverse} reverse", n_primers - reverse)
                 } else {
@@ -724,10 +749,15 @@ fn PrimersPanel() -> Element {
                     "every base read once".to_string()
                 };
                 let stem = crate::file_stem(&p.name);
-                // An order sheet: one name and one sequence per line.
+                let already = w.primers.iter().filter(|sp| sp.owned.is_some()).count();
+                // An order sheet: one name and one sequence per line. A primer
+                // already in hand is not on it — the sheet is what to buy, and
+                // a line for something in the freezer is a line someone pays
+                // for twice.
                 let sheet = w
                     .primers
                     .iter()
+                    .filter(|sp| sp.owned.is_none())
                     .map(|sp| {
                         format!(
                             "{stem}_{}{}\t{}",
@@ -738,6 +768,7 @@ fn PrimersPanel() -> Element {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                let to_order = n_primers - already;
                 rsx! {
                     div { class: "stats",
                         span { "{counted}" }
@@ -746,6 +777,9 @@ fn PrimersPanel() -> Element {
                         } else {
                             span { class: "warn", "{coverage}" }
                         }
+                        if already > 0 {
+                            span { "{already} already in hand · {to_order} to order" }
+                        }
                         span { class: "muted", "{sequencing::READ_LEN} bp reads, first {sequencing::DEAD_ZONE} discarded" }
                     }
                     if !complete && n_primers > 0 {
@@ -753,14 +787,14 @@ fn PrimersPanel() -> Element {
                             "A linear molecule's first bases can't be reached by a forward primer. Both strands designs a reverse set that reads them, or use a vector primer upstream."
                         }
                     }
-                    if complete && !confirmed && both_ways {
+                    if complete && !confirmed && both_ways && !p.circular {
                         p { class: "muted small-text",
-                            "Every base is read, but the stretches at each end of a linear molecule are read from one direction only: nothing facing forward reaches the first bases and nothing facing back reaches the last. A circular molecule has no such ends."
+                            "Every base is read, but the stretches at each end are read from one direction only: nothing facing forward reaches a linear molecule's first bases and nothing facing back reaches its last. A circular molecule has no such ends."
                         }
                     }
                     if complete && !both_ways {
                         p { class: "muted small-text",
-                            "One trace per base. Submissions are usually expected to be read from both directions, so disagreements have a second opinion — Both strands designs that set."
+                            "Submissions are usually expected to be read from both directions, so that a doubtful base has a second trace to settle it — Both strands designs that set."
                         }
                     }
                     table { class: "list",
@@ -778,7 +812,12 @@ fn PrimersPanel() -> Element {
                                 {
                                     let seq = String::from_utf8_lossy(&sp.primer.seq).into_owned();
                                     let (tm, nt) = (sp.primer.tm, sp.primer.seq.len());
-                                    let name = format!("{stem}_{}{}", sp.letter(), sp.position());
+                                    // A primer you already have keeps its own name.
+                                    let name = match &sp.owned {
+                                        Some(had) => had.clone(),
+                                        None => format!("{stem}_{}{}", sp.letter(), sp.position()),
+                                    };
+                                    let have_it = sp.owned.is_some();
                                     // Which way the trace runs, not just where it lands.
                                     let reads = if sp.letter() == 'R' {
                                         format!("← {}", fmt_range(sp.reads_start, sp.reads_end))
@@ -789,12 +828,19 @@ fn PrimersPanel() -> Element {
                                     let at = sp.position();
                                     rsx! {
                                         tr {
+                                            class: if have_it { "have-it" } else { "" },
+                                            title: if have_it { "Saved in this file — no need to order it" } else { "" },
                                             onclick: move |_| ori.select(Sel::Region {
                                                 start: rs,
                                                 end: re,
                                                 label: "sequencing read".into(),
                                             }),
-                                            td { class: "name", title: "{name}", "{name}" }
+                                            td { class: "name", title: "{name}",
+                                                "{name}"
+                                                if have_it {
+                                                    span { class: "muted", " · have it" }
+                                                }
+                                            }
                                             td { class: "mono small-text", "{seq}" }
                                             td { class: "num", "{at}" }
                                             td { class: "num muted", "{tm:.0} °C · {nt} nt" }

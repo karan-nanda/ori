@@ -19,10 +19,27 @@ Then pBR322 is made linear, where the honest answer is "every base is read,
 but the ends are read one way only", and the script asserts Ori says that
 rather than claiming confirmation.
 """
-import asyncio, json, re, sys
+import asyncio, json, random, re, sys
+import mkdna
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "."
+
+# A molecule big enough to need several reactions, carrying two primers that
+# really bind — one each way — and one that binds nowhere. Built here, so the
+# test needs no network. (Pattern from drive6.py.)
+random.seed(21)
+DNA_SEQ = "".join(random.choice("acgt") for _ in range(3000))
+COMP = {"a": "T", "c": "G", "g": "C", "t": "A"}
+HAVE_F = DNA_SEQ[500:522].upper()
+HAVE_R = "".join(COMP[c] for c in reversed(DNA_SEQ[2000:2022]))
+DNA_PRIMERS = (
+    '<?xml version="1.0"?><Primers nextValidID="4">'
+    f'<Primer name="myFwd" sequence="{HAVE_F}" description="in the freezer"/>'
+    f'<Primer name="myRev" sequence="{HAVE_R}" description="in the freezer"/>'
+    '<Primer name="nowhere" sequence="TTTTTTTTTTTTTTTTTTTTGG" description=""/>'
+    "</Primers>"
+)
 
 
 async def texts(pg, sel):
@@ -164,6 +181,54 @@ async def main():
         )
         res["linear_not_confirmed"] = "both ways" not in res["linear_summary"]
         await pg.screenshot(path=f"{OUT}/21-linear.png", full_page=True)
+
+        # ---- 7. primers the file came with are free coverage ------------
+        # A plasmid usually arrives with primers attached. Designing a fresh
+        # one to read a stretch those already read is an oligo paid for twice.
+        path = f"{OUT}/have-primers.dna"
+        mkdna.write(path, DNA_SEQ, circular=True, primers=DNA_PRIMERS)
+        await pg.locator("input[type=file]").first.set_input_files(path)
+        await pg.wait_for_timeout(1500)
+        await pg.get_by_role("button", name="Primers", exact=True).click()
+        await pg.wait_for_timeout(400)
+        res["dna_loaded"] = " ".join((await texts(pg, ".seqinfo"))[:1])[:80]
+        res["dna_saved_primers"] = await pg.locator(".panel table.list").first.locator("tbody tr").count()
+        # Opening another file has to clear the previous molecule's walk, or
+        # the panel shows one plasmid's primers over another's sequence.
+        res["dna_walk_reset"] = await pg.get_by_role("button", name="Design a sequencing walk").count() == 1
+        await pg.get_by_role("button", name="Design a sequencing walk").click()
+        await pg.wait_for_timeout(4000)
+        res["dna_summary"] = await summary(pg)
+        # The walk's table, not the "Primers in this file" one above it —
+        # both are `table.list`, and the saved list names `nowhere` too.
+        names = [
+            " ".join((await c.inner_text()).split())
+            for c in await pg.locator(".panel table.list").last.locator("tbody td.name").all()
+        ]
+        res["dna_have_it_rows"] = sum(1 for t in names if "have it" in t)
+        res["dna_uses_both_saved"] = all(
+            any(n.startswith(w) for n in names) for w in ("myFwd", "myRev")
+        )
+        # The one that binds nowhere can't be coverage and isn't claimed as it.
+        res["dna_ignores_nowhere"] = not any("nowhere" in n for n in names)
+        res["dna_says_in_hand"] = "2 already in hand" in res["dna_summary"]
+        # This molecule is circular and this was a one-direction walk. The
+        # owned reverse primer double-covers part of it, which must not be
+        # read as "both strands were walked" and explained as a linear
+        # molecule's ends — it has none.
+        panel = " ".join(await texts(pg, ".panel"))
+        res["dna_no_linear_ends_talk"] = "nothing facing forward reaches" not in panel
+        res["dna_still_offers_both"] = "Both strands designs that set" in panel
+        rows_now = await rows().count()
+        await pg.get_by_role("button", name="Copy order sheet").click()
+        await pg.wait_for_timeout(500)
+        sheet2 = [l for l in (await pg.evaluate("navigator.clipboard.readText()")).splitlines() if l.strip()]
+        # The sheet is what to buy, so what's in the freezer isn't on it.
+        res["dna_sheet_omits_owned"] = len(sheet2) == rows_now - 2
+        res["dna_sheet_has_no_saved_seq"] = not any(
+            HAVE_F in l or HAVE_R in l for l in sheet2
+        )
+        await pg.screenshot(path=f"{OUT}/21-in-hand.png", full_page=True)
 
         res["console_errors"] = errors
         print(json.dumps(res, indent=2))

@@ -82,6 +82,18 @@ pub struct SeqPrimer {
     /// a read can be as long as the whole molecule, where the start and end
     /// coincide and say nothing on their own.
     pub reads_len: usize,
+    /// The name it already has, when this is a primer that was in hand rather
+    /// than one designed here. These are free coverage: they cost nothing to
+    /// use and don't belong on an order sheet.
+    pub owned: Option<String>,
+}
+
+/// Primers already in hand — the ones saved in the file, or a lab's standard
+/// set — offered to the walk so it designs around them instead of over them.
+#[derive(Debug, Clone, Default)]
+pub struct Owned {
+    pub name: String,
+    pub seq: Vec<u8>,
 }
 
 impl SeqPrimer {
@@ -123,6 +135,11 @@ pub struct Walk {
     /// strands could not both be reached, and the usual cause is a linear
     /// molecule's two ends.
     pub single_stranded: usize,
+    /// Whether a reverse set was *designed*. Not the same as "some primer in
+    /// here is reverse": a primer already in hand can be a reverse one in a
+    /// one-direction walk, and reading that as "both strands were walked"
+    /// makes the summary explain a result nobody asked for.
+    pub both_strands: bool,
 }
 
 impl Walk {
@@ -144,7 +161,7 @@ impl Walk {
 /// read still reaches the first base not yet read, so the set comes out about
 /// as small as it can be without an exhaustive search.
 pub fn walk(p: &Plasmid, target_tm: f64, cond: TmConditions) -> Walk {
-    tally(p, forward_primers(p, target_tm, cond))
+    walk_with(p, target_tm, cond, false, &[])
 }
 
 /// Design primers that read the whole molecule from *both* directions.
@@ -159,11 +176,116 @@ pub fn walk(p: &Plasmid, target_tm: f64, cond: TmConditions) -> Walk {
 /// [`Walk::single_stranded`] on a linear molecule: nothing facing forward
 /// reads its first bases and nothing facing back reads its last.
 pub fn walk_both(p: &Plasmid, target_tm: f64, cond: TmConditions) -> Walk {
+    walk_with(p, target_tm, cond, true, &[])
+}
+
+/// The walk, told which primers are already in hand.
+///
+/// A plasmid usually arrives with primers attached — SnapGene files carry
+/// them, and every lab has a drawer of M13 and T7 oligos that bind the common
+/// backbones. Designing a fresh primer to read a stretch one of those already
+/// reads is work and money spent on nothing, so an owned primer that binds
+/// exactly once is taken as coverage and the walk fills in around it.
+///
+/// What it refuses to do:
+///
+/// - **An owned primer that doesn't bind exactly once is ignored**, silently
+///   as far as the set goes. Two sites give a mixed trace, so it is not
+///   coverage; and a primer for a different plasmid in the same file is the
+///   normal case, not an error worth stopping for.
+/// - **It never counts an owned primer's coverage without including the
+///   primer.** The returned set holds them, marked with [`SeqPrimer::owned`],
+///   so the reader can see what the gaps were designed around.
+/// - **An owned reverse primer is not forward coverage.** It is real coverage
+///   of the molecule and counts in [`Walk::uncovered`], but the forward set is
+///   still designed to read everything forward, because that is what a
+///   one-direction walk claims.
+pub fn walk_with(
+    p: &Plasmid,
+    target_tm: f64,
+    cond: TmConditions,
+    both_strands: bool,
+    owned: &[Owned],
+) -> Walk {
     let n = p.len();
-    let mut primers = forward_primers(p, target_tm, cond);
+    let have = in_hand(p, cond, owned);
+    let facing = |s: Strand| -> Vec<SeqPrimer> {
+        have.iter().filter(|sp| sp.strand == s).cloned().collect()
+    };
+    let mut primers = forward_primers(p, target_tm, cond, &facing(Strand::Forward));
+    if both_strands {
+        let back = flipped(p);
+        // An owned reverse primer is a forward one over there.
+        let free: Vec<SeqPrimer> =
+            facing(Strand::Reverse).iter().map(|sp| mirrored(sp, n, Strand::Forward)).collect();
+        primers.extend(
+            forward_primers(&back, target_tm, cond, &free)
+                .iter()
+                .map(|sp| mirrored(sp, n, Strand::Reverse)),
+        );
+    }
+    primers.extend(have);
+    Walk { both_strands, ..tally(p, primers) }
+}
+
+/// Turn primers someone already has into reads, dropping the ones that can't
+/// be trusted to give a clean trace on this molecule.
+fn in_hand(p: &Plasmid, cond: TmConditions, owned: &[Owned]) -> Vec<SeqPrimer> {
+    let n = p.len();
     let back = flipped(p);
-    primers.extend(forward_primers(&back, target_tm, cond).iter().map(|sp| mirrored(sp, n)));
-    tally(p, primers)
+    let mut out = Vec::new();
+    for o in owned {
+        let seq = dna::clean(&o.seq);
+        if seq.len() < MIN_PRIMER || seq.len() > n {
+            continue;
+        }
+        let hits = primer::find_binding_sites(p, &seq, seq.len(), 0);
+        if hits.len() != 1 {
+            continue;
+        }
+        let Some(primer) = primer::Primer::measure(seq, cond) else { continue };
+        let (h, m) = (hits[0], primer.seq.len());
+        // A reverse binder is a forward one on the flipped molecule, so it is
+        // built there and mirrored back. That way the dead zone, the read
+        // length and the end-of-a-linear-molecule clipping are decided by the
+        // same code for every primer in the set, owned or designed.
+        let (mol, start) = match h.strand {
+            Strand::Reverse => (&back, (n + n - h.start - m) % n),
+            _ => (p, h.start),
+        };
+        let Some(mut sp) = placed(mol, primer, start) else { continue };
+        sp.owned = Some(o.name.clone());
+        out.push(if h.strand == Strand::Reverse { mirrored(&sp, n, Strand::Reverse) } else { sp });
+    }
+    out
+}
+
+/// A forward primer sitting at `start` on `mol`, with where it reads worked
+/// out. `None` when there is nothing left of the molecule to read.
+fn placed(mol: &Plasmid, primer: Primer, start: usize) -> Option<SeqPrimer> {
+    let n = mol.len();
+    let m = primer.seq.len();
+    let three_prime = start + m;
+    let reads_start = (three_prime + DEAD_ZONE) % n;
+    let read_len = (READ_LEN - DEAD_ZONE).min(n);
+    // A linear molecule's read stops at its end.
+    let reads_len =
+        if mol.circular { read_len } else { read_len.min(n.saturating_sub(reads_start)) };
+    if reads_len == 0 {
+        return None;
+    }
+    // An end landing exactly on the origin is `n`, not 0.
+    let wrap = |x: usize| if x.is_multiple_of(n) { n } else { x % n };
+    Some(SeqPrimer {
+        primer,
+        strand: Strand::Forward,
+        start,
+        end: wrap(three_prime),
+        reads_start,
+        reads_end: wrap(reads_start + reads_len),
+        reads_len,
+        owned: None,
+    })
 }
 
 /// The molecule as its other strand reads it: position `i` here was position
@@ -185,18 +307,22 @@ fn flipped(p: &Plasmid) -> Plasmid {
 /// because the mirror reverses the direction the range is read in. The primer
 /// sequence itself is untouched: it is already written 5'->3' on the strand it
 /// anneals to, which is what you order.
-fn mirrored(sp: &SeqPrimer, n: usize) -> SeqPrimer {
+/// The mirror is its own inverse, so `becomes` says which way this crossing
+/// goes: `Reverse` for a primer designed on the flip and brought back,
+/// `Forward` for an owned reverse primer being sent over to be measured.
+fn mirrored(sp: &SeqPrimer, n: usize, becomes: Strand) -> SeqPrimer {
     let m = sp.primer.seq.len();
     // A mirrored end that lands exactly on the origin is `n`, not 0.
     let wrap = |x: usize| if x.is_multiple_of(n) { n } else { x % n };
     SeqPrimer {
         primer: sp.primer.clone(),
-        strand: Strand::Reverse,
+        strand: becomes,
         start: (n + n - sp.start - m) % n,
         end: wrap(n + n - sp.start),
         reads_start: (n + n - sp.reads_start - sp.reads_len) % n,
         reads_end: wrap(n + n - sp.reads_start),
         reads_len: sp.reads_len,
+        owned: sp.owned.clone(),
     }
 }
 
@@ -215,21 +341,38 @@ fn tally(p: &Plasmid, primers: Vec<SeqPrimer>) -> Walk {
     Walk {
         uncovered: (0..n).filter(|&i| !fwd[i] && !rev[i]).count(),
         single_stranded: (0..n).filter(|&i| fwd[i] != rev[i]).count(),
+        both_strands: false,
         primers,
     }
 }
 
 /// The greedy walk itself. Every primer faces forward along `p`; the reverse
 /// half of [`walk_both`] gets its direction by flipping the molecule instead.
-fn forward_primers(p: &Plasmid, target_tm: f64, cond: TmConditions) -> Vec<SeqPrimer> {
+fn forward_primers(
+    p: &Plasmid,
+    target_tm: f64,
+    cond: TmConditions,
+    free: &[SeqPrimer],
+) -> Vec<SeqPrimer> {
     let n = p.len();
     let mut primers: Vec<SeqPrimer> = Vec::new();
     // Too short to grow a primer in, let alone walk.
     if n < MIN_PRIMER + DEAD_ZONE + MAX_PRIMER {
         return primers;
     }
+    // Coverage already in hand. The walk designs around it rather than over
+    // it, and starts at the first base none of it reaches.
     let mut covered = vec![false; n];
-    let mut cursor = 0usize;
+    for sp in free {
+        for i in 0..sp.reads_len {
+            covered[(sp.reads_start + i) % n] = true;
+        }
+    }
+    let mut cursor = match (0..n).find(|&i| !covered[i]) {
+        Some(gap) => gap,
+        // Nothing left to design: what was already in hand reads all of it.
+        None => return primers,
+    };
 
     while primers.len() < MAX_PRIMERS {
         match pick(p, cursor, target_tm, cond) {
@@ -286,7 +429,6 @@ fn forward_primers(p: &Plasmid, target_tm: f64, cond: TmConditions) -> Vec<SeqPr
 /// [`TM_TOLERANCE`]; failing that, whichever in the window comes closest.
 fn pick(p: &Plasmid, must_cover: usize, target_tm: f64, cond: TmConditions) -> Option<SeqPrimer> {
     let n = p.len();
-    let read_len = (READ_LEN - DEAD_ZONE).min(n);
     // The latest a primer could start: a shortest primer, then the dead zone,
     // lands the read's first base exactly on the base we have to cover.
     let latest = must_cover.saturating_sub(MIN_PRIMER + DEAD_ZONE);
@@ -309,24 +451,7 @@ fn pick(p: &Plasmid, must_cover: usize, target_tm: f64, cond: TmConditions) -> O
         if !primer.gc_clamp {
             continue;
         }
-        let m = primer.seq.len();
-        let three_prime = s + m;
-        let reads_start = (three_prime + DEAD_ZONE) % n;
-        // A linear molecule's read stops at its end.
-        let reads_len = if p.circular { read_len } else { read_len.min(n.saturating_sub(reads_start)) };
-        if reads_len == 0 {
-            continue;
-        }
-        let end = (reads_start + reads_len) % n;
-        let sp = SeqPrimer {
-            strand: Strand::Forward,
-            start: s,
-            end: if three_prime % n == 0 { n } else { three_prime % n },
-            reads_start,
-            reads_end: if end == 0 { n } else { end },
-            reads_len,
-            primer,
-        };
+        let Some(sp) = placed(p, primer, s) else { continue };
         if !sp.covers(must_cover, n) {
             continue;
         }
@@ -365,9 +490,14 @@ mod tests {
             assert_eq!(hits.len(), 1, "{:?} binds {} times", sp.primer.seq, hits.len());
             assert_eq!(hits[0].strand, sp.strand);
             assert_eq!(hits[0].start, sp.start);
-            // ...and it is a primer someone would actually order.
-            assert!((MIN_PRIMER..=MAX_PRIMER).contains(&sp.primer.seq.len()));
-            assert!(sp.primer.gc_clamp);
+            // ...and, if we designed it, it is one someone would order. An
+            // owned primer is held to the binding checks above but not to
+            // these: it already exists, and refusing to use M13 forward
+            // because it ends in T would be advice nobody asked for.
+            if sp.owned.is_none() {
+                assert!((MIN_PRIMER..=MAX_PRIMER).contains(&sp.primer.seq.len()));
+                assert!(sp.primer.gc_clamp);
+            }
             assert!((45.0..70.0).contains(&sp.primer.tm), "Tm {}", sp.primer.tm);
             // The read begins a dead zone past the 3' end, which is the right
             // end of the footprint going forward and the left end going back.
@@ -415,6 +545,7 @@ mod tests {
         assert!(w.is_complete());
         assert!(!w.is_confirmed());
         assert_eq!(w.single_stranded, p.len());
+        assert!(!w.both_strands);
         assert!(w.primers.iter().all(|sp| sp.strand == Strand::Forward));
     }
 
@@ -490,6 +621,92 @@ mod tests {
         let trace = dna::revcomp(&p.subseq(sp.reads_start, sp.reads_end % n));
         assert_eq!(trace.len(), sp.reads_len);
         assert!(trace.iter().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')));
+    }
+
+    const M13_F: &str = "GTAAAACGACGGCCAGT";
+    const M13_R: &str = "CAGGAAACAGCTATGAC";
+
+    fn owned(pairs: &[(&str, &str)]) -> Vec<Owned> {
+        pairs.iter().map(|(n, s)| Owned { name: (*n).into(), seq: s.as_bytes().to_vec() }).collect()
+    }
+
+    /// pUC19 is the case this is for: it has the M13 sites, so anyone
+    /// sequencing one already owns two of the primers a walk would design.
+    /// Using them is a reaction and an oligo saved each, and the set has to
+    /// say which ones they are so nobody orders them twice.
+    #[test]
+    fn a_primer_already_in_hand_is_used_instead_of_designing_another() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "x").unwrap();
+        let plain = fwd(&p);
+        let have = owned(&[("M13-F", M13_F), ("M13-R", M13_R)]);
+        let w = check(&p, walk_with(&p, 58.0, TmConditions::default(), false, &have));
+        assert!(w.is_complete(), "{} bp unread", w.uncovered);
+        // Both are really in the set, named, and the forward one is counted
+        // as forward coverage.
+        let mine: Vec<&str> = w.primers.iter().filter_map(|sp| sp.owned.as_deref()).collect();
+        assert_eq!(mine.len(), 2, "{mine:?}");
+        assert!(mine.contains(&"M13-F") && mine.contains(&"M13-R"));
+        let m13f = w.primers.iter().find(|sp| sp.owned.as_deref() == Some("M13-F")).unwrap();
+        assert_eq!(m13f.strand, Strand::Forward);
+        assert_eq!(m13f.primer.seq, M13_F.as_bytes());
+        // An owned reverse primer in a one-direction walk is not a reverse
+        // walk, and the set must not claim to be one.
+        assert!(!w.both_strands);
+        assert!(w.primers.iter().any(|sp| sp.strand == Strand::Reverse));
+        // And the point of it: fewer primers to order than without them.
+        let designed = w.primers.iter().filter(|sp| sp.owned.is_none()).count();
+        assert!(designed < plain.primers.len(), "{designed} designed vs {} before", plain.primers.len());
+    }
+
+    /// M13 reverse binds the other way round, and that is how it is used.
+    /// A walk that took it as forward coverage would leave a real gap while
+    /// reporting none, which is the failure this whole module is built to
+    /// avoid.
+    #[test]
+    fn an_owned_primer_is_coverage_only_on_the_strand_it_reads() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "x").unwrap();
+        let have = owned(&[("M13-R", M13_R)]);
+        let w = check(&p, walk_with(&p, 58.0, TmConditions::default(), true, &have));
+        let m13r = w.primers.iter().find(|sp| sp.owned.as_deref() == Some("M13-R")).unwrap();
+        assert_eq!(m13r.strand, Strand::Reverse);
+        assert!(w.both_strands);
+        // Its read runs back down the molecule from its 3' end, like any
+        // other reverse primer's.
+        let n = p.len();
+        assert_eq!(m13r.reads_end % n, (m13r.start + n - DEAD_ZONE) % n);
+        // The forward half of the set still reads everything forward: a
+        // reverse primer is not forward coverage, however much it reads.
+        let reach = |s: Strand| {
+            (0..n).all(|b| w.primers.iter().any(|sp| sp.strand == s && sp.covers(b, n)))
+        };
+        assert!(reach(Strand::Forward) && reach(Strand::Reverse));
+        assert!(w.is_confirmed());
+    }
+
+    /// Free coverage has to be coverage you can believe. A primer that binds
+    /// twice gives a mixed trace and reads nothing reliably; one for a
+    /// different plasmid in the same file binds not at all. Neither is an
+    /// error worth stopping for, and neither may be counted.
+    #[test]
+    fn a_primer_that_cannot_give_a_clean_trace_is_not_free_coverage() {
+        // A plasmid with a repeated element in it — a duplicated promoter or
+        // terminator is ordinary enough — so that a real primer out of it
+        // genuinely has two sites.
+        let mut p = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "x").unwrap();
+        let repeat = p.subseq(100, 160);
+        p.seq.extend_from_slice(&repeat);
+        let twice = String::from_utf8(p.subseq(100, 122)).unwrap();
+        assert_eq!(primer::find_binding_sites(&p, twice.as_bytes(), twice.len(), 0).len(), 2);
+
+        let plain = walk(&p, 58.0, TmConditions::default());
+        let have = owned(&[
+            ("elsewhere", "TTTTTTTTTTTTTTTTTTTTGGGGGGGGCCCCCCCC"),
+            ("ambiguous", &twice),
+        ]);
+        let w = walk_with(&p, 58.0, TmConditions::default(), false, &have);
+        assert!(w.primers.iter().all(|sp| sp.owned.is_none()), "a doubtful primer was counted");
+        assert_eq!(w.primers.len(), plain.primers.len());
+        assert_eq!(w.uncovered, plain.uncovered);
     }
 
     /// Coverage being right does not make the set right. A linear walk used to

@@ -85,6 +85,12 @@ pub struct Primer {
 }
 
 impl Primer {
+    /// Measure a primer someone already has, rather than growing a new one.
+    /// `None` if its Tm can't be computed — anything but A/C/G/T in it.
+    pub fn measure(seq: Vec<u8>, cond: TmConditions) -> Option<Self> {
+        Self::new(seq, cond)
+    }
+
     fn new(seq: Vec<u8>, cond: TmConditions) -> Option<Self> {
         let tm = tm(&seq, cond)?;
         let gc = dna::gc_fraction(&seq);

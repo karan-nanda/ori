@@ -493,6 +493,14 @@ fragment instead of ordering a mutagenic primer.
 `sequencing::walk` places forward primers so that every base is read by something;
 `sequencing::walk_both` adds a second set facing the other way.
 
+- **Primers already in hand are free coverage.** `walk_with` takes an `Owned` list — the primers
+  saved in the file — resolves each through `find_binding_sites`, and seeds the greedy walk's
+  `covered` with what they read, so it designs around them. They come back in the set marked
+  `SeqPrimer::owned`, the panel labels those rows "have it", and the order sheet leaves them out,
+  since a sheet is what to buy. One that doesn't bind exactly once is dropped without comment: two
+  sites give a mixed trace, and a primer for a different plasmid in the same file is the normal
+  case, not an error. An owned *reverse* primer is real coverage but never forward coverage, so a
+  one-direction walk still designs a forward set that reads everything.
 - **The reverse half is not a second algorithm.** `walk_both` reverse-complements the molecule,
   runs the *same* greedy walk over it, and mirrors the coordinates back (`flipped` and `mirrored`),
   so the uniqueness check, the dead zone and the reach-the-gap rule can't drift into saying
@@ -737,6 +745,12 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **A panel's own state outlives the molecule it describes.** `ori.open()` clears the fields on
+  `Ori`, but a `use_signal` inside a panel is untouched, and the panel isn't remounted on load
+  (`doc` keys the map, not the tabs). The sequencing walk showed the previous plasmid's primers
+  over a newly opened sequence until a `use_effect` on `ori.doc` cleared it. The Assembly tab's
+  donor file is the same shape of thing. If a panel caches something derived from the sequence,
+  it needs that effect.
 - **A state change made *beside* the plasmid doesn't get undone with it.** `undo`/`redo` restore
   `ori.plasmid` and nothing else, so `set_topology`'s second half — pointing `linear_view` at the
   new topology — survived an undo: the molecule came back circular while the map stayed a straight
