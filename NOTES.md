@@ -1,6 +1,6 @@
-# Where to pick up
+﻿# Where to pick up
 
-Last updated: 2026-11-13
+Last updated: 2026-11-16
 
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
@@ -9,8 +9,11 @@ sites, `4df518a` excision, `866dc2b` selection export, `87b7792` the sequencing 
 pasted-sequence fixes (linear by default, and topology as a control), and `240be98` Find hits
 marked on the map, `3b8acc9` fixing a whole set of clashing overhangs at once, and `bdff4dc` the
 refusal sentence saying each thing once. Then `746fc65` scoping auto-annotation and retiring the
-fragment-order idea, and `7fee284` taking a fragment from another file. Nothing is half-finished
-and the tree is clean — start from "Next steps".
+fragment-order idea, and `7fee284` taking a fragment from another file. Then the sequencing walk
+learned the other strand — and the browser check written for it turned up a real bug in the walk
+that was already there: a linear molecule got 64 primers instead of 7, with its coverage reported
+correctly the whole time. Both are in that one commit, since the fix is what makes the feature's
+numbers mean anything. Nothing is half-finished and the tree is clean — start from "Next steps".
 
 ## State right now
 
@@ -80,8 +83,11 @@ Working and tested:
   virtual digest and shows the gel.
 - **Selection export**: Copy DNA, Copy ⇄ (reverse complement), Copy protein, and Save FASTA for
   just the selection.
-- **Sequencing walk**: in the Primers tab, a set of forward primers spaced so every base is read,
-  each checked for binding exactly once, with an order sheet to copy. See "Sequencing" below.
+- **Sequencing walk**: in the Primers tab, a set of primers spaced so every base is read, each
+  checked for binding exactly once, with an order sheet to copy. "Both strands" designs a second
+  set facing the other way, so every base is read by two traces that had to agree, and the summary
+  says which of the three things it got — every base unread, read once, or read both ways. See
+  "Sequencing" below.
 - **Map image export**: SVG (vector, for a figure) or PNG at 2x (for a slide), from the group in
   the map's bottom corner. Always the whole map, whatever the current zoom. See "Exporting the
   map" below.
@@ -96,7 +102,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 138 pass
+- `cargo test -p ori-core`: 143 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -127,8 +133,8 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
    never *asked* about, only told. If asking turns out to be better, it belongs on the welcome
    screen beside the textarea, not as a dialog after loading.
 4. **New-tool follow-ups**, all small:
-   - The sequencing walk is forward-only. Reverse primers for the other strand, and honouring the
-     file's saved primers as free coverage, would both be worth having.
+   - The sequencing walk reads both strands now. What's left there is honouring the file's saved
+     primers as free coverage, so an M13 pair already in the `.dna` isn't re-designed from scratch.
    - `silent_sites` works on one gene with no view of the molecule, so it can't rank by whether
      the new site would be unique — the panel says the cut count instead. Passing the site table in
      would let it sort unique-making candidates first.
@@ -206,6 +212,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive18.py` | Find hits marked on the map, and that the map's own geometry never re-renders |
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
+| `drive21.py` | the sequencing walk on both strands, and that a linear one stays a small set |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -483,8 +490,32 @@ fragment instead of ordering a mutagenic primer.
 
 ## Sequencing
 
-`sequencing::walk` places forward primers so that every base is read by something.
+`sequencing::walk` places forward primers so that every base is read by something;
+`sequencing::walk_both` adds a second set facing the other way.
 
+- **The reverse half is not a second algorithm.** `walk_both` reverse-complements the molecule,
+  runs the *same* greedy walk over it, and mirrors the coordinates back (`flipped` and `mirrored`),
+  so the uniqueness check, the dead zone and the reach-the-gap rule can't drift into saying
+  different things about the two strands. A half-open range `[a, a+len)` over there is
+  `[n-a-len, n-a)` here, because the mirror reverses the direction a range is read in. The primer
+  sequence itself is untouched: it is already written 5'→3' on the strand it anneals to.
+- **The two sets are designed independently**, each covering the whole molecule, rather than the
+  reverse one filling in what the forward one missed. A base read once has not been confirmed,
+  however many of its neighbours were.
+- **`Walk` reports three states, not two**: `uncovered` (nothing read it), `single_stranded` (one
+  trace), and neither (`is_confirmed`). A forward-only walk honestly reports every base as
+  single-stranded — that is what it is, not a complaint — so don't "fix" that to zero.
+- **A linear molecule can never be confirmed at its ends**, because nothing facing forward reaches
+  its first bases and nothing facing back reaches its last. On pBR322 made linear that is 169 bp,
+  and the panel says so rather than rounding it off.
+- **Coverage being right doesn't make the set right.** `drive21.py` found a walk returning 128
+  primers for a 4.4 kb linear molecule — `MAX_PRIMERS` twice over — while reporting its coverage
+  exactly. The search for the next gap wrapped past the end onto the first bases, which nothing
+  facing forward can reach, so the cursor stepped on and re-placed primers already placed. Every
+  per-primer check still passed: each duplicate was a real, uniquely-binding primer. The fix is one
+  branch in `forward_primers` (don't wrap when `!p.circular`) and
+  `a_linear_walk_has_no_redundant_primers` is the test that would have caught it — it counts the
+  set and drops each primer in turn, which the old linear test never did.
 - **Reaching the gap is a requirement, not a ranking.** The first version chose each primer by
   melting temperature alone and left 39 bp of pUC19 and 100 bp of pBR322 unread *between*
   consecutive reads — a hole in the middle of the thing being verified. A candidate only counts if
@@ -780,3 +811,4 @@ is the house style of every generated dashboard, and it is what this was redesig
 - Playwright: the file input is hidden behind a styled label, and the welcome screen has a second
   one. Use `.first` and `set_input_files` (which works on a hidden input) rather than waiting for
   it to be visible.
+

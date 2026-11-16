@@ -679,43 +679,88 @@ fn PrimersPanel() -> Element {
         }
         h3 { "Sequence the whole thing" }
         p { class: "muted small-text",
-            "A set of forward primers spaced so that every base is read by something — what you order to prove a construct is the construct. Each one is checked for binding exactly once, since a primer with two sites gives a mixed trace."
+            "A set of primers spaced so that every base is read by something — what you order to prove a construct is the construct. Each one is checked for binding exactly once, since a primer with two sites gives a mixed trace. Both strands designs a second set facing the other way, so every base is read by two traces that had to agree."
         }
         match walk.read().clone() {
-            None => rsx! {
-                button {
-                    class: "ghost",
-                    onclick: move |_| walk.set(Some(sequencing::walk(&p, *target_tm.peek(), cond))),
-                    "Design a sequencing walk"
+            None => {
+                // Each button owns a copy: two handlers can't share one.
+                let twice = p.clone();
+                rsx! {
+                    div { class: "panel-controls walk-start",
+                        button {
+                            class: "ghost",
+                            onclick: move |_| walk.set(Some(sequencing::walk(&p, *target_tm.peek(), cond))),
+                            "Design a sequencing walk"
+                        }
+                        button {
+                            class: "ghost",
+                            onclick: move |_| walk.set(Some(sequencing::walk_both(&twice, *target_tm.peek(), cond))),
+                            "Both strands"
+                        }
+                    }
                 }
-            },
+            }
             Some(w) => {
                 let n_primers = w.primers.len();
                 let uncovered = w.uncovered;
+                let once_only = w.single_stranded;
                 let complete = w.is_complete();
+                let confirmed = w.is_confirmed();
+                let reverse = w.primers.iter().filter(|sp| sp.letter() == 'R').count();
+                let both_ways = reverse > 0;
+                let counted = if both_ways {
+                    format!("{} forward · {reverse} reverse", n_primers - reverse)
+                } else {
+                    format!("{n_primers} primers")
+                };
+                // What the set actually establishes, in as few words as it takes.
+                let coverage = if !complete {
+                    format!("{uncovered} bp unread")
+                } else if confirmed {
+                    "every base read both ways".to_string()
+                } else if both_ways {
+                    format!("{once_only} bp on one strand only")
+                } else {
+                    "every base read once".to_string()
+                };
                 let stem = crate::file_stem(&p.name);
                 // An order sheet: one name and one sequence per line.
                 let sheet = w
                     .primers
                     .iter()
                     .map(|sp| {
-                        format!("{stem}_F{}\t{}", sp.position(), String::from_utf8_lossy(&sp.primer.seq))
+                        format!(
+                            "{stem}_{}{}\t{}",
+                            sp.letter(),
+                            sp.position(),
+                            String::from_utf8_lossy(&sp.primer.seq)
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
                 rsx! {
                     div { class: "stats",
-                        span { "{n_primers} primers" }
-                        if complete {
-                            span { "every base read" }
+                        span { "{counted}" }
+                        if complete && (confirmed || !both_ways) {
+                            span { "{coverage}" }
                         } else {
-                            span { class: "warn", "{uncovered} bp unread" }
+                            span { class: "warn", "{coverage}" }
                         }
                         span { class: "muted", "{sequencing::READ_LEN} bp reads, first {sequencing::DEAD_ZONE} discarded" }
                     }
                     if !complete && n_primers > 0 {
                         p { class: "muted small-text",
-                            "A linear molecule's first bases can't be reached by a forward primer; sequence them from the other strand, or from a vector primer upstream."
+                            "A linear molecule's first bases can't be reached by a forward primer. Both strands designs a reverse set that reads them, or use a vector primer upstream."
+                        }
+                    }
+                    if complete && !confirmed && both_ways {
+                        p { class: "muted small-text",
+                            "Every base is read, but the stretches at each end of a linear molecule are read from one direction only: nothing facing forward reaches the first bases and nothing facing back reaches the last. A circular molecule has no such ends."
+                        }
+                    }
+                    if complete && !both_ways {
+                        p { class: "muted small-text",
+                            "One trace per base. Submissions are usually expected to be read from both directions, so disagreements have a second opinion — Both strands designs that set."
                         }
                     }
                     table { class: "list",
@@ -732,8 +777,14 @@ fn PrimersPanel() -> Element {
                             for sp in w.primers.iter().cloned() {
                                 {
                                     let seq = String::from_utf8_lossy(&sp.primer.seq).into_owned();
-                                    let (name, tm, nt) = (format!("{stem}_F{}", sp.position()), sp.primer.tm, sp.primer.seq.len());
-                                    let reads = fmt_range(sp.reads_start, sp.reads_end);
+                                    let (tm, nt) = (sp.primer.tm, sp.primer.seq.len());
+                                    let name = format!("{stem}_{}{}", sp.letter(), sp.position());
+                                    // Which way the trace runs, not just where it lands.
+                                    let reads = if sp.letter() == 'R' {
+                                        format!("← {}", fmt_range(sp.reads_start, sp.reads_end))
+                                    } else {
+                                        format!("{} →", fmt_range(sp.reads_start, sp.reads_end))
+                                    };
                                     let (rs, re) = (sp.reads_start, sp.reads_end);
                                     let at = sp.position();
                                     rsx! {
