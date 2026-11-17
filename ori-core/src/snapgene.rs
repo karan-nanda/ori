@@ -1,4 +1,4 @@
-//! SnapGene `.dna` reader.
+//! SnapGene `.dna` reader and writer.
 //!
 //! The format is undocumented, so this follows the community
 //! reverse-engineering (the same structure Biopython's `SnapGeneIO` reads) and
@@ -32,6 +32,13 @@
 //!   feature through the origin as a descending range (`3925-2`). That maps
 //!   straight onto Ori's own convention, where `end <= start` means the region
 //!   wraps.
+//!
+//! The writer, [`to_snapgene`], emits the same five packets SnapGene's own
+//! files open with — cookie, sequence, features, primers, notes — and nothing
+//! else. What it leaves out is what Ori doesn't know: methylation, the enzyme
+//! set, primer binding sites (SnapGene recomputes those), history. It is
+//! checked by reading its output back here and, independently, with
+//! Biopython's reader (`tools/snapgene_check.py`).
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -109,7 +116,14 @@ pub fn parse(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
         None => String::new(),
     };
 
-    Ok(Plasmid { name: fallback_name.to_string(), description, seq, circular, features })
+    // SnapGene names a sequence after its file, so the name is the filename —
+    // without the extension, or saving it again would write `x.dna.dna`.
+    let name = match fallback_name.len().checked_sub(4) {
+        Some(k) if fallback_name.is_char_boundary(k) && fallback_name[k..].eq_ignore_ascii_case(".dna") && k > 0 => &fallback_name[..k],
+        _ => fallback_name,
+    };
+
+    Ok(Plasmid { name: name.to_string(), description, seq, circular, features })
 }
 
 /// The primers stored in a `.dna` file, in file order.
@@ -205,7 +219,14 @@ fn read_features(xml: &[u8], n: usize, circular: bool) -> Result<Vec<Feature>, L
                     segs.push((a - 1, b));
                 }
             }
-            b"Q" if open => qname = attr(e, "name").unwrap_or_default(),
+            b"Q" if open => {
+                qname = attr(e, "name").unwrap_or_default();
+                // A `<Q/>` with no value is a flag qualifier (`/pseudo`), which
+                // is how the writer below stores one.
+                if closing && !qname.is_empty() && !quals.iter().any(|(k, _)| *k == qname) {
+                    quals.push((qname.clone(), String::new()));
+                }
+            }
             b"V" if open && !qname.is_empty() => {
                 let v = attr(e, "text")
                     .map(|s| plain_text(&s))
@@ -219,13 +240,10 @@ fn read_features(xml: &[u8], n: usize, circular: bool) -> Result<Vec<Feature>, L
                 if v.is_empty() {
                     continue;
                 }
-                match quals.iter_mut().find(|(k, _)| *k == qname) {
-                    Some((_, old)) => {
-                        old.push(' ');
-                        old.push_str(&v);
-                    }
-                    None => quals.push((qname.clone(), v)),
-                }
+                // Several values under one `<Q>` are that qualifier given more
+                // than once — GenBank's two `/note` lines — so each is kept as
+                // its own entry rather than run together into one string.
+                quals.push((qname.clone(), v));
             }
             _ => {}
         }
@@ -321,6 +339,142 @@ fn read_primers(xml: &[u8]) -> Result<Vec<SavedPrimer>, LoadError> {
         }
     }
     Ok(out)
+}
+
+/// Qualifiers SnapGene stores as numbers (`<V int=".."/>`) rather than text.
+const INT_QUALIFIERS: &[&str] = &["codon_start", "transl_table"];
+
+/// Write a `.dna` file: the sequence, its topology, the features (through the
+/// origin included), the description, and `primers`.
+///
+/// `colour` gives each feature kind its colour on SnapGene's map; Ori passes
+/// its own palette so the file looks the way it did on screen.
+///
+/// The name isn't stored: SnapGene takes it from the filename, as the reader
+/// above does.
+pub fn to_snapgene(p: &Plasmid, primers: &[SavedPrimer], colour: &dyn Fn(&str) -> String) -> Vec<u8> {
+    let n = p.len();
+    let mut out = Vec::with_capacity(n + 4096);
+    let mut packet = |kind: u8, body: &[u8]| {
+        out.push(kind);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(body);
+    };
+
+    // "SnapGene", then the file kind (1 = DNA) and the export and import
+    // format versions, as in a file SnapGene 5 wrote.
+    let mut cookie = b"SnapGene".to_vec();
+    cookie.extend_from_slice(&[0, 1, 0, 14, 0, 16]);
+    packet(COOKIE, &cookie);
+
+    // Bit 0 circular, bit 1 double-stranded. SnapGene's own files also set
+    // bits for Dam, Dcm and EcoKI methylation; those describe the strain the
+    // DNA was grown in, which Ori doesn't know, so they are left clear rather
+    // than claimed.
+    let mut dna = vec![if p.circular { 0b11 } else { 0b10 }];
+    dna.extend_from_slice(&p.seq);
+    packet(SEQUENCE, &dna);
+
+    let mut x = format!("<?xml version=\"1.0\"?><Features nextValidID=\"{}\">", p.features.len());
+    for (i, f) in p.features.iter().enumerate() {
+        // The label is the feature's name. The reader puts it back as the
+        // `label` qualifier, so writing that qualifier as well would say it twice.
+        let name = f.qualifiers.iter().find(|(k, _)| k == "label").map_or(f.label.as_str(), |(_, v)| v.as_str());
+        x += &format!("<Feature recentID=\"{i}\" name=\"{}\" type=\"{}\"", attr_text(&rich(name)), attr_text(&f.kind));
+        match f.strand {
+            Strand::Forward => x += " directionality=\"1\"",
+            Strand::Reverse => x += " directionality=\"2\"",
+            // No attribute is SnapGene's "no direction"; GenBank can't say that.
+            Strand::None => {}
+        }
+        x += " allowSegmentOverlaps=\"0\" consecutiveTranslationNumbering=\"1\">";
+        // 1-based inclusive. A feature through the origin is a descending
+        // range, as SnapGene writes one; one that ends at the origin isn't.
+        let end = if f.end == 0 { n } else { f.end };
+        let translated = if f.kind == "CDS" { " translated=\"1\"" } else { "" };
+        x += &format!(
+            "<Segment range=\"{}-{end}\" color=\"{}\" type=\"standard\"{translated}/>",
+            f.start + 1,
+            attr_text(&colour(&f.kind))
+        );
+        // A qualifier given more than once is one `<Q>` with a `<V>` per value,
+        // which is how SnapGene writes it; it sits where the key first appeared.
+        let mut keys: Vec<&str> = Vec::new();
+        for (k, _) in &f.qualifiers {
+            if k != "label" && !keys.contains(&k.as_str()) {
+                keys.push(k);
+            }
+        }
+        for k in keys {
+            let values: Vec<&str> =
+                f.qualifiers.iter().filter(|(q, v)| q == k && !v.is_empty()).map(|(_, v)| v.as_str()).collect();
+            if values.is_empty() {
+                // A flag such as `/pseudo`.
+                x += &format!("<Q name=\"{}\"/>", attr_text(k));
+                continue;
+            }
+            x += &format!("<Q name=\"{}\">", attr_text(k));
+            for v in values {
+                if INT_QUALIFIERS.contains(&k) && v.parse::<u32>().is_ok() {
+                    x += &format!("<V int=\"{v}\"/>");
+                } else {
+                    x += &format!("<V text=\"{}\"/>", attr_text(&rich(v)));
+                }
+            }
+            x += "</Q>";
+        }
+        x += "</Feature>";
+    }
+    x += "</Features>";
+    packet(FEATURES, x.as_bytes());
+
+    let mut x = format!(
+        "<?xml version=\"1.0\"?><Primers nextValidID=\"{}\"><HybridizationParams minContinuousMatchLen=\"10\" allowMismatch=\"1\" minMeltingTemperature=\"40\" showAdditionalFivePrimeMatches=\"1\" minimumFivePrimeAnnealing=\"15\"/>",
+        primers.len()
+    );
+    for (i, pr) in primers.iter().enumerate() {
+        x += &format!(
+            "<Primer recentID=\"{i}\" name=\"{}\" sequence=\"{}\" description=\"{}\"/>",
+            attr_text(&rich(&pr.name)),
+            attr_text(&String::from_utf8_lossy(&pr.seq)),
+            attr_text(&rich(&pr.description))
+        );
+    }
+    x += "</Primers>";
+    packet(PRIMERS, x.as_bytes());
+
+    let mut x = String::from("<Notes><Type>Synthetic</Type><ConfirmedExperimentally>0</ConfirmedExperimentally>");
+    let desc = p.description.trim();
+    if !desc.is_empty() {
+        x += &format!("<Description>{}</Description>", element_text(&rich(desc)));
+    }
+    x += "<SequenceClass>UNA</SequenceClass><TransformedInto>unspecified</TransformedInto></Notes>";
+    packet(NOTES, x.as_bytes());
+
+    out
+}
+
+/// A text value as SnapGene stores it. Plain text is written as it stands;
+/// text holding `<`, `>` or `&` goes inside the `<html><body>` wrapper SnapGene
+/// uses for rich text, escaped, because unwrapped it would be read as markup —
+/// by SnapGene, and by [`plain_text`] in the reader above.
+fn rich(s: &str) -> String {
+    if !s.contains(['<', '>', '&']) {
+        return s.to_string();
+    }
+    let body = s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<html><body>{body}</body></html>")
+}
+
+/// Escape for an XML attribute value. Line breaks are escaped too, since a
+/// parser normalises a literal one inside an attribute to a space.
+fn attr_text(s: &str) -> String {
+    element_text(s).replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
+}
+
+/// Escape for XML element text.
+fn element_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Flatten the HTML that SnapGene stores inside XML text: drop tags and
@@ -437,7 +591,12 @@ mod tests {
 
         assert!(is_snapgene(&data));
         let p = parse(&data, "mine.dna").unwrap();
-        assert_eq!(p.name, "mine.dna");
+        // The file's name, without the extension: saving it again as `.dna`
+        // must not give `mine.dna.dna`.
+        assert_eq!(p.name, "mine");
+        assert_eq!(parse(&data, "Mine.DNA").unwrap().name, "Mine");
+        assert_eq!(parse(&data, "pasted").unwrap().name, "pasted");
+        assert_eq!(parse(&data, ".dna").unwrap().name, ".dna");
         assert_eq!(p.description, "a test plasmid");
         assert!(p.circular);
         assert_eq!(p.seq, b"AAATGAAATAGCCCGGGAAT");
@@ -532,5 +691,149 @@ mod tests {
         // Not entities, and not tags: left alone rather than eaten.
         assert_eq!(plain_text("100% &not-an-entity"), "100% &not-an-entity");
         assert_eq!(plain_text("a < b"), "a < b");
+    }
+
+    fn grey(_: &str) -> String {
+        "#8d887c".into()
+    }
+
+    /// Features as the reader gives them back: the name is the label, which
+    /// leads the qualifiers as `label`.
+    fn as_reread(f: &Feature) -> (String, String, usize, usize, Strand, Vec<(String, String)>) {
+        let name = f.qualifiers.iter().find(|(k, _)| k == "label").map_or(f.label.clone(), |(_, v)| v.clone());
+        let mut q = vec![("label".to_string(), name.clone())];
+        q.extend(f.qualifiers.iter().filter(|(k, _)| k != "label").cloned());
+        (f.kind.clone(), name, f.start, f.end, f.strand, q)
+    }
+
+    #[test]
+    fn genbank_plasmids_survive_a_trip_through_dna() {
+        for (file, data) in [
+            ("pBR322", &include_bytes!("../../samples/pBR322.gb")[..]),
+            ("pUC19", &include_bytes!("../../samples/pUC19.gb")[..]),
+            ("pUC19_M77789", &include_bytes!("../../samples/pUC19_M77789.gb")[..]),
+        ] {
+            let p = Plasmid::parse(data, "x").unwrap();
+            let bytes = to_snapgene(&p, &[], &grey);
+            assert!(is_snapgene(&bytes), "{file}");
+            let q = parse(&bytes, &format!("{file}.dna")).unwrap();
+            assert_eq!(q.name, file);
+            assert_eq!(q.seq, p.seq, "{file}");
+            assert_eq!(q.circular, p.circular, "{file}");
+            assert_eq!(q.description, p.description, "{file}");
+            assert_eq!(q.features.len(), p.features.len(), "{file}");
+            for (a, b) in p.features.iter().zip(&q.features) {
+                let want = as_reread(a);
+                assert_eq!((&b.kind, &b.label, b.start, b.end, b.strand), (&want.0, &want.1, want.2, want.3, want.4), "{file}");
+                assert_eq!(b.qualifiers, want.5, "{file} {}", a.label);
+            }
+        }
+    }
+
+    #[test]
+    fn the_awkward_cases_round_trip() {
+        let feature = |label: &str, start, end, strand, quals: &[(&str, &str)]| Feature {
+            kind: "misc_feature".into(),
+            label: label.into(),
+            start,
+            end,
+            strand,
+            qualifiers: quals.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        };
+        let p = Plasmid {
+            name: "ignored".into(),
+            description: "pX <v2> & \"friends\"".into(),
+            seq: b"ACGTACGTACGTACGTACGT".to_vec(),
+            circular: true,
+            features: vec![
+                // Through the origin, reverse.
+                feature("wraps", 17, 2, Strand::Reverse, &[("label", "wraps")]),
+                // Ends exactly at the origin: an ordinary ascending range.
+                feature("to the end", 15, 0, Strand::Forward, &[]),
+                // No direction at all, which GenBank can't say.
+                feature("blunt", 4, 9, Strand::None, &[]),
+                // Markup-looking text, a quote, a line-break-free flag, a
+                // repeated key, and a number.
+                feature(
+                    "a<b> & c",
+                    0,
+                    1,
+                    Strand::Forward,
+                    &[
+                        ("note", "5 < 7 & \"x\""),
+                        ("pseudo", ""),
+                        ("note", "<i>not italic</i>"),
+                        ("codon_start", "2"),
+                        ("product", "β-lactamase"),
+                    ],
+                ),
+            ],
+        };
+        let primers = vec![
+            SavedPrimer { name: "fwd <1>".into(), seq: b"ACGTACGTAC".to_vec(), description: "a & b".into() },
+            SavedPrimer { name: "rev".into(), seq: b"GTACGTACGT".to_vec(), description: String::new() },
+        ];
+        let bytes = to_snapgene(&p, &primers, &grey);
+        let q = parse(&bytes, "pX.dna").unwrap();
+        assert_eq!(q.description, p.description);
+        assert_eq!(q.seq, p.seq);
+        assert!(q.circular);
+
+        let got: Vec<_> = q.features.iter().map(|f| (f.start, f.end, f.strand)).collect();
+        // `15..0` comes back as `15..20`: the same bases, the end spelled out.
+        assert_eq!(got, vec![(17, 2, Strand::Reverse), (15, 20, Strand::Forward), (4, 9, Strand::None), (0, 1, Strand::Forward)]);
+        assert_eq!(q.region_len(17, 2), p.region_len(17, 2));
+        assert_eq!(q.subseq(15, 20), p.subseq(15, 0));
+
+        let odd = &q.features[3];
+        assert_eq!(odd.label, "a<b> & c");
+        let quals: Vec<(&str, &str)> = odd.qualifiers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        // The two notes come back as two notes, together where the first one was.
+        assert_eq!(
+            quals,
+            vec![
+                ("label", "a<b> & c"),
+                ("note", "5 < 7 & \"x\""),
+                ("note", "<i>not italic</i>"),
+                ("pseudo", ""),
+                ("codon_start", "2"),
+                ("product", "β-lactamase"),
+            ]
+        );
+        assert_eq!(odd.codon_offset(), 1);
+
+        assert_eq!(saved_primers(&bytes), primers);
+    }
+
+    #[test]
+    fn a_linear_molecule_stays_linear_and_an_empty_one_has_no_extras() {
+        let p = Plasmid { name: "g".into(), description: String::new(), seq: b"ATGAAATAG".to_vec(), circular: false, features: vec![] };
+        let bytes = to_snapgene(&p, &[], &grey);
+        let q = parse(&bytes, "g.dna").unwrap();
+        assert!(!q.circular);
+        assert_eq!(q.seq, p.seq);
+        assert!(q.features.is_empty());
+        assert!(q.description.is_empty());
+        assert!(saved_primers(&bytes).is_empty());
+
+        // The packets are SnapGene's, in SnapGene's order, and nothing else.
+        let kinds: Vec<u8> = packets(&bytes).map(|(k, _)| k).collect();
+        assert_eq!(kinds, vec![COOKIE, SEQUENCE, FEATURES, PRIMERS, NOTES]);
+        // Double-stranded, and the circular bit clear.
+        assert_eq!(packets(&bytes).nth(1).unwrap().1[0], 0b10);
+        let circ = to_snapgene(&Plasmid { circular: true, ..p }, &[], &grey);
+        assert_eq!(packets(&circ).nth(1).unwrap().1[0], 0b11);
+    }
+
+    #[test]
+    fn colours_come_from_the_caller() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let bytes = to_snapgene(&p, &[], &|k: &str| if k == "CDS" { "#4878a6".into() } else { "#8d887c".into() });
+        let (_, xml) = packets(&bytes).find(|(k, _)| *k == FEATURES).unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        let cds = p.features.iter().filter(|f| f.kind == "CDS").count();
+        assert!(cds > 0);
+        assert_eq!(xml.matches("color=\"#4878a6\" type=\"standard\" translated=\"1\"").count(), cds);
+        assert_eq!(xml.matches("color=").count(), p.features.len());
     }
 }

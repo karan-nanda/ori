@@ -461,26 +461,44 @@ impl Ori {
         self.refresh_dirty();
     }
 
-    /// Save as a file download (GenBank or FASTA).
-    pub fn export(mut self, genbank: bool) {
+    /// Save as a file download.
+    pub fn export(mut self, format: SaveAs) {
         let Some(p) = self.plasmid.peek().clone() else { return };
-        let (text, ext) = if genbank {
-            (ori_core::genbank::to_genbank(&p), "gb")
-        } else {
-            (ori_core::genbank::to_fasta(&p), "fasta")
-        };
         let stem = file_stem(&p.name);
-        download(&format!("{stem}.{ext}"), &text);
-        if genbank {
+        let ext = match format {
+            SaveAs::GenBank => "gb",
+            SaveAs::Fasta => "fasta",
+            SaveAs::SnapGene => "dna",
+        };
+        let file = format!("{stem}.{ext}");
+        match format {
+            SaveAs::GenBank => download(&file, &ori_core::genbank::to_genbank(&p)),
+            SaveAs::Fasta => download(&file, &ori_core::genbank::to_fasta(&p)),
+            // The primers a SnapGene file came with go back into it, so opening
+            // a .dna and saving it again doesn't quietly drop them.
+            SaveAs::SnapGene => download_bytes(
+                &file,
+                &snapgene::to_snapgene(&p, &self.saved_primers.peek(), &|kind: &str| feature_color(kind).to_string()),
+            ),
+        }
+        if format != SaveAs::Fasta {
             // This history position is now the one on disk, so undoing away
             // from it and back again is tracked from here. FASTA deliberately
             // doesn't count: it carries no annotations, so saving one doesn't
-            // mean the edits are safe.
+            // mean the edits are safe. GenBank and SnapGene both carry them.
             self.clean_at.set(Some(self.undo.peek().len()));
             self.set_dirty(false);
         }
-        self.notice.set(Some(format!("Downloaded {stem}.{ext}")));
+        self.notice.set(Some(format!("Downloaded {file}")));
     }
+}
+
+/// What the toolbar saves as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveAs {
+    GenBank,
+    Fasta,
+    SnapGene,
 }
 
 pub fn use_ori() -> Ori {
@@ -598,6 +616,24 @@ pub fn download(name: &str, text: &str) {
     );
     let _ = ev.send(name.to_string());
     let _ = ev.send(text.to_string());
+}
+
+/// Trigger a download of binary data. The bytes cross the eval channel as a
+/// JSON array of numbers, which is bulky but fine at plasmid sizes.
+pub fn download_bytes(name: &str, bytes: &[u8]) {
+    let ev = document::eval(
+        r#"
+        const name = await dioxus.recv();
+        const bytes = await dioxus.recv();
+        const blob = new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        const a = Object.assign(document.createElement("a"), { href: url, download: name });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        "#,
+    );
+    let _ = ev.send(name.to_string());
+    let _ = ev.send(bytes.to_vec());
 }
 
 /// Copy text to the clipboard.
@@ -734,7 +770,7 @@ fn App() -> Element {
             match k.as_str() {
                 "undo" => ori.undo(),
                 "redo" => ori.redo(),
-                "save" => ori.export(true),
+                "save" => ori.export(SaveAs::GenBank),
                 "clear" => ori.clear_selection(),
                 _ => {}
             }
@@ -866,14 +902,20 @@ fn Header() -> Element {
                         button {
                             class: if dirty { "primary" } else { "ghost" },
                             title: "Download as GenBank (Ctrl+S)",
-                            onclick: move |_| ori.export(true),
+                            onclick: move |_| ori.export(SaveAs::GenBank),
                             "Save .gb"
                         }
                         button {
                             class: "ghost",
                             title: "Download as FASTA",
-                            onclick: move |_| ori.export(false),
+                            onclick: move |_| ori.export(SaveAs::Fasta),
                             "FASTA"
+                        }
+                        button {
+                            class: "ghost",
+                            title: "Download as a SnapGene file",
+                            onclick: move |_| ori.export(SaveAs::SnapGene),
+                            ".dna"
                         }
                     }
                 }

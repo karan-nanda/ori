@@ -1,6 +1,6 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-16
+Last updated: 2026-11-17
 
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
@@ -14,6 +14,12 @@ learned the other strand — and the browser check written for it turned up a re
 that was already there: a linear molecule got 64 primers instead of 7, with its coverage reported
 correctly the whole time. Both are in that one commit, since the fix is what makes the feature's
 numbers mean anything. Nothing is half-finished and the tree is clean — start from "Next steps".
+
+Since then: **who Ori is for was decided — biotech and pharma teams, not universities.** Academic
+labs expect free tools and buy slowly through procurement; industry pays for the same product at
+several times the price, and buys on the things below rather than on features. That decision is
+what orders "Next steps" now. The first of them, SnapGene `.dna` *export*, is done: a team won't
+adopt an editor that can't hand files back to the one everybody else uses.
 
 ## State right now
 
@@ -39,9 +45,12 @@ Working and tested:
   which is what makes it safe to offer. When more than one junction clashes, `assembly::clean_set`
   searches for an arrangement that clears them all at once, since one at a time can be a dead end.
   See "Overhangs" below.
-- **SnapGene `.dna` import**: features (including ones through the origin), the description, and
-  the primers saved in the file, which the Primers tab lists. Reading only; Ori still exports
-  GenBank and FASTA.
+- **SnapGene `.dna` import and export**: reading gives the features (including ones through the
+  origin), the description, and the primers saved in the file, which the Primers tab lists.
+  Writing (`snapgene::to_snapgene`, the toolbar's **.dna**) puts all of that back, with Ori's own
+  feature colours, and counts as a save that clears "edited" because the annotations survive it.
+  The name is the *file's*, not a field inside it, so the reader now strips `.dna` from it — or
+  saving a file again would write `x.dna.dna`. See "Writing .dna" below.
 - **Protein tolerance strip**: an opt-in track under the translations in the sequence view
   showing which residues evolution has held fixed — under the inferred frames of an unannotated
   sequence as much as under annotated CDSs. Off until the user clicks it, because the first use
@@ -103,13 +112,37 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 146 pass
+- `cargo test -p ori-core`: 150 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
 ## Next steps (in order)
+
+Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
+roughly in the order it decides a trial:
+
+- **It has to hand files back.** `.dna` export is done. What is still missing is the
+  `<BindingSite>` elements inside the primers packet: Ori writes each saved primer's name and
+  bases, but not where it anneals, and a reader that lists primers from their binding sites —
+  Biopython does — therefore shows none. SnapGene itself recomputes them on open, so this is
+  cosmetic for SnapGene users and not for anyone else. The shape of the work: find where a
+  primer's 3' end matches the template exactly over at least `minContinuousMatchLen` (10) bases,
+  and write one `<BindingSite location="a-b" boundStrand="0|1">` per hit. Note the coordinate
+  trap — **a primer's `location` is 0-based where a feature's `Segment range` is 1-based**;
+  Biopython compensates for exactly that, and the three primers in
+  `linebreak_in_qualifier_text.dna` confirm it against the bases.
+- **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
+  say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
+  implicit in the architecture, and worth a self-hostable or fully offline build.
+- **Team features**: a shared library of constructs and primers, versioning, who changed what.
+  This is what turns one user into an account, and none of it exists.
+- **An audit trail**: which construct changed, by whom, when. Regulated teams buy on it.
+- **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, and
+  deals close on it.
+
+The technical follow-ups below are still live, but none of them is what wins a team.
 
 1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**,
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
@@ -173,8 +206,13 @@ Smaller loose ends:
 - ORFs have no labels in either view, only bars.
 - A long sequence on one line is heavily compressed. Zoom works, but there's no "wrap the line
   over several rows" view like the base-level one.
-- Only the first 4 of the ~20 SnapGene packet types are read. Alignments, the edit history and
-  custom enzyme sets are skipped, and several of those are xz-compressed if they're ever wanted.
+- Only the first 4 of the ~20 SnapGene packet types are read, and 5 are written. Alignments, the
+  edit history and custom enzyme sets are skipped, and several of those are xz-compressed if
+  they're ever wanted. A `.dna` Ori wrote therefore opens with no enzyme set chosen and no
+  methylation claimed; SnapGene fills those in itself.
+- A `.dna` Ori wrote has not been opened in SnapGene itself — nobody here has a licence. It
+  matches the structure of files SnapGene wrote and Biopython reads it back correctly
+  (`drive22.py`), which is as far as the checks can go.
 
 ## Running it
 
@@ -215,6 +253,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
 | `drive21.py` | the walk on both strands, primers already in hand, and that a linear set stays small |
+| `drive22.py` | `.dna` export: the real button, the bytes, and Biopython reading them back |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -242,7 +281,8 @@ python tools/snapgene_check.py
 ```
 
 It downloads files SnapGene itself wrote (the fixtures Biopython uses) and asserts what Ori makes
-of them. The unit tests build their own `.dna` files, so on their own they only prove the reader
+of them. `drive22.py` covers the other direction with `--with biopython`, and
+`cargo run -p ori-core --example todna -- in.gb out.dna` writes one file for checking by hand. The unit tests build their own `.dna` files, so on their own they only prove the reader
 agrees with the writer in its own test module. Nothing is vendored into the repo.
 `cargo run -p ori-core --example dump -- file.dna` prints one file the same way, for reading by eye.
 
@@ -276,9 +316,11 @@ number but not a plausible wrong one.
     `plan_with` additionally takes a `Tolerance` and fills `Unfixable::rescues` — see "Rescue".
     `assembly::overhang_clash` / `suggest_shifts` / `shifted` are the junction-moving trio —
     see "Overhangs". `plan_with` takes its host and protein model in one `Advice` struct.
-  - `snapgene.rs`: the `.dna` reader. `Plasmid::parse` sniffs the leading packet and dispatches
-    here. The module header documents the packet layout and the two awkward parts: qualifier text
-    is HTML inside XML, and a feature through the origin is a descending range.
+  - `snapgene.rs`: the `.dna` reader and writer. `Plasmid::parse` sniffs the leading packet and
+    dispatches here; `to_snapgene` goes the other way and takes the feature palette as a closure,
+    so the core stays free of the app's colours. The module header documents the packet layout
+    and the two awkward parts: qualifier text is HTML inside XML, and a feature through the
+    origin is a descending range. See "Writing .dna" below.
   - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`, plus
     `substitute` for same-length point changes, which remaps nothing at all
   - `genbank.rs`: export
@@ -429,6 +471,36 @@ tell. If this is built, it needs the hedge the protein strip and the inferred fr
 the identity shown as a match against a named reference with its percentage, not as a bare label.
 That is also the shape of the smaller version worth considering first — "this 1,200 bp stretch is
 98% identical to pBR322 86..1276" is a measurement, and needs no curated library at all.
+
+## Writing .dna
+
+`snapgene::to_snapgene(plasmid, primers, &colour)` writes the five packets a SnapGene file opens
+with — cookie, sequence, features, primers, notes — and nothing else. The app passes its own
+`feature_color`, so a file Ori wrote looks on SnapGene's map the way it looked on Ori's.
+
+What the format makes awkward, and what the code does about it:
+
+- **Text is HTML inside XML, so a literal `<` is escaped twice.** SnapGene stores a rich value as
+  `<V text="&lt;html&gt;&lt;body&gt;…"/>`: unescaping the XML exposes HTML, which is unescaped
+  again. So `rich()` wraps a value holding `<`, `>` or `&` in `<html><body>`, escapes it, and
+  `attr_text()` escapes the result a second time. A plain value is written plain, the way
+  SnapGene writes one. The proof that this is SnapGene's own convention and not a guess is its
+  `linebreak_in_qualifier_text.dna` fixture, which stores a newline as `&#10;` at the inner level.
+  **Biopython will show such a value still escaped** — its `_decode` is one `re.sub` that strips
+  tags and decodes nothing — so `&lt;` in `drive22.py`'s biopython block is expected, not a bug.
+- **A feature through the origin is a descending range** (`3925-2`), which is Ori's own
+  convention already. One that *ends* at the origin is not: `end == 0` is written as `n`, since a
+  descending range starting there would claim the whole molecule.
+- **No direction is the absence of the attribute**, not `directionality="0"`. That survives a
+  `.dna` round trip and still cannot survive a GenBank one.
+- **A qualifier given twice is one `<Q>` with two `<V>`s.** The reader used to join repeats with
+  a space, which silently merged two `/note`s into one; it now keeps each, which is what makes
+  the round trip exact.
+- **The sequence packet's flags byte** is bit 0 circular, bit 1 double-stranded. SnapGene also
+  has bits for Dam/Dcm/EcoKI methylation; Ori leaves them clear rather than claiming a strain it
+  knows nothing about.
+- **The name is not in the file.** SnapGene takes it from the filename, so the reader strips a
+  trailing `.dna` and the writer stores no name at all.
 
 ## Exporting the map
 
@@ -753,6 +825,12 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **An exporter needs a round trip through a reader that isn't ours.** The unit tests for the
+  `.dna` writer read its output back with Ori's own reader, which can only prove the writer
+  agrees with the reader — the pair could be wrong together and silent about it. Biopython
+  reading the same bytes (`drive22.py`, `tools/snapgene_check.py` in the other direction) is what
+  makes the claim mean anything. Same lesson as the map export: check the artifact, with
+  something that didn't produce it.
 - **A panel's own state outlives the molecule it describes.** `ori.open()` clears the fields on
   `Ori`, but a `use_signal` inside a panel is untouched, and the panel isn't remounted on load
   (`doc` keys the map, not the tabs). The sequencing walk showed the previous plasmid's primers
