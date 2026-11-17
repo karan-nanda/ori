@@ -104,11 +104,21 @@ def with_biopython(path):
         for f in r.features
         if f.type != "source"
     ]
+    # A primer reaches a third-party reader only through the <BindingSite>
+    # elements, so this is where the primer coordinates get checked by
+    # something that isn't Ori: the bases under the site must be the primer.
+    primers = [
+        (f.qualifiers.get("label", [None])[0], int(f.location.start), int(f.location.end),
+         f.location.strand, str(r.seq[f.location.start : f.location.end]).upper())
+        for f in r.features
+        if f.type == "primer_bind"
+    ]
     return {
         "len": len(r.seq),
         "seq_head": str(r.seq)[:20].upper(),
         "topology": r.annotations.get("topology"),
         "features": feats,
+        "primer_sites": primers,
     }
 
 
@@ -182,6 +192,10 @@ async def main():
         await pg.get_by_role("button", name="Primers", exact=True).click()
         await pg.wait_for_timeout(300)
         res["saved_primers"] = await rows(pg, ".panel table.list tbody tr")
+        # The primer the file came in with must land on the bases it came from
+        # (SEQ[100:122]), as read by biopython rather than by Ori.
+        sites = res["biopython"]["primer_sites"] if isinstance(res["biopython"], dict) else []
+        res["primer_site_is_right"] = sites == [("saved_one", 100, 122, 1, SEQ[100:122].upper())]
 
         # A sequence with no annotations at all still writes a valid file.
         await pg.goto("http://localhost:8080/?sample=pbr322")

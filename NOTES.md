@@ -112,7 +112,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 150 pass
+- `cargo test -p ori-core`: 152 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -123,16 +123,14 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
 roughly in the order it decides a trial:
 
-- **It has to hand files back.** `.dna` export is done. What is still missing is the
-  `<BindingSite>` elements inside the primers packet: Ori writes each saved primer's name and
-  bases, but not where it anneals, and a reader that lists primers from their binding sites —
-  Biopython does — therefore shows none. SnapGene itself recomputes them on open, so this is
-  cosmetic for SnapGene users and not for anyone else. The shape of the work: find where a
-  primer's 3' end matches the template exactly over at least `minContinuousMatchLen` (10) bases,
-  and write one `<BindingSite location="a-b" boundStrand="0|1">` per hit. Note the coordinate
-  trap — **a primer's `location` is 0-based where a feature's `Segment range` is 1-based**;
-  Biopython compensates for exactly that, and the three primers in
-  `linebreak_in_qualifier_text.dna` confirm it against the bases.
+- **It has to hand files back.** `.dna` export is **done**, binding sites included. The one gap
+  left: a primer with a 5' tail (a restriction site, a Gibson arm) anneals by its 3' end only,
+  and Ori writes a site only for a primer that matches the template over its whole length, so a
+  tailed one goes into the file with its name and bases but no site. SnapGene places it itself
+  on open; a reader that lists primers *from* their sites shows one fewer. Closing that means a
+  3'-anchored search (SnapGene's own threshold is `minContinuousMatchLen`, 10) whose footprint is
+  the annealed part rather than the whole primer — `primer::find_binding_sites` can't express
+  that, since its footprint is always the full length.
 - **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
   say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
   implicit in the architecture, and worth a self-hostable or fully offline build.
@@ -253,7 +251,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive19.py` | three clashing overhangs fixed in one click, and the product left alone |
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
 | `drive21.py` | the walk on both strands, primers already in hand, and that a linear set stays small |
-| `drive22.py` | `.dna` export: the real button, the bytes, and Biopython reading them back |
+| `drive22.py` | `.dna` export: the real button, the bytes, the primer sites, and Biopython reading them back |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -501,6 +499,13 @@ What the format makes awkward, and what the code does about it:
   knows nothing about.
 - **The name is not in the file.** SnapGene takes it from the filename, so the reader strips a
   trailing `.dna` and the writer stores no name at all.
+- **A primer's `location` is 0-based and inclusive**, where a feature's `Segment range` is
+  1-based. Writing a primer at a feature's coordinates puts it one base off. This isn't folklore:
+  Biopython's reader compensates for exactly it, the three primers in SnapGene's own
+  `linebreak_in_qualifier_text.dna` sit on their annealed bases only under this reading, and
+  `drive22.py` checks that Biopython lands Ori's primer on the bases it was taken from.
+  `binding_sites` writes one element per exact full-length match, through the origin included
+  (a descending pair, as a wrapped feature range is).
 
 ## Exporting the map
 

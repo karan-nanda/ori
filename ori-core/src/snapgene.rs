@@ -434,11 +434,15 @@ pub fn to_snapgene(p: &Plasmid, primers: &[SavedPrimer], colour: &dyn Fn(&str) -
     );
     for (i, pr) in primers.iter().enumerate() {
         x += &format!(
-            "<Primer recentID=\"{i}\" name=\"{}\" sequence=\"{}\" description=\"{}\"/>",
+            "<Primer recentID=\"{i}\" name=\"{}\" sequence=\"{}\" description=\"{}\">",
             attr_text(&rich(&pr.name)),
             attr_text(&String::from_utf8_lossy(&pr.seq)),
             attr_text(&rich(&pr.description))
         );
+        for site in binding_sites(p, &pr.seq) {
+            x += &site;
+        }
+        x += "</Primer>";
     }
     x += "</Primers>";
     packet(PRIMERS, x.as_bytes());
@@ -452,6 +456,38 @@ pub fn to_snapgene(p: &Plasmid, primers: &[SavedPrimer], colour: &dyn Fn(&str) -
     packet(NOTES, x.as_bytes());
 
     out
+}
+
+/// `<BindingSite>` elements for one primer: where it anneals along the whole
+/// of its length, with no mismatches.
+///
+/// A reader that lists primers by their binding sites — Biopython does — shows
+/// none without these. SnapGene recomputes them when it opens a file, so what
+/// is written here only has to be true, not complete, which is why this asks
+/// the existing [`crate::primer::find_binding_sites`] for exact full-length
+/// matches rather than growing a second search. The cost is that a primer with
+/// a 5' tail (a restriction site, a Gibson arm) anneals by its 3' end only and
+/// so gets no binding site written; it is still in the file, with its name and
+/// bases, and SnapGene will place it itself.
+///
+/// The coordinate trap: a primer's `location` is **0-based and inclusive**,
+/// where a feature's `Segment range` is 1-based. That is not a guess —
+/// Biopython's reader compensates for exactly this, and the primers in
+/// SnapGene's own `linebreak_in_qualifier_text.dna` sit where the bases say
+/// they do only under this reading.
+fn binding_sites(p: &Plasmid, seq: &[u8]) -> Vec<String> {
+    let n = p.len();
+    crate::primer::find_binding_sites(p, seq, seq.len(), 0)
+        .iter()
+        .map(|b| {
+            // `end` is exclusive and may be `n` (the reader normalises 0 to n),
+            // so the last base is `end - 1`; a site through the origin keeps
+            // the descending pair, as a wrapped feature range does.
+            let last = (b.end + n - 1) % n;
+            let strand = if b.strand == Strand::Reverse { 1 } else { 0 };
+            format!("<BindingSite location=\"{}-{last}\" boundStrand=\"{strand}\" simplified=\"1\"/>", b.start)
+        })
+        .collect()
 }
 
 /// A text value as SnapGene stores it. Plain text is written as it stands;
@@ -835,5 +871,56 @@ mod tests {
         assert!(cds > 0);
         assert_eq!(xml.matches("color=\"#4878a6\" type=\"standard\" translated=\"1\"").count(), cds);
         assert_eq!(xml.matches("color=").count(), p.features.len());
+    }
+
+    #[test]
+    fn a_primer_gets_binding_sites_where_the_bases_say() {
+        // A 20 bp molecule; the primer is bases 4..14 of it, so it anneals
+        // once on the top strand and its reverse complement once on the other.
+        let p = Plasmid {
+            name: "x".into(),
+            description: String::new(),
+            seq: b"AAACGTTGCAGGTACCTTTA".to_vec(),
+            circular: true,
+            features: vec![],
+        };
+        let fwd = p.seq[4..14].to_vec();
+        let rev = crate::dna::revcomp(&fwd);
+        let primers = vec![
+            SavedPrimer { name: "fwd".into(), seq: fwd.clone(), description: String::new() },
+            SavedPrimer { name: "rev".into(), seq: rev, description: String::new() },
+            // A tail that doesn't match: no site is claimed for it, and the
+            // primer is still written.
+            SavedPrimer { name: "tailed".into(), seq: [b"GGGGGGGG".as_slice(), &fwd].concat(), description: String::new() },
+        ];
+        let bytes = to_snapgene(&p, &primers, &grey);
+        let (_, xml) = packets(&bytes).find(|(k, _)| *k == PRIMERS).unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+
+        // 0-based inclusive: bases 4..14 are location "4-13". A feature over
+        // the same bases would be written "5-14", which is the trap.
+        assert!(xml.contains("<BindingSite location=\"4-13\" boundStrand=\"0\""), "{xml}");
+        assert!(xml.contains("<BindingSite location=\"4-13\" boundStrand=\"1\""), "{xml}");
+        assert_eq!(xml.matches("<BindingSite").count(), 2);
+        assert_eq!(xml.matches("<Primer ").count(), 3);
+        // All three still come back out, tail and all.
+        assert_eq!(saved_primers(&bytes), primers);
+    }
+
+    #[test]
+    fn a_binding_site_through_the_origin_descends() {
+        let p = Plasmid {
+            name: "x".into(),
+            description: String::new(),
+            seq: b"AAACGTTGCAGGTACCTTTA".to_vec(),
+            circular: true,
+            features: vec![],
+        };
+        // Starts at 16 and runs over the origin to base 1 inclusive.
+        let seq = [&p.seq[16..], &p.seq[..2]].concat();
+        let bytes = to_snapgene(&p, &[SavedPrimer { name: "w".into(), seq, description: String::new() }], &grey);
+        let (_, xml) = packets(&bytes).find(|(k, _)| *k == PRIMERS).unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        assert!(xml.contains("location=\"16-1\""), "{xml}");
     }
 }
