@@ -1269,6 +1269,19 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **Nothing is ever written to C:.** The user's rule, recorded in `D:\RUST BIO\CLAUDE.md`
+  (outside the repo, loaded every session): no prototyping, temp files, test data, saves or
+  deletions on C:, only under `D:\RUST BIO`. Run commands with `TEMP`, `TMP`, `TMPDIR` set to
+  `D:\RUST BIO\scratch\tmp` and `UV_CACHE_DIR` to `D:\RUST BIO\scratch\uv-cache`. The browser
+  checks import `tools/e2e/ondrive.py` first, which sets those for the script and everything it
+  starts, launches the desktop app with `LOCALAPPDATA` on D: (that is where WebView2 puts its
+  profile — by default `C:\Users\…\AppData\Local\ori-app`), and refuses to run if any of it
+  resolves to C:. The Rust unit tests write under `target/test-scratch`. **One thing we can't
+  move:** the WebView2 runtime itself occasionally drops an empty GUID-named `.tmp` in the C:
+  temp folder while the desktop app starts, and deletes it again within seconds; it ignores the
+  environment. Measured, not assumed: an idle machine produced none, app launches produced one
+  in roughly one in five.
+
 - **A sample is not a guarantee of annotations.** `samples/pUC19.gb` carries nothing but
   `source`, so it renders a perfectly correct map with no features on it. A browser check that
   waits for `path.feature` on that page times out with nothing wrong and nothing in the console;

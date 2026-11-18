@@ -28,6 +28,7 @@ the thing worth proving is what a user is actually given. Build it first:
     cd ori-app && dx build --release --platform web
     uv run --no-project --with playwright python drive26.py <dir>
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, functools, http.server, json, os, sys, threading
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright

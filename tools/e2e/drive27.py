@@ -22,6 +22,7 @@ Build the desktop app first:
     cd ori-app && dx build --platform desktop
     uv run --no-project --with playwright --with biopython python drive27.py <dir>
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, shutil, subprocess, sys, tempfile, time
 from playwright.async_api import async_playwright
 
@@ -50,9 +51,8 @@ async def launch(pw, data):
     """
     if port_taken():
         sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
-    env = dict(os.environ,
-               ORI_DATA_DIR=data,
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
+    env = ondrive.desktop_env(ORI_DATA_DIR=data,
+                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
     proc = subprocess.Popen([EXE], env=env, cwd=os.path.dirname(EXE))
     LAUNCHED.append(proc)
     b = None

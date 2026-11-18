@@ -146,9 +146,12 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    /// A fresh folder per test, under the system temp folder.
+    /// A fresh folder per test, under the workspace's own `target/` — never
+    /// the system temp folder, which on this machine is on a drive these tests
+    /// must not write to (see the CLAUDE.md beside the repo).
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ori-store-{}-{name}", std::process::id()));
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("target").join("test-scratch");
+        let d = root.join(format!("ori-store-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

@@ -19,6 +19,7 @@ Two launches of the real desktop executable, each on a fresh ORI_DATA_DIR:
     cd ori-app && dx build --platform desktop
     uv run --no-project --with playwright --with biopython --with pillow --with pywinauto python drive28.py <dir>
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 from playwright.async_api import async_playwright
@@ -40,11 +41,12 @@ async def launch(pw, data, save_dir=None):
     why a port already in use is refused rather than connected to."""
     if port_taken():
         sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
-    env = dict(os.environ, ORI_DATA_DIR=data,
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
+    env = ondrive.desktop_env(ORI_DATA_DIR=data,
+                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
     env.pop("ORI_SAVE_DIR", None)
     if save_dir:
         env["ORI_SAVE_DIR"] = save_dir
+        ondrive._refuse_c({"ORI_SAVE_DIR": save_dir})
     proc = subprocess.Popen([EXE], env=env, cwd=os.path.dirname(EXE))
     LAUNCHED.append(proc)
     b = None
@@ -234,7 +236,13 @@ async def main():
             dlg, box = found
             type_into(box, chosen)
             res["typed"] = box.window_text()
-            box.send_keystrokes("{ENTER}")
+            # Enter only if the box holds exactly the path on D:. Otherwise the
+            # dialog would save its own suggestion into its own default folder
+            # (Documents, on C:) — so cancel instead and let the check fail.
+            if res["typed"] == chosen:
+                box.send_keystrokes("{ENTER}")
+            else:
+                box.send_keystrokes("{ESC}")
             for _ in range(40):
                 await pg.wait_for_timeout(150)
                 if os.path.exists(chosen):

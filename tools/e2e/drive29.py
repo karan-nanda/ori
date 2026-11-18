@@ -18,6 +18,7 @@ the keyboard, so nothing can land in another window).
     cd ori-app && dx build --platform desktop
     uv run --no-project --with playwright --with biopython --with pywinauto python drive29.py <dir>
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
 from playwright.async_api import async_playwright
 
@@ -37,11 +38,12 @@ def port_taken():
 async def launch(pw, save_dir=None):
     if port_taken():
         sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
-    env = dict(os.environ, ORI_DATA_DIR=tempfile.mkdtemp(prefix="ori-drive29-data-"),
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
+    env = ondrive.desktop_env(ORI_DATA_DIR=tempfile.mkdtemp(prefix="ori-drive29-data-"),
+                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
     env.pop("ORI_SAVE_DIR", None)
     if save_dir:
         env["ORI_SAVE_DIR"] = save_dir
+        ondrive._refuse_c({"ORI_SAVE_DIR": save_dir})
     proc = subprocess.Popen([EXE], env=env, cwd=os.path.dirname(EXE))
     LAUNCHED.append(proc)
     b = None
