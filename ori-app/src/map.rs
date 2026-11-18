@@ -560,25 +560,30 @@ impl Geometry {
         let (y0, y1) = ((vb_y - ty) / k, (vb_y + vb_h - ty) / k);
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
 
-        // Stopping the moment the box *touches* the DNA leaves a sliver too
-        // thin to see, so a correction brings this much of it properly inside.
-        // (The test for "already fine" stays a plain touch, so the view can
-        // rest anywhere it reached on its own without being nudged again.)
-        let margin = 60.0_f64.min((x1 - x0).min(y1 - y0) * 0.4);
+        // How much of the molecule has to stay inside the box. The *same*
+        // number decides whether the view is already fine and where a
+        // correction puts it: a correction that went further in than the test
+        // demands is undone by the next step of a drag and reapplied by the
+        // one after, which is a view that shudders against its own edge
+        // rather than resting on it.
+        let room = (x1 - x0).min(y1 - y0) * 0.4;
 
         // Move the visible box by this much, in map units, or leave it be.
         let shift = match self.frame {
             Frame::Circular => {
                 let (rin, rout) = (self.rev_edge, self.fwd_edge);
-                // The box's nearest point to the ring's centre, and its distance.
+                // Never ask for more room than the band itself has, or the
+                // demand can't be met and every frame is a correction.
+                let need = 60.0_f64.min(room).min((rout - rin) / 2.0).max(0.0);
+                // The box's nearest and farthest points from the ring's centre.
                 let (px, py) = (CX.clamp(x0, x1), CY.clamp(y0, y1));
                 let near = ((CX - px).powi(2) + (CY - py).powi(2)).sqrt();
                 let far = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
                     .iter()
                     .map(|(x, y)| ((x - CX).powi(2) + (y - CY).powi(2)).sqrt())
                     .fold(0.0, f64::max);
-                if near <= rout && far >= rin {
-                    None // some of the ring is in the box
+                if near <= rout - need && far >= rin + need {
+                    None // enough of the ring is in the box
                 } else if keep == Keep::Onto {
                     // Land on the band, along the way we were already looking;
                     // dead centre has no direction, so take the top of the
@@ -586,38 +591,42 @@ impl Geometry {
                     let (ux, uy) = unit(cx - CX, cy - CY);
                     let r = (rin + rout) / 2.0;
                     Some((CX + ux * r - cx, CY + uy * r - cy))
-                } else if near > rout {
-                    // Pushed off the outside: come back far enough to see it.
+                } else if near > rout - need {
+                    // Pushed off the outside: back to where the test is happy.
                     let (ux, uy) = unit(CX - px, CY - py);
-                    let d = near - rout + margin;
+                    let d = near - (rout - need);
                     Some((ux * d, uy * d))
                 } else {
-                    // Inside the hole: out far enough to see the inner edge.
+                    // Inside the hole: out to where the test is happy.
                     let (ux, uy) = unit(cx - CX, cy - CY);
-                    let d = rin - far + margin;
+                    let d = (rin + need) - far;
                     Some((ux * d, uy * d))
                 }
             }
             Frame::Linear => {
                 let (top, bottom) = (self.fwd_edge, self.rev_edge);
-                if y0 <= bottom && y1 >= top && x0 <= LX1 && x1 >= LX0 {
+                let need_x = 60.0_f64.min((x1 - x0) * 0.4).min((LX1 - LX0) / 2.0).max(0.0);
+                let need_y = 60.0_f64.min((y1 - y0) * 0.4).min((bottom - top).max(1.0) / 2.0).max(0.0);
+                let over_x = x1.min(LX1) - x0.max(LX0);
+                let over_y = y1.min(bottom) - y0.max(top);
+                if over_x >= need_x && over_y >= need_y {
                     None
                 } else if keep == Keep::Onto {
                     Some((cx.clamp(LX0, LX1) - cx, cy.clamp(top, bottom) - cy))
                 } else {
-                    let vx = if x1 < LX0 {
-                        LX0 - x1 + margin
-                    } else if x0 > LX1 {
-                        LX1 - x0 - margin
-                    } else {
+                    let vx = if over_x >= need_x {
                         0.0
+                    } else if cx < LX0 {
+                        (LX0 + need_x) - x1
+                    } else {
+                        (LX1 - need_x) - x0
                     };
-                    let vy = if y1 < top {
-                        top - y1 + margin
-                    } else if y0 > bottom {
-                        bottom - y0 - margin
-                    } else {
+                    let vy = if over_y >= need_y {
                         0.0
+                    } else if cy < top {
+                        (top + need_y) - y1
+                    } else {
+                        (bottom - need_y) - y0
                     };
                     Some((vx, vy))
                 }
@@ -856,7 +865,12 @@ struct View {
 /// What a pointer drag is doing.
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
-    Pan { x0: f64, y0: f64, tx0: f64, ty0: f64 },
+    /// `x0`/`y0` are the *previous* pointer position, not the drag's origin,
+    /// and the pan moves by each step's delta from there. Measuring from the
+    /// origin instead looks identical until the view is held at an edge: the
+    /// overshoot keeps accumulating, and dragging back does nothing until all
+    /// of it has been retraced, which is the rubber band people feel.
+    Pan { x0: f64, y0: f64, moved: f64 },
     /// `anchor` is where the drag began (bp); `delta` is the signed distance
     /// dragged so far, accumulated step by step so crossing the origin works.
     Select { x0: f64, y0: f64, anchor: usize, last: usize, delta: i64 },
@@ -1038,29 +1052,35 @@ pub fn PlasmidMap() -> Element {
                         let anchor = pos_at(frame, mx, my, n);
                         drag.set(Some(Drag::Select { x0: c.x, y0: c.y, anchor, last: anchor, delta: 0 }));
                     } else {
-                        drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, tx0: *view.tx.peek(), ty0: *view.ty.peek() }));
+                        drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, moved: 0.0 }));
                     }
                 },
                 onmousemove: move |e| {
                     let c = e.client_coordinates();
                     let current = *drag.peek();
                     match current {
-                        Some(Drag::Pan { x0, y0, tx0, ty0 }) => {
+                        Some(Drag::Pan { x0, y0, moved }) => {
                             let s = 1.0 / fit().2;
                             let (dx, dy) = ((c.x - x0) * s, (c.y - y0) * s);
-                            if dx.abs() + dy.abs() > 4.0 {
+                            let moved = moved + dx.abs() + dy.abs();
+                            // A few pixels of travel before this counts as a
+                            // pan, so a click with a shaky hand is still a
+                            // click; the whole of it is applied either way.
+                            if moved > 4.0 {
                                 view.panned.set(true);
                                 ori_hover.set(None);
                             }
                             if *view.panned.peek() {
                                 let k = *view.k.peek();
+                                let (tx, ty) = (*view.tx.peek() + dx, *view.ty.peek() + dy);
                                 let (tx, ty) = match geo.peek().as_ref() {
-                                    Some(g) => g.keep_dna_visible(k, tx0 + dx, ty0 + dy, Keep::Edge),
-                                    None => (tx0 + dx, ty0 + dy),
+                                    Some(g) => g.keep_dna_visible(k, tx, ty, Keep::Edge),
+                                    None => (tx, ty),
                                 };
                                 view.tx.set(tx);
                                 view.ty.set(ty);
                             }
+                            drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, moved }));
                         }
                         Some(Drag::Select { x0, y0, anchor, last, delta }) => {
                             let Some(p) = ori.plasmid.peek().clone() else { return };
@@ -1161,7 +1181,27 @@ pub fn PlasmidMap() -> Element {
                         let v = *ori.linear_view.peek();
                         ori.linear_view.set(!v);
                     },
-                    if linear { "◯" } else { "—" }
+                    // Drawn, not typed: the em dash this used to use reads as
+                    // a window's minimise button sitting in the corner of a card.
+                    if linear {
+                        // Back to a ring.
+                        svg { class: "shape-icon", view_box: "0 0 16 16", "aria-hidden": "true",
+                            circle { cx: "8", cy: "8", r: "5.4", fill: "none", stroke: "currentColor", stroke_width: "1.6" }
+                        }
+                    } else {
+                        // Cut it open into a line: a strand with two blunt ends.
+                        svg { class: "shape-icon", view_box: "0 0 16 16", "aria-hidden": "true",
+                            path {
+                                // End caps kept short: taller ones read as a
+                                // capital H rather than a strand with two ends.
+                                d: "M2.4 5.6v4.8M13.6 5.6v4.8M2.4 8h11.2",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.6",
+                                stroke_linecap: "round",
+                            }
+                        }
+                    }
                 }
                 button {
                     title: "Zoom in",

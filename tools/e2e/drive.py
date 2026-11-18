@@ -171,6 +171,12 @@ async def main():
         # a teleport would show up as one step far bigger than the rest.
         drag_checks["drag_never_jumps"] = max(abs(v) for v in per) <= typical * 1.5 + 1
         drag_checks["drag_stops_at_the_edge"] = abs(total) < 1100 and abs(per[-1]) < 1
+        # Held against the edge the view must rest, not shudder: a correction
+        # that goes further in than the test demands is undone by the next
+        # step and reapplied by the one after, which shows up as the steps
+        # changing sign over and over.
+        drag_checks["no_shudder_at_the_edge"] = sum(
+            1 for a, b in zip(per, per[1:]) if a * b < 0) == 0
         await pg.screenshot(path=f"{OUT}/8-dragged-to-edge.png")
         deep_zoom["drag"] = drag_checks
 

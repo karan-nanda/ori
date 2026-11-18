@@ -1474,17 +1474,34 @@ different things (`Keep`):
 - **`Keep::Onto`, for zooming:** put the view on the nearest piece of the molecule, since the
   alternative is magnifying empty space.
 
-**A wall needs a margin.** Stopping the moment the box *touches* the DNA left a sliver too thin to
-see: the pan check came back with the molecule technically in view and nothing on screen. A
-correction now brings 60 map units of it properly inside, while the test for "already fine" stays
-a plain touch, so the view is never nudged twice.
+**A wall needs a margin, and the margin has to be the same number on both sides of the test.**
+Stopping the moment the box *touches* the DNA left a sliver too thin to see — the pan check
+reported the molecule in view with nothing on screen — so a correction brings a margin of it
+properly inside. But keeping "already fine" as a plain *touch* while correcting to a margin made
+the view shudder: a step of the drag pushed it out, the next frame shoved it back in further than
+the test required, and so on, about 30 map units each way, every frame. That is the rubber band
+people feel. One number now does both jobs: `need` is how much of the molecule must be inside, it
+decides whether the view is fine, and a correction restores exactly that much, so pushing against
+the edge settles dead still. `need` is capped by the band's own thickness and by the size of the
+visible box, since a demand that cannot be met is a correction every frame by another route.
+
+**And a drag must be measured from the last pointer position, not from where it began.**
+`Drag::Pan` used to carry the origin and the pan it started from, which looks identical until the
+view is held at an edge: the overshoot keeps accumulating, so dragging back does nothing until all
+of it has been retraced. It now carries the previous position and moves by each step's delta, so
+reversing answers on the first step.
+
+The ring/line toggle is a **drawing** rather than a glyph: `—` for "show as a straight line" read
+as a window's minimise button sitting in the corner of a card. It is now a strand with two blunt
+end caps (kept short, or it reads as a capital H) and a circle for the way back.
 
 `drive.py` zooms eight notches at the centre of each view and then pans hard to a corner, and
 checks from the drawing's own boxes that some backbone, feature, site or tick is still inside the
 map — a blank map is perfectly valid markup, so counting elements proves nothing. It also drags
 the molecule by a feature arc three ways (plain, Alt, middle), and checks that a long drag moves
-in even steps — a teleport shows up as one step far bigger than the rest — and stops short of the
-distance asked for.
+in even steps — a teleport shows up as one step far bigger than the rest — stops short of the
+distance asked for, and never changes direction while being held against the edge, which is what
+a shudder looks like in the numbers.
 
 ## Gotchas
 

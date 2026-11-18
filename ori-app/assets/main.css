@@ -352,6 +352,8 @@ button, .button, .chip, .tab { transition: background-color 110ms ease, border-c
 .zoom-controls button:hover, .map-export button:hover { background: var(--surface-2); }
 .zoom-controls button.dim { color: var(--muted); }
 .zoom-controls button.view-toggle { font-size: 14px; line-height: 1; }
+/* The ring/line toggle is a small drawing, so it needs a box to sit in. */
+.shape-icon { width: 15px; height: 15px; display: block; }
 /* The map's bottom row: the hint takes what room there is and wraps; the
    export controls keep their size at the right. */
 .map-foot { position: absolute; left: 14px; right: 10px; bottom: 8px; display: flex;
