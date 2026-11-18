@@ -49,8 +49,11 @@ easier story to tell IT. **Both** ship from one codebase (`--features desktop` v
 Step 2 is done too: on the desktop every Save and Export goes through a **native Save dialog**,
 and `drive28.py` drives that real dialog (pywinauto) as well as checking every kind of file.
 
-Nothing is half-finished and the tree is clean. **Next: step 3 of the desktop app** — see the
-list at the top of "Next steps".
+Step 3 as well: closing the desktop window over unsaved edits **asks first** (Yes / No /
+Cancel), and closes on Yes only once a file has really been written (`drive29.py`).
+
+Nothing is half-finished and the tree is clean. **Next: step 4 of the desktop app** — opening
+files through a native Open dialog. See the list at the top of "Next steps".
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -177,10 +180,7 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 
 1. ~~The library, history and author as real files~~ — **done**.
 2. ~~Save and Export through a native Save dialog~~ — **done**.
-3. **Warn before closing with unsaved edits.** The web version does it with `onbeforeunload`,
-   which a desktop window ignores: closing Ori with an edited construct loses the edits silently
-   today. Dioxus desktop can intercept the close (`WindowCloseBehaviour` / a close-requested
-   handler); ask "Save, Don't save, Cancel" the way every desktop app does.
+3. ~~Warn before closing with unsaved edits~~ — **done**.
 4. **Opening files from disk** the same way (a native Open dialog; drag and drop already works).
 5. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
 6. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
@@ -355,6 +355,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive29.py` | **closing the desktop window**: nothing edited closes without asking; edited asks; Cancel keeps it open and edited; No closes and writes nothing; Yes saves then closes; Yes with the Save dialog cancelled stays open. `--with biopython --with pywinauto` |
 | `drive28.py` | **desktop saves**: every kind of file through `ORI_SAVE_DIR`, read back by Biopython, Pillow and an XML parser; then the real Save dialog via pywinauto — Cancel keeps the edit unsaved, a typed path gets the file. Needs `--with biopython --with pillow --with pywinauto` |
 | `drive27.py` | **the desktop app** (`dx build --platform desktop` first): the library, history and author as files, read by Biopython, surviving a hard kill and a relaunch, the previous version in `.bak`, and a damaged library left untouched |
 | `drive26.py` | nothing leaves the machine: every request of a full session, against the **release** build it serves itself (`dx build --release --platform web` first), and outside fetch/beacon/image/websocket each refused |
@@ -795,6 +796,30 @@ Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and t
 a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
+
+### Closing over unsaved edits
+
+`ori-app/src/closing.rs`, desktop only. A browser tab asks before closing over edits
+(`onbeforeunload`, set by `Ori::set_dirty`); a desktop window ignores that, so the ✕ used to drop
+an edited construct silently. Dioxus lets a close either **close** or **hide**, and has no
+"cancel". But a `use_wry_event_handler` runs *before* Dioxus acts on `CloseRequested`, so:
+
+- nothing unsaved → set `WindowCloses` and let it go;
+- unsaved → set `WindowHides`, raise a signal, and a task re-shows the window and asks with
+  rfd's message box: **Yes** saves via `Ori::export_then(GenBank, close)`, **No** closes,
+  **Cancel** goes back.
+
+`export_then`'s closure runs only on a real save — never on a cancelled Save dialog or a failed
+write — which is what makes "Yes, then cancel the Save dialog" leave Ori open and edited instead
+of closing with nothing saved. Only the construct on screen can be unsaved: the library and
+history are written on every change. The buttons are Yes/No/Cancel with the meaning spelled out
+in the question, because custom labels ("Save" / "Don't save") need rfd's
+`common-controls-v6` feature and an application manifest — not worth the risk for one dialog.
+
+`drive29.py` closes the window the way its ✕ does (a posted `WM_CLOSE`) and answers the box
+with posted `WM_COMMAND`s (`IDYES`/`IDNO`/`IDCANCEL`), in four launches: nothing edited (closes,
+never asks), Cancel then No, Yes (the file holds the edit, then the process exits), and Yes with
+the Save dialog cancelled (stays open and edited).
 
 ### Saving a file you asked for
 

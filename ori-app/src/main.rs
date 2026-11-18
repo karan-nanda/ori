@@ -23,6 +23,8 @@ use ori_core::snapgene::{self, SavedPrimer};
 mod assembly_panel;
 mod details;
 mod gel;
+#[cfg(feature = "desktop")]
+mod closing;
 mod kept;
 mod save;
 mod library_panel;
@@ -514,6 +516,14 @@ impl Ori {
     /// Save the construct on screen: a download on the web, a Save dialog on
     /// the desktop.
     pub fn export(self, format: SaveAs) {
+        self.export_then(format, |_| {});
+    }
+
+    /// `export`, then `after` — but only once a file has really been written.
+    /// A cancelled Save dialog or a failed write never runs it, which is what
+    /// lets "save, then close" (`closing.rs`) close only when nothing is lost.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn export_then(self, format: SaveAs, after: impl FnOnce(Ori) + 'static) {
         let Some(p) = self.plasmid.peek().clone() else { return };
         let stem = file_stem(&p.name);
         let ext = match format {
@@ -548,6 +558,7 @@ impl Ori {
                 ori.clean_at.set(Some(depth));
                 ori.refresh_dirty();
             }
+            after(ori);
         });
     }
 
@@ -1267,6 +1278,7 @@ fn App() -> Element {
                 });
             },
             Header {}
+            CloseGuardIfDesktop {}
             if let Some(msg) = ori.error.read().clone() {
                 div { class: "error", "{msg}" }
             }
@@ -1285,6 +1297,16 @@ fn App() -> Element {
             }
         }
     }
+}
+
+/// Asks before the desktop window closes over unsaved edits (`closing.rs`).
+/// The browser does the same with `onbeforeunload`, so on the web it's nothing.
+#[component]
+fn CloseGuardIfDesktop() -> Element {
+    #[cfg(feature = "desktop")]
+    return rsx! { closing::CloseGuard {} };
+    #[cfg(not(feature = "desktop"))]
+    return rsx! {};
 }
 
 #[component]
