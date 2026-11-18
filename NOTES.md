@@ -63,8 +63,14 @@ And the protein model now **ships with Ori**: scoring works offline, and the pag
 but its own — `OUTSIDE_HOSTS` is empty and a test keeps it so (`drive32.py`). After cloning, run
 `python tools/fetch_protein_model.py` once (the 59 MB of files are pinned by hash, not committed).
 
-Nothing is half-finished and the tree is clean. **Next: step 6 of the desktop app** — a window
-that fits, and an installer. See the list at the top of "Next steps".
+Step 6 as well: the desktop window opens at a size that holds the layout, with Ori's own icon and
+no stray menu, and `dx bundle` makes an MSI that installs as **"Ori"** — checked by reading the
+MSI, not by installing it (the C: rule). See "The installer".
+
+Nothing is half-finished and the tree is clean. **Next:** the desktop list is done. What a buyer
+would still trip on: the installer is **unsigned** (Windows SmartScreen warns on first run), the
+security write-up doesn't describe the desktop app yet, and the paperwork from the top of "Next
+steps" (support contact, disclosure policy) is still open.
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -194,8 +200,7 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 3. ~~Warn before closing with unsaved edits~~ — **done**.
 4. ~~Opening files from disk through a native Open dialog~~ — **done**.
 5. ~~The protein model bundled, so scoring works offline~~ — **done**, and `OUTSIDE_HOSTS` is empty.
-6. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
-   stacks the layout) and **an installer** (`dx bundle`), Windows first.
+6. ~~A window that fits, and an installer~~ — **done** (see "The window" and "The installer").
 
 Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
 roughly in the order it decides a trial:
@@ -318,11 +323,15 @@ dx serve --platform web --port 8080      # http://localhost:8080/?sample=pbr322
 
 The dx CLI 0.7.10 needs rustc ≥ 1.88 (`rustup update stable`).
 
+Every `dx` command runs with `DX_HOME` on D: (see `D:\RUST BIO\CLAUDE.md`): without it, dx writes
+its usage stats and downloaded tools to `C:\Users\knand\.dx`, which it had been doing until
+2026-11-18.
+
 The desktop app is the same code with the `desktop` feature:
 
 ```sh
 cd ori-app
-dx build --platform desktop        # target/dx/ori-app/debug/windows/app/ori-app.exe
+dx build --platform desktop        # target/dx/ori/debug/windows/app/ori.exe
 dx serve --platform desktop        # or run it with hot reload
 ```
 
@@ -817,6 +826,46 @@ Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and t
 a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
+
+### The installer
+
+```sh
+cd ori-app
+DX_HOME="D:/RUST BIO/scratch/dx-home" dx bundle --platform desktop --release --package-types msi
+#   -> target/dx/ori-plasmid/bundle/windows/msi/OriPlasmid_0.1.0_x64.msi (the file's name is dx's)
+python ../tools/fetch_protein_model.py --check-shipped ../target/dx/ori-plasmid/bundle/windows/msi/_staging/assets/protein
+```
+
+**MSI**, because biotech and pharma IT deploy through Intune/SCCM, which expect one. Settings are
+in `Dioxus.toml` under `[bundle]`. What it installs, read out of its tables (`msilib`, read-only):
+per-machine (`ALLUSERS=1`) into `Program Files\Ori`, `ori-plasmid.exe` plus `assets/` with the protein
+model — 66 MB, 12 files — a Start Menu shortcut and a desktop shortcut, product "Ori", publisher
+"Ori", version 0.1.0, shortcuts named "Ori". The **upgrade code is pinned** in `Dioxus.toml`
+(`{B3D402E1-01C0-4B80-AE8A-C6D8775BB13A}`): dx would derive it from the program's file name, which
+has changed twice, and a changed upgrade code means a new version installs *beside* the old one
+instead of replacing it. Never change it.
+
+Three things that weren't obvious:
+
+- **The program is `ori-plasmid.exe`, and the installer still says "Ori".** dx names the product
+  after the binary, PascalCased: the package's `ori-app` made it "OriApp". Naming the binary `ori`
+  fixed that and broke something else: **Discord (and similar tools) recognise `ori.exe` as the
+  game *Ori and the Blind Forest***, so every launch showed the user as playing it. So the binary
+  is `ori-plasmid` (`[[bin]]` in `ori-app/Cargo.toml`; dx's output is `target/dx/ori-plasmid/`),
+  and `ori-app/installer/ori.wxs` (dx's own WiX template, copied, with its eight product-name
+  slots fixed to "Ori") keeps the product, its folder and its shortcuts named "Ori". Re-copy it
+  from a newer dioxus-cli rather than editing it by hand.
+- **dx re-processes every file in a folder asset** on a release build: `.js` through esbuild,
+  `.json` minified, no way to opt out (`dioxus-cli` `opt/folder.rs`). So transformers.js ships
+  as `transformers.min.mjs`, which is copied as it is; the JSON (named by the library, so it
+  can't be renamed) ships minified, and `--check-shipped` holds every file to the pins —
+  byte-for-byte, or for JSON the same data.
+- **Not tested by installing**: installing writes Program Files, the Start Menu and the registry,
+  all on C:. The MSI's contents are checked as above; installing it is for the user to do.
+
+Not done: **code signing.** Unsigned, Windows SmartScreen warns on first run, and a managed estate
+may refuse it outright. Signing needs a certificate (an OV or EV code-signing certificate, or
+Azure Trusted Signing) — a purchase and an identity check, so the user's decision.
 
 ### The window
 
@@ -1384,7 +1433,7 @@ is the house style of every generated dashboard, and it is what this was redesig
   `source`, so it renders a perfectly correct map with no features on it. A browser check that
   waits for `path.feature` on that page times out with nothing wrong and nothing in the console;
   wait for `.seqinfo` instead. `pBR322.gb` is the annotated one.
-- **A stale `ori-app.exe` will answer for a new one.** WebView2's debugging port belongs to
+- **A stale `ori-plasmid.exe` will answer for a new one.** WebView2's debugging port belongs to
   whichever process opened it first, so a desktop run that died before killing its app leaves
   the *next* run connecting to the old process — on the old data folder — while every file check
   looks at the new, empty one. It surfaced as a footnote naming a folder from the previous run.
@@ -1395,7 +1444,7 @@ is the house style of every generated dashboard, and it is what this was redesig
 - **The dev server's page is not the product's page.** `dx serve` wraps the app in a shell of its
   own — an `@import` of the Inter font from Google, inline toast scripts — that the release build
   does not have. Anything that asks "what does Ori load?" has to be asked of the release build, or
-  it measures dx. `drive26.py` serves `target/dx/ori-app/release/web/public` itself for that reason.
+  it measures dx. `drive26.py` serves `target/dx/ori/release/web/public` itself for that reason.
 - **`drive22.py` needs `--with biopython`.** Without it the script still runs, reports
   `"biopython": "biopython not installed"`, and `primer_site_is_right` comes back `false` —
   which reads like a regression and is not one.

@@ -15,7 +15,7 @@ refused. Without them Ori still works; protein scoring says the model isn't inst
 
 | File | What it is | Licence |
 |---|---|---|
-| `transformers.min.js` | transformers.js 3.3.3, Hugging Face | Apache-2.0 (`LICENSE-transformers.js.txt`) |
+| `transformers.min.mjs` | transformers.js 3.3.3, Hugging Face | Apache-2.0 (`LICENSE-transformers.js.txt`) |
 | `ort-wasm-simd-threaded.jsep.mjs`, `.wasm` | ONNX Runtime Web, compiled to WebAssembly, as distributed with transformers.js 3.3.3 | MIT, Microsoft |
 | `models/Xenova/esm2_t12_35M_UR50D/` | ESM-2 (35M parameters), 8-bit quantised ONNX conversion by Xenova of `facebook/esm2_t12_35M_UR50D`, revision `545882457bbd444877c1acd8afd4a0b38b2a6a29` | MIT, Meta AI (facebookresearch/esm) |
 

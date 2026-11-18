@@ -30,7 +30,7 @@ from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-EXE = os.path.join(ROOT, "target", "dx", "ori-app", "debug", "windows", "app", "ori-app.exe")
+EXE = os.path.join(ROOT, "target", "dx", "ori-plasmid", "debug", "windows", "app", "ori-plasmid.exe")
 SAMPLE = os.path.join(ROOT, "samples", "pBR322.gb")
 PORT = 9339
 LAUNCHED = []
@@ -43,7 +43,7 @@ def port_taken():
 
 async def launch(pw, **answers):
     if port_taken():
-        sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
+        sys.exit(f"port {PORT} is already in use — an earlier ori-plasmid.exe is still running")
     for k, v in answers.items():
         if os.path.isabs(v):
             ondrive._refuse_c({k: v})

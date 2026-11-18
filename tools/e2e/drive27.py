@@ -27,8 +27,8 @@ import asyncio, json, os, shutil, subprocess, sys, tempfile, time
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
-EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app",
-                                   "debug", "windows", "app", "ori-app.exe"))
+EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid",
+                                   "debug", "windows", "app", "ori-plasmid.exe"))
 PORT = 9334
 DAMAGE = bytes([0xFF, 0xFE, 0x00, 0x9F, 0x80]) * 20
 
@@ -50,7 +50,7 @@ async def launch(pw, data):
     would test the wrong process while every file check looked at this one.
     """
     if port_taken():
-        sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
+        sys.exit(f"port {PORT} is already in use — an earlier ori-plasmid.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=data,
                               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
     proc = subprocess.Popen([EXE], env=env, cwd=os.path.dirname(EXE))

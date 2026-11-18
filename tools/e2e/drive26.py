@@ -20,7 +20,7 @@ covers it, and needs the network). What this proves is that *without* it,
 nothing goes anywhere.
 
 It runs against the RELEASE build, served here from
-`target/dx/ori-app/release/web/public`, not against `dx serve`: the dev
+`target/dx/ori-plasmid/release/web/public`, not against `dx serve`: the dev
 server's own page shell imports a Google font and runs inline scripts before
 Ori's code is loaded, so a check against it measures dx rather than Ori, and
 the thing worth proving is what a user is actually given. Build it first:
@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
-ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app", "release", "web", "public")
+ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid", "release", "web", "public")
 PORT = 8126
 BASE = f"http://localhost:{PORT}"
 

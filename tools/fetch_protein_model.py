@@ -14,6 +14,8 @@ once after cloning, and again only if the pins change.
     python tools/fetch_protein_model.py            # fetch and verify
     python tools/fetch_protein_model.py --check    # verify what is there, fetch nothing
     python tools/fetch_protein_model.py --record   # print the hashes of the pinned URLs (to update pins)
+    python tools/fetch_protein_model.py --check-shipped <built assets/protein folder>
+                                                   # what a build actually ships, held to the pins
 
 Licences: transformers.js is Apache-2.0 (its LICENSE is fetched alongside);
 ONNX Runtime Web, compiled into the two ort-wasm files, is MIT; the ESM-2
@@ -34,8 +36,15 @@ MODEL = f"https://huggingface.co/Xenova/esm2_t12_35M_UR50D/resolve/{MODEL_REV}"
 MODEL_DIR = "models/Xenova/esm2_t12_35M_UR50D"
 
 # (path under assets/protein, URL, sha256)
+#
+# transformers.js is saved as `.mjs`, not `.js`: dx runs every `.js` and `.json`
+# in a folder asset through its optimiser on a release build (esbuild for
+# scripts, minification for JSON), so a `.js` file would ship as different
+# bytes from the ones pinned here. `.mjs` is copied as it is. The JSON files
+# must keep their names (transformers.js asks for them by name), so they ship
+# minified — whitespace only; `--check-shipped` holds them to the same data.
 FILES = [
-    ("transformers.min.js", f"{TRANSFORMERS}/dist/transformers.min.js", "dae0903ce191c1bc5b54b6d4a06051a51673dcbe0d14bb216137e14108a98718"),
+    ("transformers.min.mjs", f"{TRANSFORMERS}/dist/transformers.min.js", "dae0903ce191c1bc5b54b6d4a06051a51673dcbe0d14bb216137e14108a98718"),
     ("ort-wasm-simd-threaded.jsep.mjs", f"{TRANSFORMERS}/dist/ort-wasm-simd-threaded.jsep.mjs", "2004e7fc76dd246901aaec08a7268cfb9832dcafa9e5a889b7f23f990ffe16ab"),
     ("ort-wasm-simd-threaded.jsep.wasm", f"{TRANSFORMERS}/dist/ort-wasm-simd-threaded.jsep.wasm", "d7de09721a4bbc4f3c8a8b8824da82475189bda7ebcfd9ac83e5b162a7d7d479"),
     ("LICENSE-transformers.js.txt", f"{TRANSFORMERS}/LICENSE", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
@@ -58,7 +67,38 @@ def get(url):
         return r.read()
 
 
+def check_shipped(folder):
+    """Hold a built copy of the folder (what an installer or a release build
+    actually carries) to the pins: every file byte-for-byte, except JSON, which
+    dx minifies and which must therefore parse to exactly the pinned data."""
+    import json
+    bad = 0
+    for rel, url, want in FILES:
+        path = os.path.join(folder, *rel.split("/"))
+        if not os.path.exists(path):
+            print(f"MISSING  {rel}")
+            bad += 1
+            continue
+        with open(path, "rb") as f:
+            got = f.read()
+        if sha256(got) == want:
+            print(f"same     {rel}")
+            continue
+        if rel.endswith(".json"):
+            with open(os.path.join(DEST, *rel.split("/")), "rb") as f:
+                pinned = f.read()
+            if sha256(pinned) == want and json.loads(got) == json.loads(pinned):
+                print(f"same data {rel} (minified: {len(pinned):,} -> {len(got):,} bytes)")
+                continue
+        print(f"CHANGED  {rel} ({len(got):,} bytes)")
+        bad += 1
+    print("the shipped files are the pinned ones" if not bad else f"{bad} shipped file(s) differ from the pins")
+    return 1 if bad else 0
+
+
 def main(argv):
+    if "--check-shipped" in argv:
+        return check_shipped(argv[argv.index("--check-shipped") + 1])
     if "--record" in argv:
         for rel, url, _ in FILES:
             data = get(url)

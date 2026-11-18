@@ -4,3 +4,24 @@ default_platform = "web"
 
 [web.app]
 title = "Ori · plasmid editor"
+
+# The desktop installer (`dx bundle --platform desktop --release --package-types msi`).
+# MSI because biotech and pharma IT deploy software through Intune/SCCM, which expect one.
+[bundle]
+identifier = "app.ori.editor"
+publisher = "Ori"
+icon = ["icons/ori.png", "icons/ori.ico"]
+short_description = "Plasmid maps, digests, primers and cloning, on this computer"
+copyright = "MIT licence"
+category = "Science"
+
+[bundle.windows]
+icon_path = "icons/ori.ico"
+
+[bundle.windows.wix]
+# Shows the product as "Ori" although the program is ori-plasmid.exe (see the file).
+template = "installer/ori.wxs"
+# Pinned, so a later version always upgrades this one in place. dx would
+# otherwise derive it from the program's file name, which has already changed
+# twice (ori-app.exe, ori.exe, ori-plasmid.exe); never change this value.
+upgrade_code = "{B3D402E1-01C0-4B80-AE8A-C6D8775BB13A}"

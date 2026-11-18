@@ -5,6 +5,14 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+# The program is ori-plasmid.exe. Not the package's `ori-app` (dx names the
+# installed product after the binary, which read "OriApp"), and not `ori`:
+# Discord and similar tools recognise ori.exe as the game Ori and the Blind
+# Forest. The installer still shows "Ori" (installer/ori.wxs).
+[[bin]]
+name = "ori-plasmid"
+path = "src/main.rs"
+
 [dependencies]
 ori-core = { path = "../ori-core" }
 dioxus = { version = "0.7.10", features = [] }

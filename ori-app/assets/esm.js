@@ -40,7 +40,7 @@ export function ensure(onProgress, base) {
   ready = (async () => {
     let lib;
     try {
-      lib = await import(BASE + "/transformers.min.js");
+      lib = await import(BASE + "/transformers.min.mjs");
     } catch (e) {
       ready = null; // let a later attempt try again, e.g. once it's installed
       throw new Error("the protein model isn't installed in this copy of Ori (tools/fetch_protein_model.py)");

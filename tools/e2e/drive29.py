@@ -25,8 +25,8 @@ import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
-EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app",
-                                   "debug", "windows", "app", "ori-app.exe"))
+EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid",
+                                   "debug", "windows", "app", "ori-plasmid.exe"))
 PORT = 9337
 LAUNCHED = []
 WM_CLOSE, WM_COMMAND, IDCANCEL, IDYES, IDNO = 0x0010, 0x0111, 2, 6, 7
@@ -39,7 +39,7 @@ def port_taken():
 
 async def launch(pw, save_dir=None, **extra):
     if port_taken():
-        sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
+        sys.exit(f"port {PORT} is already in use — an earlier ori-plasmid.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=tempfile.mkdtemp(prefix="ori-drive29-data-"),
                               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}", **extra)
     env.pop("ORI_SAVE_DIR", None)

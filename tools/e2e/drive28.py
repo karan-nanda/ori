@@ -28,8 +28,8 @@ import xml.etree.ElementTree as ET
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
-EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app",
-                                   "debug", "windows", "app", "ori-app.exe"))
+EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid",
+                                   "debug", "windows", "app", "ori-plasmid.exe"))
 PORT = 9335
 LAUNCHED = []
 
@@ -43,7 +43,7 @@ async def launch(pw, data, save_dir=None, **extra):
     """Start the app and hand back (process, browser, page). See drive27 for
     why a port already in use is refused rather than connected to."""
     if port_taken():
-        sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
+        sys.exit(f"port {PORT} is already in use — an earlier ori-plasmid.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=data,
                               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}", **extra)
     env.pop("ORI_SAVE_DIR", None)

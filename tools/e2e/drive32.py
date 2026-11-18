@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from playwright.async_api import async_playwright
 
 OUT = sys.argv[1]
-ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app", "release", "web", "public")
+ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid", "release", "web", "public")
 PORT = 8132
 BASE = f"http://localhost:{PORT}"
 
@@ -52,7 +52,7 @@ def serve_release(port=PORT, without_model=False):
     return srv
 
 
-EXE = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-app", "debug", "windows", "app", "ori-app.exe")
+EXE = os.path.join(os.path.dirname(__file__), "..", "..", "target", "dx", "ori-plasmid", "debug", "windows", "app", "ori-plasmid.exe")
 DESKTOP_PORT = 9340
 
 
@@ -65,7 +65,7 @@ async def desktop(pw):
         return {"skipped": "no desktop build (dx build --platform desktop)"}
     with socket.socket() as s:
         if s.connect_ex(("localhost", DESKTOP_PORT)) == 0:
-            sys.exit(f"port {DESKTOP_PORT} is in use — an earlier ori-app.exe is still running")
+            sys.exit(f"port {DESKTOP_PORT} is in use — an earlier ori-plasmid.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=tempfile.mkdtemp(prefix="ori-drive32-data-"),
                               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={DESKTOP_PORT}")
     proc = subprocess.Popen([os.path.abspath(EXE)], env=env, cwd=os.path.dirname(os.path.abspath(EXE)))
@@ -196,7 +196,7 @@ async def main():
         "a block per residue of every CDS (tet 396 + bla 286 + ROP 63)": res["cells"] == 745,
         "the catalytic residues are near-certain": all(v is not None and v >= 0.9 for v in cat.values()),
         "G239 stays loose": res["loose_G239"] is not None and res["loose_G239"] < 0.6,
-        "the model came from Ori's own files": {"transformers.min.js", "ort-wasm-simd-threaded.jsep.wasm",
+        "the model came from Ori's own files": {"transformers.min.mjs", "ort-wasm-simd-threaded.jsep.wasm",
                                                  "models/Xenova/esm2_t12_35M_UR50D/onnx/model_quantized.onnx"}
             <= set(res["model_files_served"]),
         "nothing outside was even attempted": res["refused"] == [],
