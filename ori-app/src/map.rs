@@ -538,6 +538,70 @@ struct Geometry {
 
 impl Geometry {
     /// Is this point on the DNA (so a press there starts a selection)?
+    /// Pan values that keep some of the molecule on screen.
+    ///
+    /// Zoom keeps the point under the pointer fixed, which is right until that
+    /// point is the empty middle of a ring: scroll there and the DNA slides off
+    /// every edge at once, leaving a blank card with the plasmid's name floating
+    /// in it. The geometry was never wrong — there is simply nothing in the
+    /// middle of a circle to magnify.
+    ///
+    /// So: if the visible box no longer touches the DNA, the view is moved the
+    /// short way back onto it — to the nearest point of the ring, or of the
+    /// line. Zooming into the hole therefore settles on the nearest piece of
+    /// ring and magnifies that, and a pan can't throw the molecule away either.
+    /// While any part of the DNA is still visible this does nothing at all,
+    /// which includes the whole of the zoomed-out view.
+    fn keep_dna_visible(&self, k: f64, tx: f64, ty: f64) -> (f64, f64) {
+        let (vb_y, vb_h) = self.vb;
+        // The visible box in map units, and its centre.
+        let (x0, x1) = (-tx / k, (W - tx) / k);
+        let (y0, y1) = ((vb_y - ty) / k, (vb_y + vb_h - ty) / k);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+
+        // Where the centre has to end up, or None to leave the view alone.
+        let target = match self.frame {
+            Frame::Circular => {
+                let (rin, rout) = (self.rev_edge, self.fwd_edge);
+                // Distance from the ring's centre to the nearest and farthest
+                // points of the visible box.
+                let dx = (CX - x1).max(x0 - CX).max(0.0);
+                let dy = (CY - y1).max(y0 - CY).max(0.0);
+                let near = (dx * dx + dy * dy).sqrt();
+                let far = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                    .iter()
+                    .map(|(x, y)| ((x - CX).powi(2) + (y - CY).powi(2)).sqrt())
+                    .fold(0.0, f64::max);
+                if near <= rout && far >= rin {
+                    None // some of the ring is in the box
+                } else {
+                    // Out to the middle of the band, along the way we were
+                    // already looking; dead centre has no direction, so take
+                    // the top of the ring, where base 1 is.
+                    let (ux, uy) = (cx - CX, cy - CY);
+                    let len = (ux * ux + uy * uy).sqrt();
+                    let (ux, uy) = if len < 1e-6 { (0.0, -1.0) } else { (ux / len, uy / len) };
+                    let r = (rin + rout) / 2.0;
+                    Some((CX + ux * r, CY + uy * r))
+                }
+            }
+            Frame::Linear => {
+                let (top, bottom) = (self.fwd_edge, self.rev_edge);
+                if y0 <= bottom && y1 >= top && x0 <= LX1 && x1 >= LX0 {
+                    None
+                } else {
+                    Some((cx.clamp(LX0, LX1), cy.clamp(top, bottom)))
+                }
+            }
+        };
+
+        match target {
+            None => (tx, ty),
+            // Put that point in the middle of the visible box.
+            Some((mx, my)) => (W / 2.0 - mx * k, vb_y + vb_h / 2.0 - my * k),
+        }
+    }
+
     fn on_dna(&self, mx: f64, my: f64) -> bool {
         match self.frame {
             Frame::Circular => {
@@ -835,14 +899,20 @@ pub fn PlasmidMap() -> Element {
         ((vx - *view.tx.peek()) / k, (vy - *view.ty.peek()) / k)
     };
 
-    // Zoom by `factor` keeping the view point (mx, my) fixed.
+    // Zoom by `factor` keeping the view point (mx, my) fixed — unless that
+    // would leave the molecule off screen (`keep_dna_visible`).
     let mut zoom_at = move |mx: f64, my: f64, factor: f64| {
         let k = *view.k.peek();
         let k2 = (k * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let (tx, ty) = (*view.tx.peek(), *view.ty.peek());
+        let (tx2, ty2) = (mx - (mx - tx) * k2 / k, my - (my - ty) * k2 / k);
+        let (tx2, ty2) = match geo.peek().as_ref() {
+            Some(g) => g.keep_dna_visible(k2, tx2, ty2),
+            None => (tx2, ty2),
+        };
         view.k.set(k2);
-        view.tx.set(mx - (mx - tx) * k2 / k);
-        view.ty.set(my - (my - ty) * k2 / k);
+        view.tx.set(tx2);
+        view.ty.set(ty2);
     };
 
     // `released` is true on mouse-up and false when the pointer just leaves
@@ -929,8 +999,13 @@ pub fn PlasmidMap() -> Element {
                                 ori_hover.set(None);
                             }
                             if *view.panned.peek() {
-                                view.tx.set(tx0 + dx);
-                                view.ty.set(ty0 + dy);
+                                let k = *view.k.peek();
+                                let (tx, ty) = match geo.peek().as_ref() {
+                                    Some(g) => g.keep_dna_visible(k, tx0 + dx, ty0 + dy),
+                                    None => (tx0 + dx, ty0 + dy),
+                                };
+                                view.tx.set(tx);
+                                view.ty.set(ty);
                             }
                         }
                         Some(Drag::Select { x0, y0, anchor, last, delta }) => {

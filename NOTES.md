@@ -1443,6 +1443,26 @@ is the house style of every generated dashboard, and it is what this was redesig
 - `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
   carries a `title`, which is where the full text went; keep that up if you add a name column.
 
+## Zoom keeps the molecule on screen
+
+**Scrolling into the middle of a ring used to blank the map.** Zoom holds the point under the
+pointer still, which is right everywhere except the hole in the middle of a circular map: there is
+nothing there to magnify, so past about 4x the ring slid off all four edges at once and left a
+cream card with the plasmid's name floating in it. Found by launching the desktop app and
+scrolling (the user's first run); reproduced at 605% in the browser.
+
+`Geometry::keep_dna_visible` is the rule, applied wherever the view moves (`zoom_at` and the pan
+drag): if the visible box no longer touches the DNA, put the centre of the view on the nearest
+point of it — the middle of the ring's band along the direction already being looked at, or the
+nearest point of the line. Dead centre has no direction, so it takes the top of the ring, where
+base 1 is. While any DNA is visible it does nothing, so the zoomed-out view and ordinary panning
+are untouched; and because the anchor afterwards sits on the ring, further scrolling magnifies
+that part rather than drifting again.
+
+`drive.py` zooms eight notches at the centre of each view and then pans hard to a corner, and
+checks from the drawing's own boxes that some backbone, feature, site or tick is still inside the
+map — a blank map is perfectly valid markup, so counting elements proves nothing.
+
 ## Gotchas
 
 - **Nothing is ever written to C:.** The user's rule, recorded in `D:\RUST BIO\CLAUDE.md`

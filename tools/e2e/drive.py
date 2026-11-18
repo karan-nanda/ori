@@ -87,7 +87,53 @@ async def main():
         primers = await pg.locator(".primer-card code").all_inner_texts()
         await pg.screenshot(path=f"{OUT}/6-primers.png")
 
+        # Scrolling into the empty middle of a ring used to leave a blank
+        # card: the zoom kept the point under the pointer, and that point was
+        # the hole in the middle. Zoom hard at the centre of each view and
+        # check there is still DNA on screen — measured from the drawing's own
+        # boxes, since a blank map is perfectly valid markup.
+        VISIBLE_DNA = """() => {
+            const svg = document.querySelector('svg.map');
+            const r = svg.getBoundingClientRect();
+            const hit = (el) => { const c = el.getBoundingClientRect();
+                return c.right > r.left && c.left < r.right && c.bottom > r.top && c.top < r.bottom; };
+            const dna = [...svg.querySelectorAll('path.backbone, path.feature, path.site, line.tick')];
+            return {total: dna.length, visible: dna.filter(hit).length};
+        }"""
+        deep_zoom = {}
+        for which in ("ring", "line"):
+            if which == "line":
+                await pg.locator(".zoom-controls button.view-toggle").click()
+                await pg.wait_for_timeout(700)
+            await pg.locator(".zoom-controls button").last.click()   # reset
+            await pg.wait_for_timeout(400)
+            box = await pg.locator("svg.map").bounding_box()
+            await pg.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            for _ in range(8):
+                await pg.mouse.wheel(0, -200)
+                await pg.wait_for_timeout(200)
+            deep_zoom[which] = {
+                "zoom": " ".join((await pg.locator(".zoom-controls button").last.inner_text()).split()),
+                **await pg.evaluate(VISIBLE_DNA),
+            }
+            await pg.screenshot(path=f"{OUT}/7-zoomed-{which}.png")
+        # And panning far away can't throw the molecule off either.
+        box = await pg.locator("svg.map").bounding_box()
+        await pg.mouse.move(box["x"] + 30, box["y"] + 30)
+        await pg.mouse.down()
+        await pg.mouse.move(box["x"] + box["width"] - 20, box["y"] + box["height"] - 20, steps=12)
+        await pg.mouse.up()
+        await pg.wait_for_timeout(400)
+        deep_zoom["after_pan"] = await pg.evaluate(VISIBLE_DNA)
+        # The invariant, stated: whatever you do with the wheel or the mouse,
+        # some of the molecule is still on screen.
+        deep_zoom["dna_always_on_screen"] = all(
+            v["visible"] > 0 for v in deep_zoom.values() if isinstance(v, dict))
+        await pg.locator(".zoom-controls button.view-toggle").click()  # back to the ring
+        await pg.wait_for_timeout(500)
+
         print(json.dumps({"svg_paths": n_paths, "tooltip": tooltip, "row_bg_on_map_hover": row_bg,
+            "deep_zoom": deep_zoom,
             "arc_filter_on_row_hover": arc_filter, "zoom_label": zoom_label, "zoom_frames": zoom_stats,
             "pan_frames": pan_stats, "selected_after_pan": sel_after_pan, "details": details, "wedge": wedge,
             "digest_rows": sizes, "primers": primers, "errors": errors}, indent=1))
