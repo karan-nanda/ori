@@ -169,31 +169,86 @@ impl Plasmid {
         }
     }
 
-    pub fn from_fasta(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
-        let text = String::from_utf8_lossy(data);
-        let mut lines = text.lines().skip_while(|l| l.trim().is_empty());
-        let header = lines.next().unwrap_or("").trim_start_matches('>').trim();
-        let mut seq = Vec::new();
-        for line in lines {
-            if line.starts_with('>') {
-                break; // first record only
+    /// Every record in the file, not only the first.
+    ///
+    /// GenBank and FASTA both hold any number of records in one file, and that
+    /// is how a set of constructs travels between people — a team's shared
+    /// library is one such file. Reading only the first record means a library
+    /// opens as whichever construct happens to be at the top, with the rest
+    /// gone and nothing said about it, so this is what the loader should
+    /// normally use; [`Plasmid::parse`] is the single-record shorthand.
+    ///
+    /// Never returns an empty list: a file with no records at all is an error,
+    /// because "nothing here" and "one thing here" must not look alike.
+    pub fn parse_all(data: &[u8], fallback_name: &str) -> Result<Vec<Plasmid>, LoadError> {
+        match Format::of(data) {
+            // A `.dna` holds exactly one sequence.
+            Format::SnapGene | Format::Bases => Ok(vec![Self::parse(data, fallback_name)?]),
+            Format::GenBank => {
+                let records = gb_io::reader::parse_slice(data).map_err(|e| LoadError(format!("GenBank parse error: {e}")))?;
+                if records.is_empty() {
+                    return Err(LoadError("no GenBank record found".into()));
+                }
+                records.iter().map(Self::from_record).collect()
             }
-            seq.extend(dna::clean(line.as_bytes()));
+            Format::Fasta => Self::fasta_all(data, fallback_name),
         }
-        validate_seq(&seq)?;
-        let (name, description) = match header.split_once(char::is_whitespace) {
-            Some((n, d)) => (n.to_string(), d.trim().to_string()),
-            None if !header.is_empty() => (header.to_string(), String::new()),
-            None => (fallback_name.to_string(), String::new()),
+    }
+
+    pub fn from_fasta(data: &[u8], fallback_name: &str) -> Result<Plasmid, LoadError> {
+        Self::fasta_all(data, fallback_name)?.into_iter().next().ok_or_else(|| LoadError("no sequence found".into()))
+    }
+
+    /// Every FASTA record in the file.
+    fn fasta_all(data: &[u8], fallback_name: &str) -> Result<Vec<Plasmid>, LoadError> {
+        let text = String::from_utf8_lossy(data);
+        let mut out: Vec<Plasmid> = Vec::new();
+        // (header, bases) per record. Anything before the first `>` is a
+        // headerless record, which is what a pasted sequence with one record
+        // appended to it looks like.
+        let mut header: Option<&str> = None;
+        let mut seq: Vec<u8> = Vec::new();
+        let flush = |header: Option<&str>, seq: &mut Vec<u8>, out: &mut Vec<Plasmid>| -> Result<(), LoadError> {
+            if header.is_none() && seq.is_empty() {
+                return Ok(());
+            }
+            let seq = std::mem::take(seq);
+            // A header with no bases under it is a record that went missing,
+            // not a blank line to skip over.
+            validate_seq(&seq)?;
+            let header = header.unwrap_or("").trim();
+            let (name, description) = match header.split_once(char::is_whitespace) {
+                Some((n, d)) => (n.to_string(), d.trim().to_string()),
+                None if !header.is_empty() => (header.to_string(), String::new()),
+                None => (fallback_name.to_string(), String::new()),
+            };
+            // FASTA has no topology; plasmids are circular far more often than not.
+            out.push(Plasmid { name, description, seq, circular: true, features: vec![] });
+            Ok(())
         };
-        // FASTA has no topology; plasmids are circular far more often than not.
-        Ok(Plasmid { name, description, seq, circular: true, features: vec![] })
+        for line in text.lines() {
+            if let Some(h) = line.strip_prefix('>') {
+                flush(header, &mut seq, &mut out)?;
+                header = Some(h);
+            } else {
+                seq.extend(dna::clean(line.as_bytes()));
+            }
+        }
+        flush(header, &mut seq, &mut out)?;
+        if out.is_empty() {
+            return Err(LoadError("no sequence found".into()));
+        }
+        Ok(out)
     }
 
     pub fn from_genbank(data: &[u8]) -> Result<Plasmid, LoadError> {
         let records = gb_io::reader::parse_slice(data)
             .map_err(|e| LoadError(format!("GenBank parse error: {e}")))?;
-        let rec = records.into_iter().next().ok_or_else(|| LoadError("no GenBank record found".into()))?;
+        let rec = records.first().ok_or_else(|| LoadError("no GenBank record found".into()))?;
+        Self::from_record(rec)
+    }
+
+    fn from_record(rec: &gb_io::seq::Seq) -> Result<Plasmid, LoadError> {
         let seq = dna::clean(&rec.seq);
         validate_seq(&seq)?;
         let n = seq.len();
@@ -226,7 +281,13 @@ impl Plasmid {
 
         Ok(Plasmid {
             name: rec.name.clone().unwrap_or_else(|| "untitled".into()),
-            description: rec.definition.clone().unwrap_or_default(),
+            // GenBank writes a bare "." for a record with no definition (as
+            // this crate's own writer does), so reading it as the description
+            // would turn an empty one into "." on every round trip.
+            description: match rec.definition.as_deref().map(str::trim) {
+                None | Some(".") => String::new(),
+                Some(d) => d.to_string(),
+            },
             seq,
             circular,
             features,

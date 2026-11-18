@@ -47,10 +47,29 @@ fn push_wrapped(out: &mut String, text: &str) {
 pub fn to_genbank(p: &Plasmid) -> String {
     let n = p.len();
     let mut out = String::with_capacity(n * 2 + 4096);
-    let name: String = p.name.chars().filter(|c| !c.is_whitespace()).take(16).collect();
+    // The strict spec stops the LOCUS name at 16 characters, but truncating it
+    // renames the user's construct — and in a library, where the name is how a
+    // person refers to one thing rather than another, a renamed construct is a
+    // lost one. Every reader in use now takes a longer name (`{:<16}` pads a
+    // short one, so files that were fine before are unchanged); whitespace is
+    // the one thing that genuinely cannot go in, since the LOCUS line is
+    // split on it.
+    let name: String = p.name.split_whitespace().collect::<Vec<_>>().join("_");
     let name = if name.is_empty() { "untitled".to_string() } else { name };
     let topo = if p.circular { "circular" } else { "linear" };
-    let _ = writeln!(out, "LOCUS       {name:<16} {n:>11} bp    DNA     {topo:<8} SYN");
+    // The LOCUS line is fixed-column, and readers index into it rather than
+    // splitting it: Biopython requires a space at index 67 and the date field
+    // at 68..79. Stopping after the division code — which is what this wrote
+    // until 2026-11-17 — leaves index 67 past the end of the line, and
+    // Biopython then pads *after* the newline, finds the line break there and
+    // refuses the file. So the line is written out to its full width with the date
+    // field left blank, which is allowed (Biopython parses a date only when
+    // that field has something in it) and is honest: Ori doesn't know a date
+    // for a construct somebody just built.
+    //
+    // The trailing spaces are therefore load-bearing. An editor set to trim
+    // them would make the file unreadable to a strict column parser again.
+    let _ = writeln!(out, "LOCUS       {name:<16} {n:>11} bp    DNA     {topo:<8} SYN{:12}", "");
     let def = if p.description.trim().is_empty() { ".".to_string() } else { p.description.trim().to_string() };
     let _ = writeln!(out, "DEFINITION  {def}");
     let _ = writeln!(out, "FEATURES             Location/Qualifiers");
@@ -120,6 +139,43 @@ mod tests {
         let long = fasta_record("x", "", &vec![b'A'; 150]);
         assert_eq!(long.lines().count(), 4);
         assert!(long.lines().skip(1).all(|l| l.len() <= 70));
+    }
+
+    /// The LOCUS line's columns, which readers index into rather than split.
+    /// Checked against the spec positions, because a file that only Ori can
+    /// read is not an export.
+    #[test]
+    fn the_locus_line_sits_in_the_columns_readers_index_into() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let line = to_genbank(&p).lines().next().unwrap().to_string();
+        assert_eq!(line.len(), 79, "{line:?}");
+        assert_eq!(&line[0..5], "LOCUS");
+        assert_eq!(&line[40..44], " bp ");
+        assert_eq!(&line[44..47], "   ");
+        assert!(line[47..54].contains("DNA"));
+        assert_eq!(&line[54..55], " ");
+        assert_eq!(line[55..63].trim(), "circular");
+        assert_eq!(&line[63..64], " ");
+        assert_eq!(&line[64..67], "SYN");
+        // The one that was wrong: index 67 has to exist and be a space, or a
+        // column parser reads the newline there and rejects the record.
+        assert_eq!(&line[67..68], " ");
+        // The date field is blank, which is allowed; nothing may be invented.
+        assert_eq!(line[68..79].trim(), "");
+
+        let linear = Plasmid { circular: false, ..p };
+        let line = to_genbank(&linear).lines().next().unwrap().to_string();
+        assert_eq!(line.len(), 79);
+        assert_eq!(line[55..63].trim(), "linear");
+        assert_eq!(&line[67..68], " ");
+
+        // A name past the strict 16 characters pushes the later fields right,
+        // which is out of spec and still what every reader in use prefers to
+        // a renamed construct. The name itself must survive.
+        let long = Plasmid { name: "pSB1C3_GFP_reporter_v4_final".into(), ..linear };
+        let text = to_genbank(&long);
+        assert!(text.lines().next().unwrap().contains("pSB1C3_GFP_reporter_v4_final"));
+        assert_eq!(Plasmid::parse(text.as_bytes(), "x").unwrap().name, "pSB1C3_GFP_reporter_v4_final");
     }
 
     #[test]

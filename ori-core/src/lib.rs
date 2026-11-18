@@ -11,6 +11,7 @@ pub mod enzymes;
 pub mod excise;
 pub mod find;
 pub mod genbank;
+pub mod library;
 pub mod optimize;
 pub mod orf;
 pub mod plasmid;
