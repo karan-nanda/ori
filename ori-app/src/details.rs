@@ -176,6 +176,9 @@ fn CodonBlock(feature: Feature, seq: Vec<u8>) -> Element {
 }
 
 /// Longest shortlist of silent sites worth showing in the card.
+/// How many unique-site enzymes to name. A handful is a suggestion; the whole
+/// list is the dropdown, which is already there.
+const SHOWN_UNIQUE: usize = 6;
 const SHOWN_SILENT: usize = 8;
 
 /// Write a restriction site into a coding selection without changing the
@@ -200,12 +203,44 @@ fn SilentSiteBlock(feature: Feature, seq: Vec<u8>) -> Element {
     let cuts: Vec<(&'static str, usize)> = sites.iter().map(|(e, c)| (e.name, c.len())).collect();
     let here = cuts.iter().find(|(n, _)| *n == enzyme.name).map(|&(_, c)| c).unwrap_or(0);
     let candidates = silent::silent_sites(&coding, enzyme, host);
+    // Which enzymes could go in here *and* cut nowhere else. Answering that by
+    // clicking down the dropdown is how it had to be answered before.
+    let cut_pairs: Vec<(&'static Enzyme, usize)> =
+        sites.iter().map(|(e, c)| (*e, c.len())).collect();
+    let unique_options: Vec<silent::SilentOption> = silent::silent_options(&coding, &cut_pairs, host)
+        .into_iter()
+        .filter(|o| o.unique())
+        .take(SHOWN_UNIQUE)
+        .collect();
     let strand = feature.strand;
 
     rsx! {
         h3 { "Add a cut site" }
         p { class: "muted small-text",
             "Move the third base of a codon or two until the site is there. The protein comes out identical — this is the genetic code's redundancy being spent on a cloning handle."
+        }
+        if !unique_options.is_empty() {
+            p { class: "muted small-text unique-options",
+                "Cuts nowhere else, so the new site would be unique: "
+                for o in unique_options.iter().cloned() {
+                    {
+                        let name = o.enzyme.name;
+                        let n = o.best.changes.len();
+                        // Formatted here, not in the rsx string: a literal
+                        // "{n} bases" would be printed with its braces.
+                        let bp = if n == 1 { "1 base".to_string() } else { format!("{n} bases") };
+                        rsx! {
+                            button {
+                                key: "{name}",
+                                class: if name == enzyme.name { "chip on" } else { "chip" },
+                                title: "{name} ({o.enzyme.site}) can be written into this gene by changing {bp}, and cuts nowhere else in this molecule",
+                                onclick: move |_| chosen.set(name.to_string()),
+                                "{name} · {bp}"
+                            }
+                        }
+                    }
+                }
+            }
         }
         div { class: "form-row",
             label {

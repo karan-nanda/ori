@@ -261,9 +261,6 @@ The technical follow-ups below are still live, but none of them is what wins a t
    screen beside the textarea, not as a dialog after loading.
 4. **New-tool follow-ups**. The sequencing walk is **done** — both strands, and the file's saved
    primers counted as free coverage. What's left:
-   - `silent_sites` works on one gene with no view of the molecule, so it can't rank by whether
-     the new site would be unique — the panel says the cut count instead. Passing the site table in
-     would let it sort unique-making candidates first.
    - `excisions` requires a two-cut digest. Three-cut sets where the region is still cleanly on one
      fragment are usable and not offered.
    - The map export's plain figure is **done** (the Plain toggle).
@@ -1143,6 +1140,25 @@ you most need to find a His tag or an active-site motif are the ones with nothin
   miss most of itself matches everywhere.
 
 ## Silent sites
+
+**Which enzyme, not which placement** (2026-11-18). The older note here said to rank candidates by
+whether the new site would be unique, which is the wrong shape: within one enzyme every candidate
+is equally unique, because uniqueness belongs to the molecule, not the placement. The question a
+cloner has is *which enzyme can I put here that cuts nowhere else*, and before this it was answered
+by clicking down a 52-enzyme dropdown one at a time.
+
+`silent::silent_options(seq, cut_counts, host)` answers it: every enzyme with at least one silent
+placement in this gene, paired with how often it already cuts the whole molecule, unique first
+(then fewest bases changed, then kindest codon, then name). The details card shows the first six
+above the picker — "Cuts nowhere else, so the new site would be unique: AgeI · 1 base …" — each a
+button that selects that enzyme. The contrast with the default is the point: EcoRI already cuts
+pBR322, and the row offers six that don't.
+
+An enzyme that cuts elsewhere is still offered, just never ahead of one that doesn't: it is a real
+placement, and hiding it would be a different lie. Both halves are checked on the molecule rather
+than in the ranking — the unit test writes the best offer into pBR322 and counts sites with
+`enzymes::find_sites`; `drive15.py` clicks the first suggestion, adds it, and reads the count cell
+in the Enzymes tab (AgeI: absent before, `1` at 265 after).
 
 `silent::silent_sites` writes an enzyme's site into a coding sequence by moving the third base of
 a codon or two. Three things make an offer honest, and all three are asserted:

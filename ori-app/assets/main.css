@@ -271,6 +271,9 @@ table.list tr.unique .name { color: var(--unique); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chip { padding: 3px 9px; font-size: 12px; border-radius: var(--radius-sm); font-weight: 450; }
+/* The unique-site suggestions: a sentence with buttons in it, so they sit on
+   the text's baseline and wrap with it rather than forming a block. */
+.unique-options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0 0 8px; }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .chip.on:hover { background: var(--accent-hover); border-color: var(--accent-hover);
   color: var(--accent-ink); }

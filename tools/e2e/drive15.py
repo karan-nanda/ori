@@ -153,6 +153,54 @@ async def main():
         await pg.locator("tr", has_text="tet").filter(has_text="CDS").first.click()
         await pg.wait_for_timeout(400)
         res["has_silent_block"] = "Add a cut site" in " ".join(await texts(pg, ".details h3"))
+
+        # The unique-site suggestions: enzymes that can go in here silently
+        # *and* cut nowhere else. The claim is checked on the molecule below,
+        # not taken from the label.
+        opts = pg.locator(".unique-options button.chip")
+        res["unique_options"] = [await c.inner_text() for c in await opts.all()]
+        if res["unique_options"]:
+            suggested = res["unique_options"][0].split(" \u00b7")[0]
+            res["suggested_enzyme"] = suggested
+            # It must be offered because it cuts nowhere, so the Enzymes tab
+            # must not list it at all before the edit.
+            res["suggested_absent_before"] = not any(
+                r.startswith(suggested + " ") for r in ecori_before)
+            await opts.first.click()
+            await pg.wait_for_timeout(700)
+            # Clicking the chip picks that enzyme, and no "won't be unique"
+            # warning appears for it.
+            picked = pg.locator(".details label", has_text="Enzyme").locator("select")
+            res["chip_picks_enzyme"] = await picked.first.input_value() == suggested
+            res["no_warning_for_suggested"] = await pg.locator(".details .form-row .warn").count() == 0
+            srow = pg.locator(".details table.list tbody tr")
+            if await srow.count():
+                await srow.first.get_by_role("button", name="Add").click()
+                await pg.wait_for_timeout(900)
+                await pg.get_by_role("button", name="Enzymes", exact=True).click()
+                await pg.wait_for_timeout(500)
+                # It now cuts, and cuts once: the site is really there and
+                # really unique. The count comes from its own cell, not from
+                # the row's text, where a cut position could look like a count.
+                cells = await pg.evaluate("""(name) => {
+                    for (const tr of document.querySelectorAll('.panel table.list tr')) {
+                      const td = [...tr.querySelectorAll('td')].map(c => c.innerText.trim());
+                      if (td[0] === name) return td;
+                    }
+                    return null;
+                }""", suggested)
+                res["suggested_cells_after"] = cells
+                res["suggested_is_unique_after"] = bool(cells) and "1" in cells
+                # Put the molecule back for the EcoRI run below.
+                # By title: the button's text is the glyph, not the tooltip
+                # (drive3 does the same).
+                await pg.get_by_title("Undo (Ctrl+Z)").click()
+                await pg.wait_for_timeout(700)
+            await pg.get_by_role("button", name="Features", exact=True).click()
+            await pg.wait_for_timeout(200)
+            await pg.locator("tr", has_text="tet").filter(has_text="CDS").first.click()
+            await pg.wait_for_timeout(400)
+
         enzyme_select = pg.locator(".details .form-row select").last
         await enzyme_select.select_option("EcoRI")
         await pg.wait_for_timeout(800)

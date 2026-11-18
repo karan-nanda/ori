@@ -186,6 +186,67 @@ fn candidate(
         .then_some(c)
 }
 
+/// An enzyme that can be written into this gene silently, and what the site
+/// would be worth once it is there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SilentOption {
+    pub enzyme: &'static Enzyme,
+    /// How many times this enzyme already cuts the whole molecule. The new
+    /// site is unique only when this is 0 — the gene is part of the molecule,
+    /// so a site already inside it counts here too.
+    pub cuts_elsewhere: usize,
+    /// The best placement, by the ranking [`silent_sites`] uses.
+    pub best: SilentSite,
+}
+
+impl SilentOption {
+    /// Whether writing this site in leaves exactly one in the molecule, which
+    /// is the condition for screening clones by digest.
+    pub fn unique(&self) -> bool {
+        self.cuts_elsewhere == 0
+    }
+}
+
+/// Which enzymes can be written into this gene silently, best first.
+///
+/// [`silent_sites`] answers "where can *this* enzyme go", which is the wrong
+/// question to start from: within one enzyme every candidate is equally
+/// unique, because uniqueness is a property of the molecule, not the
+/// placement. The question a cloner actually has is "which enzyme can I put
+/// here that cuts nowhere else", and answering it by clicking through a
+/// dropdown one enzyme at a time is how it was answered before.
+///
+/// `cut_counts` is how often each enzyme cuts the whole molecule — the table
+/// Ori already computes for the Enzymes tab. An enzyme missing from it is
+/// taken to cut nowhere. Ranking: a unique site first, then the fewest bases
+/// changed, then the kindest codon, then the enzyme's name so the order is
+/// stable.
+pub fn silent_options(
+    seq: &[u8],
+    cut_counts: &[(&'static Enzyme, usize)],
+    host: &Host,
+) -> Vec<SilentOption> {
+    let mut out: Vec<SilentOption> = crate::enzymes::ENZYMES
+        .iter()
+        .filter_map(|enzyme| {
+            let best = silent_sites(seq, enzyme, host).into_iter().next()?;
+            let cuts_elsewhere =
+                cut_counts.iter().find(|(e, _)| e.name == enzyme.name).map(|&(_, c)| c).unwrap_or(0);
+            Some(SilentOption { enzyme, cuts_elsewhere, best })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.unique()
+            .cmp(&a.unique())
+            .then_with(|| a.best.changes.len().cmp(&b.best.changes.len()))
+            .then_with(|| {
+                b.best.worst_usage.partial_cmp(&a.best.worst_usage).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.enzyme.name.cmp(b.enzyme.name))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +276,68 @@ mod tests {
         // The non-synonymous neighbour really is refused.
         let seq = b"ATGGAATTAAAATAA";
         assert!(silent_sites(seq, enzyme("EcoRI"), host).iter().all(|h| h.at != 3));
+    }
+
+    /// The point of the whole thing: on a real gene, the enzymes that leave
+    /// exactly one site in the molecule come first, and they really are
+    /// silent and really are unique — checked by building the molecule with
+    /// the change in it and counting the sites, not by trusting the ranking.
+    #[test]
+    fn the_enzymes_offered_first_are_the_ones_that_end_up_unique() {
+        let host = Host::ecoli();
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let bla = p.features.iter().find(|f| f.kind == "CDS" && f.label == "bla").unwrap();
+        let cds = p.feature_seq(bla);
+        let counts: Vec<(&'static Enzyme, usize)> = crate::enzymes::ENZYMES
+            .iter()
+            .map(|e| (e, crate::enzymes::find_sites(&p.seq, p.circular, e).len()))
+            .collect();
+
+        let options = silent_options(&cds, &counts, host);
+        assert!(options.len() > 5, "{} options", options.len());
+
+        // Unique first, and the order never goes back to unique after a
+        // non-unique one.
+        let first_shared = options.iter().position(|o| !o.unique());
+        if let Some(i) = first_shared {
+            assert!(options[i..].iter().all(|o| !o.unique()), "unique option after a shared one");
+        }
+        assert!(options[0].unique(), "the first offer should be a unique site");
+
+        // Take the best unique offer and prove both halves of the claim on
+        // the real molecule.
+        let best = &options[0];
+        let changed = best.best.apply(&cds);
+        assert_eq!(dna::translate(&changed), dna::translate(&cds), "not silent");
+
+        // Write the gene back into the plasmid and count the sites there.
+        let positions = p.feature_positions(bla);
+        let mut seq = p.seq.clone();
+        for (i, &b) in changed.iter().enumerate() {
+            let at = positions[i];
+            seq[at] = if bla.strand == crate::plasmid::Strand::Reverse { dna::complement(b) } else { b };
+        }
+        let after = crate::enzymes::find_sites(&seq, p.circular, best.best.enzyme).len();
+        assert_eq!(after, 1, "{} should cut exactly once after the edit", best.best.enzyme.name);
+    }
+
+    /// An enzyme that already cuts the molecule is still offered — it is a
+    /// real silent placement — but never ahead of one that would be unique.
+    #[test]
+    fn an_enzyme_that_cuts_elsewhere_sinks_but_is_not_hidden() {
+        let host = Host::ecoli();
+        let seq = b"ATGGAATTTAAATAA";
+        let eco = enzyme("EcoRI");
+
+        let fresh = silent_options(seq, &[], host);
+        assert!(fresh.iter().any(|o| o.enzyme.name == "EcoRI" && o.unique()));
+
+        let busy = silent_options(seq, &[(eco, 3)], host);
+        let eco_at = busy.iter().position(|o| o.enzyme.name == "EcoRI").expect("still offered");
+        assert_eq!(busy[eco_at].cuts_elsewhere, 3);
+        assert!(!busy[eco_at].unique());
+        // Everything ahead of it is unique, so nothing unique was buried.
+        assert!(busy[..eco_at].iter().all(|o| o.unique()));
     }
 
     #[test]
