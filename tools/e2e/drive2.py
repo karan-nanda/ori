@@ -1,3 +1,4 @@
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, math, sys
 from playwright.async_api import async_playwright
 OUT = sys.argv[1]
@@ -41,7 +42,7 @@ async def label_px(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         pg = await b.new_page(viewport={"width": 1600, "height": 1000})
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))

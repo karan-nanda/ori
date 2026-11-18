@@ -12,6 +12,7 @@ true.
 
     uv run --no-project --with playwright python drive25.py <dir>
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 OUT = sys.argv[1]
@@ -102,7 +103,7 @@ async def sync_with(pg, path):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         errors = []
         res = {}
 

@@ -6,6 +6,7 @@ so and offer the nearest positions the junction could sit at instead. Moving it
 must leave the product the same length (the core tests pin that it is the same
 sequence) and must clear the warning.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, random, sys
 from playwright.async_api import async_playwright
 
@@ -46,7 +47,7 @@ async def lengths(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1400})
         pg = await ctx.new_page()
         errors = []

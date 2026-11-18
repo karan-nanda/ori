@@ -1,4 +1,5 @@
 """Base-level sequence view: layout, click/shift-click/drag selection, sync with map, edit."""
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 OUT = sys.argv[1]
@@ -21,7 +22,7 @@ async def summary(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1000})
         pg = await ctx.new_page()
         errors = []

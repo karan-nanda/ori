@@ -333,6 +333,14 @@ cd tools/e2e
 uv run --no-project --with playwright python drive3.py <screenshot-dir>
 ```
 
+Every script imports `ondrive.py` first (nothing on C:, see "Gotchas") and runs **Playwright's own
+headless Chromium**, installed once on D: —
+`PLAYWRIGHT_BROWSERS_PATH="D:/RUST BIO/scratch/ms-playwright" uv run --no-project --with playwright playwright install chromium-headless-shell`.
+Not the system Edge they used before 2026-11-18: a full desktop browser registers itself with
+Windows as it starts (a jump list in `Recent\CustomDestinations`, an entry touched in
+Downloads), measured by `D:\RUST BIO\scratch\cdiff.ps1` around one run. The whole suite passed
+unchanged on the new browser, the protein model included.
+
 | script | covers |
 |---|---|
 | `drive.py` | zoom and pan frame timing |

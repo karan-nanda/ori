@@ -10,6 +10,7 @@ The claim to check is that one click leaves no overhang warning at all, and
 that the finished plasmid is the same length it was, since moving a boundary
 only trades bases between neighbours.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, random, sys
 from playwright.async_api import async_playwright
 
@@ -48,7 +49,7 @@ async def junctions(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1500})
         pg = await ctx.new_page()
         errors = []

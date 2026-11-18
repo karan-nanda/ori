@@ -19,6 +19,7 @@ Two pastes, from mkorf.py:
 Slow, like drive10.py: the first run downloads ~37 MB of model, and each offer
 costs a masked forward pass.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, re, sys
 from playwright.async_api import async_playwright
 
@@ -51,7 +52,7 @@ async def paste_fragment(pg, name, seq):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1200})
         pg = await ctx.new_page()
         errors = []

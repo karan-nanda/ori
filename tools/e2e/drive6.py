@@ -3,6 +3,7 @@
 The .dna file is built here rather than downloaded, so the test needs no
 network. `tools/snapgene_check.py` is the one that checks real SnapGene files.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, random, sys
 import mkdna
 from playwright.async_api import async_playwright
@@ -47,7 +48,7 @@ async def rows(pg, sel):
 async def main():
     path = mkdna.write(f"{OUT}/pTEST.dna", SEQ, True, FEATURES, NOTES, PRIMERS)
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1200}, accept_downloads=True)
         pg = await ctx.new_page()
         errors = []

@@ -8,6 +8,7 @@ The claim worth checking is that the file is *read, not opened*: pUC19 stays
 on screen throughout, while pBR322's tet gene ends up in the staged list with
 its annotations intact and on the finished product.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, re, sys
 from playwright.async_api import async_playwright
 
@@ -26,7 +27,7 @@ async def staged(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1300})
         pg = await ctx.new_page()
         errors = []

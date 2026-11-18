@@ -10,6 +10,7 @@ Also: the ORF panel's own minimum used to be 100 aa while inference used 60, so
 a frame the Assembly tab named could be missing from the list; and nothing said
 in the sequence view that its translations were Ori's own reading.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, re, sys
 from playwright.async_api import async_playwright
 
@@ -30,7 +31,7 @@ async def text_of(pg, sel):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300})
         pg = await ctx.new_page()
         errors = []

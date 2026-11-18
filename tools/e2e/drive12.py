@@ -6,6 +6,7 @@ backbone, reads the silent change Ori proposes for each host in turn, and
 checks that the choice actually tracks the host rather than being E. coli's
 answer with a different label on it.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 
@@ -18,7 +19,7 @@ async def rows(pg, sel):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1200})
         pg = await ctx.new_page()
         errors = []

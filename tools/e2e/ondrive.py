@@ -29,6 +29,14 @@ for k in ("TEMP", "TMP", "TMPDIR"):
 os.environ["UV_CACHE_DIR"] = UV_CACHE
 tempfile.tempdir = TMP
 
+# Playwright's own minimal headless Chromium, installed on D: (once:
+#   PLAYWRIGHT_BROWSERS_PATH=<this> uv run --with playwright playwright install chromium-headless-shell).
+# Not the system Edge (channel="msedge"): a full desktop browser registers
+# itself with Windows as it starts — a jump list in Recent\CustomDestinations,
+# an entry in Downloads — which is C:. Measured on 2026-11-18.
+BROWSERS = os.path.join(SCRATCH, "ms-playwright")
+os.environ["PLAYWRIGHT_BROWSERS_PATH"] = BROWSERS
+
 
 def desktop_env(**extra):
     """The environment to launch the desktop app with: everything above, plus

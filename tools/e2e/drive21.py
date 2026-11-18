@@ -19,6 +19,7 @@ Then pBR322 is made linear, where the honest answer is "every base is read,
 but the ends are read one way only", and the script asserts Ori says that
 rather than claiming confirmation.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, random, re, sys
 import mkdna
 from playwright.async_api import async_playwright
@@ -66,7 +67,7 @@ async def clear_walk(pg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300})
         await ctx.grant_permissions(["clipboard-read", "clipboard-write"])
         pg = await ctx.new_page()

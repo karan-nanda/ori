@@ -7,6 +7,7 @@ looking at. The two mutating steps are the interesting ones: each asserts the
 protein is byte-for-byte the same afterwards, which is the whole claim both
 features make.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, re, sys
 from playwright.async_api import async_playwright
 
@@ -19,7 +20,7 @@ async def texts(pg, sel):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300})
         await ctx.grant_permissions(["clipboard-read", "clipboard-write"])
         pg = await ctx.new_page()

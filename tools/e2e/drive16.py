@@ -11,6 +11,7 @@ so at 150% their computed size is two thirds of what it looks like. The export
 multiplies back, and this asserts the same label comes out the same size from
 two different zoom levels.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, base64, json, re, struct, sys
 from playwright.async_api import async_playwright
 
@@ -73,7 +74,7 @@ async def ink_of(pg, svg):
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300})
         pg = await ctx.new_page()
         errors = []

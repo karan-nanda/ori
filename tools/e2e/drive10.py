@@ -16,6 +16,7 @@ way out — stages the whole vector, chooses Golden Gate, and then:
 Slow, like drive9.py: the first run downloads ~37 MB of model, and the masked
 passes behind the offers are a forward pass each.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, re, sys
 from playwright.async_api import async_playwright
 
@@ -33,7 +34,7 @@ async def main():
     mkstuck.build(out=FIXTURE)
 
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1600, "height": 1200}, accept_downloads=True)
         pg = await ctx.new_page()
         errors = []

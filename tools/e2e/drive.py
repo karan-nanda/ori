@@ -1,3 +1,4 @@
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 OUT = sys.argv[1]
@@ -13,7 +14,7 @@ async def point_on(loc):
     return await loc.evaluate(ON_PATH)
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         pg = await b.new_page(viewport={"width": 1600, "height": 1000}, device_scale_factor=1)
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))

@@ -81,7 +81,7 @@ async def main():
     origin = urlparse(BASE).netloc
     res = {}
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300}, accept_downloads=True)
         await ctx.add_init_script(WATCH)
         pg = await ctx.new_page()

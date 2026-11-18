@@ -6,6 +6,7 @@ live outside the memoized geometry because the hits change on every keystroke,
 and this checks the consequence: typing changes the marks, clearing removes
 them, and the map's own geometry (its feature arcs) never re-renders over it.
 """
+import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, sys
 from playwright.async_api import async_playwright
 
@@ -14,7 +15,7 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else "."
 
 async def main():
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(channel="msedge", headless=True)
+        b = await pw.chromium.launch(headless=True)
         ctx = await b.new_context(viewport={"width": 1700, "height": 1300})
         pg = await ctx.new_page()
         errors = []
