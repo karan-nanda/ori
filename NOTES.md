@@ -880,8 +880,10 @@ Edit → Undo undoes inside a text field rather than running Ori's undo; macOS k
 there the Edit menu is what makes ⌘C/⌘V work in the page. Seen, not assumed: `PrintWindow` of the
 real window (Windows won't let a script bring a window to the front for a screen grab).
 
-Known, not fixed: at 1440 px the map card's Image / Plain / SVG / PNG controls overlap the end of
-the "double-click to zoom in" hint beneath the map.
+The map card's hint and its Image / Plain / SVG / PNG controls used to be pinned to the bottom
+corners separately, and at 1440 px the controls sat on the end of the hint. They now share one
+bottom row (`.map-foot`): the hint takes the room left and wraps; `drive16` measures their boxes at
+1700, 1440, 1100 and 820 px and fails on any overlap.
 
 ### Nothing replaces unsaved edits without asking
 

@@ -990,30 +990,38 @@ pub fn PlasmidMap() -> Element {
             }
             HighlightStyle {}
             Tooltip { pos: hover_pos }
-            div { class: "map-export",
-                span { class: "export-label", "Image" }
-                button {
-                    class: if plain() { "plain-toggle on" } else { "plain-toggle" },
-                    title: if plain() {
-                        "Plain: the export leaves out the selection and any Find marks. Click to include them again."
-                    } else {
-                        "The export shows what you see, selection and Find marks included. Click for a plain figure."
-                    },
-                    onclick: move |_| {
-                        let v = plain();
-                        plain.set(!v);
-                    },
-                    "Plain"
+            // The hint and the export controls share the bottom edge in one row,
+            // so a narrow map wraps the hint instead of running it under the
+            // buttons (each used to be pinned to the corner on its own).
+            div { class: "map-foot",
+                p { class: "map-hint muted",
+                    "Drag along the DNA to select, click to clear · drag elsewhere to pan · scroll to zoom · double-click to zoom in"
                 }
-                button {
-                    title: "{crate::save::VERB} the whole map as an SVG — vector, for a figure",
-                    onclick: move |_| export_map(ori, false, plain(), &export_stem(&ori)),
-                    "SVG"
-                }
-                button {
-                    title: "{crate::save::VERB} the whole map as a PNG at 2× — for a slide",
-                    onclick: move |_| export_map(ori, true, plain(), &export_stem(&ori)),
-                    "PNG"
+                div { class: "map-export",
+                    span { class: "export-label", "Image" }
+                    button {
+                        class: if plain() { "plain-toggle on" } else { "plain-toggle" },
+                        title: if plain() {
+                            "Plain: the export leaves out the selection and any Find marks. Click to include them again."
+                        } else {
+                            "The export shows what you see, selection and Find marks included. Click for a plain figure."
+                        },
+                        onclick: move |_| {
+                            let v = plain();
+                            plain.set(!v);
+                        },
+                        "Plain"
+                    }
+                    button {
+                        title: "{crate::save::VERB} the whole map as an SVG — vector, for a figure",
+                        onclick: move |_| export_map(ori, false, plain(), &export_stem(&ori)),
+                        "SVG"
+                    }
+                    button {
+                        title: "{crate::save::VERB} the whole map as a PNG at 2× — for a slide",
+                        onclick: move |_| export_map(ori, true, plain(), &export_stem(&ori)),
+                        "PNG"
+                    }
                 }
             }
             div { class: "zoom-controls",
@@ -1046,9 +1054,6 @@ pub fn PlasmidMap() -> Element {
                     },
                     "{zoom_pct}%"
                 }
-            }
-            p { class: "map-hint muted",
-                "Drag along the DNA to select, click to clear · drag elsewhere to pan · scroll to zoom · double-click to zoom in"
             }
         }
     }

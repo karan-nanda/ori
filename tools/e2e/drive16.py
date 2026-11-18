@@ -199,6 +199,28 @@ async def main():
         res["plain_still_draws"] = res["plain_render"].get("ink_fraction", 0) > 0.01
         res["plain_is_not_blank"] = res["plain_render"].get("distinct_colours", 0) > 3
 
+        # The hint under the map and the export controls must not overlap at
+        # any width. They used to be pinned to the corners independently, and
+        # at 1440 px the controls sat on the end of the hint. Measured as
+        # boxes, not judged from a screenshot.
+        overlaps = {}
+        for width in (1700, 1440, 1100, 820):
+            await pg.set_viewport_size({"width": width, "height": 1100})
+            await pg.wait_for_timeout(400)
+            overlaps[width] = await pg.evaluate("""() => {
+                const a = document.querySelector('.map-hint').getBoundingClientRect();
+                const b = document.querySelector('.map-export').getBoundingClientRect();
+                const map = document.querySelector('.map-foot').parentElement.getBoundingClientRect();
+                return {
+                  overlap: !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top),
+                  hint_inside: a.left >= map.left && a.right <= map.right && a.bottom <= map.bottom + 1,
+                  export_inside: b.left >= map.left && b.right <= map.right && b.bottom <= map.bottom + 1,
+                };
+            }""")
+        res["hint_vs_export"] = overlaps
+        res["hint_never_under_export"] = all(not o["overlap"] and o["hint_inside"] and o["export_inside"]
+                                             for o in overlaps.values())
+
         res["console_errors"] = errors
         print(json.dumps(res, indent=2))
         await b.close()
