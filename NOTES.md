@@ -59,8 +59,12 @@ And nothing replaces a construct with unsaved edits without asking any more — 
 sample, the library, Restore, the assembled plasmid, Home — on the web and the desktop
 (`Ori::replace_then`, `drive31.py`).
 
-Nothing is half-finished and the tree is clean. **Next: step 5 of the desktop app** — the
-protein model bundled so scoring works offline. See the list at the top of "Next steps".
+And the protein model now **ships with Ori**: scoring works offline, and the page contacts no host
+but its own — `OUTSIDE_HOSTS` is empty and a test keeps it so (`drive32.py`). After cloning, run
+`python tools/fetch_protein_model.py` once (the 59 MB of files are pinned by hash, not committed).
+
+Nothing is half-finished and the tree is clean. **Next: step 6 of the desktop app** — a window
+that fits, and an installer. See the list at the top of "Next steps".
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -189,7 +193,7 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 2. ~~Save and Export through a native Save dialog~~ — **done**.
 3. ~~Warn before closing with unsaved edits~~ — **done**.
 4. ~~Opening files from disk through a native Open dialog~~ — **done**.
-5. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
+5. ~~The protein model bundled, so scoring works offline~~ — **done**, and `OUTSIDE_HOSTS` is empty.
 6. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
    stacks the layout) and **an installer** (`dx bundle`), Windows first.
 
@@ -204,13 +208,12 @@ roughly in the order it decides a trial:
   3'-anchored search (SnapGene's own threshold is `minContinuousMatchLen`, 10) whose footprint is
   the annealed part rather than the whole primer — `primer::find_binding_sites` can't express
   that, since its footprint is always the full length.
-- **Sequences must not leave the machine.** True, and now **enforced and tested**: a
-  Content-Security-Policy from `ori_core::privacy` admits only the page's origin and the protein
-  model's hosts, and `drive26.py` records every request of a real session against the release
-  build. What's left: protein scoring still reaches two public CDNs, so a **self-hostable build**
-  that serves the transformers.js runtime and the ESM-2 model from the page's own origin would let
-  `OUTSIDE_HOSTS` go empty — the policy then says "nothing", with no exception to explain. That is
-  the next technical step here, and the one a strict buyer would ask for.
+- **Sequences must not leave the machine.** True, **enforced and tested**, and since 2026-11-18
+  **without exception**: the protein model ships with Ori, so the Content-Security-Policy from
+  `ori_core::privacy` admits the page's own origin and nothing else (`OUTSIDE_HOSTS` is empty;
+  `the_page_contacts_nothing_but_itself` keeps it so). `drive26.py` records every request of a
+  real session; `drive32.py` runs protein scoring with every outside request refused, in the
+  browser and the desktop app.
 - **Team features** are **done**: a library that is kept, searched and shared as one file; a
   history saying what changed, when and by whom, with Restore; and two people converging on one
   team file with no server and no account. See the three sections below. The file-not-a-service
@@ -370,6 +373,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive32.py` | **protein scoring offline**: every outside request refused (release build, then the desktop app); the same catalytic residues come back, every model file from Ori's own origin, nothing outside attempted, nothing cached; and a copy without the model says it isn't installed. Needs the model (`tools/fetch_protein_model.py`) |
 | `drive31.py` | **unsaved edits are never replaced without asking**: a sample, the Open button, the library, Restore and Home each asked while edited — refused keeps the construct, its edit and the library; accepted proceeds; an unreadable file never asks; nothing edited never asks |
 | `drive30.py` | **desktop Open**: open a file by scripted answer, the notice names its path, Save goes back to that file under its own name (holding the edit), `.dna` lands beside it, a sample forgets the source, Cancel and a non-sequence file are handled |
 | `drive29.py` | **closing the desktop window**: nothing edited closes without asking; edited asks; Cancel keeps it open and edited; No closes and writes nothing; Yes saves then closes; Yes with the Save dialog cancelled stays open. `--with biopython --with pywinauto` |
@@ -1218,6 +1222,19 @@ Things to know:
   where that happens, and `drive13.py` pastes it, turns the model on and applies an offer.
 
 ## Protein scoring
+
+**The model ships with Ori** (since 2026-11-18). `ori-app/assets/protein/` holds transformers.js
+3.3.3, its ONNX Runtime WebAssembly, and the ESM-2 weights at a fixed revision — fetched once by
+`tools/fetch_protein_model.py`, each file pinned to its URL and SHA-256 (the weights' hash checked
+against Hugging Face's own LFS record), ~59 MB, git-ignored except the README with the licences
+(Apache-2.0, MIT, MIT). It ships as one Dioxus folder asset (`asset!(…, AssetOptions::folder())`)
+so the file names the library looks for are kept. `esm.js` points transformers.js at it with
+`allowRemoteModels = false` — a missing file is an error, never a quiet download from elsewhere —
+and `useBrowserCache = false`, since caching local files would only keep a second 59 MB copy in
+the profile. Without the files, the sequence view says "Protein model unavailable", and its
+tooltip names the fetch script. The scores are identical to the CDN-loaded ones (S68 0.99,
+D129 1.0, G239 0.34).
+
 
 What it is: ESM-2 (35M parameters) reads a protein and reports, per position, how strongly it
 expects the residue that's there. Positions it is sure about are ones evolution has kept fixed —

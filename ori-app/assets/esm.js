@@ -6,15 +6,18 @@
 // position is load-bearing; where it is unsure, the position tolerates change.
 // That is the whole signal: no structure prediction, no folding.
 //
-// The model is 33 MB and is fetched from the Hugging Face CDN the first time
-// it's used, then kept in the browser's cache. The protein never leaves the
-// machine — scoring runs here, in WebAssembly.
+// Everything it needs ships with Ori, in `assets/protein/` (fetched and
+// verified by `tools/fetch_protein_model.py`): transformers.js, the ONNX
+// runtime, and the 35 MB of weights. They are served from Ori's own origin,
+// so scoring works offline and the page contacts no other host — remote
+// models are switched off below, so a missing file is an error rather than a
+// quiet download from somewhere else. The protein never leaves the machine.
 //
 // Loaded by `protein.rs` through `document::eval`, which runs this as a module
-// via dynamic import.
+// via dynamic import and passes the folder's URL to `ensure`.
 
 const MODEL = "Xenova/esm2_t12_35M_UR50D";
-const LIB = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.3.3";
+let BASE = null; // the URL of assets/protein, given by the first `ensure`
 
 // ESM-2 is trained with 1024 positions. Longer proteins are scored in
 // overlapping windows so a 2 kb CDS still gets a full strip.
@@ -30,17 +33,32 @@ let ready = null;
 let keep = null; // non-amino-acid vocabulary entries, worked out once
 let maskId = null; // the <mask> token's id, read out of the vocabulary
 
-/** Download and start the model. Safe to call repeatedly; loads once. */
-export function ensure(onProgress) {
+/** Load and start the model. Safe to call repeatedly; loads once. */
+export function ensure(onProgress, base) {
   if (ready) return ready;
+  if (base) BASE = base.replace(/\/$/, "");
   ready = (async () => {
-    const { AutoTokenizer, AutoModelForMaskedLM, env } = await import(LIB);
-    env.allowLocalModels = false;
+    let lib;
+    try {
+      lib = await import(BASE + "/transformers.min.js");
+    } catch (e) {
+      ready = null; // let a later attempt try again, e.g. once it's installed
+      throw new Error("the protein model isn't installed in this copy of Ori (tools/fetch_protein_model.py)");
+    }
+    const { AutoTokenizer, AutoModelForMaskedLM, env } = lib;
+    // Ori's own copy, and nothing else: no Hugging Face, no CDN.
+    env.allowRemoteModels = false;
+    env.allowLocalModels = true;
+    env.localModelPath = BASE + "/models/";
+    env.backends.onnx.wasm.wasmPaths = BASE + "/";
+    // The files are already local; the browser's model cache would only keep
+    // a second 58 MB copy of them in the profile.
+    env.useBrowserCache = false;
     // Single-threaded: threads need cross-origin isolation, which would mean
     // serving Ori with COOP/COEP headers. Scoring is sub-second anyway.
     env.backends.onnx.wasm.numThreads = 1;
 
-    // transformers.js reports progress per file; the 33 MB weights dominate,
+    // transformers.js reports progress per file; the 35 MB weights dominate,
     // so track whichever file is largest and ignore the rest.
     let biggest = 0;
     const cb = (e) => {

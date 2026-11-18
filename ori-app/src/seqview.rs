@@ -516,7 +516,7 @@ fn ProteinToggle() -> Element {
             Status::Off => rsx! {
                 button {
                     class: "link small-text",
-                    title: "Downloads a {MODEL_MB} MB protein language model once, then runs it here. Your sequence is not uploaded.",
+                    title: "Loads the protein language model that ships with Ori ({MODEL_MB} MB) and runs it here. Nothing is downloaded and your sequence is not uploaded.",
                     onclick: move |_| protein.enable(),
                     "Show which residues are conserved"
                 }

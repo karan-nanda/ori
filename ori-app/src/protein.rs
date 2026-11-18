@@ -11,9 +11,11 @@
 //! proteins, not what will work in a particular experiment. The UI wording has
 //! to stay on the right side of that line.
 //!
-//! Everything runs in the tab (see `assets/esm.js`). The model weights are
-//! fetched once from a CDN and cached by the browser; the user's sequence is
-//! never sent anywhere, so it stays opt-in but keeps Ori's promise intact.
+//! Everything runs in the tab (see `assets/esm.js`), and everything it needs
+//! ships with Ori in `assets/protein/` — served from Ori's own origin, so
+//! scoring works offline and nothing is fetched from anywhere else. The
+//! user's sequence is never sent anywhere. It stays opt-in because loading
+//! 59 MB into memory is not free.
 
 use std::collections::HashMap;
 
@@ -23,8 +25,14 @@ use serde::Deserialize;
 
 const ESM_JS: Asset = asset!("/assets/esm.js");
 
-/// What the first use costs: 33 MB of weights, 3 MB of runtime, 1 MB of glue.
-pub const MODEL_MB: u32 = 37;
+/// transformers.js, the ONNX runtime and the ESM-2 weights, shipped as one
+/// folder with its file names kept (the library looks for them by name).
+/// Fetched by `tools/fetch_protein_model.py`; see its README.
+const PROTEIN_DIR: Asset = asset!("/assets/protein", AssetOptions::folder());
+
+/// What turning scoring on loads: 35 MB of weights, a 23 MB ONNX runtime and
+/// under 1 MB of library. From Ori's own files, not the network.
+pub const MODEL_MB: u32 = 59;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Status {
@@ -139,7 +147,7 @@ impl ProteinModel {
         *self.status.read() == Status::Ready
     }
 
-    /// Download and start the model. A no-op once it's loading or loaded.
+    /// Load and start the model. A no-op once it's loading or loaded.
     pub fn enable(&self) {
         if !matches!(*self.status.peek(), Status::Off | Status::Failed(_)) {
             return;
@@ -151,7 +159,7 @@ impl ProteinModel {
                 r#"return (async () => {{
                      try {{
                        const m = await import("{ESM_JS}");
-                       await m.ensure(p => dioxus.send({{ p }}));
+                       await m.ensure(p => dioxus.send({{ p }}), "{PROTEIN_DIR}");
                        dioxus.send({{ ok: true }});
                      }} catch (e) {{
                        dioxus.send({{ err: String((e && e.message) || e) }});

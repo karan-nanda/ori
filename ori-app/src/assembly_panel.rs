@@ -510,7 +510,7 @@ fn Domestication(enzyme: &'static Enzyme) -> Element {
         .filter(|j| !j.plan.changes.is_empty())
         .map(|j| (j.at, j.clean.clone()))
         .collect();
-    // A site nothing silent can clear is where the model earns its download,
+    // A site nothing silent can clear is where the model earns its keep,
     // so that is where it's offered rather than buried in the sequence view.
     let stuck = jobs.iter().any(|j| j.plan.stuck() > 0);
 
@@ -668,7 +668,7 @@ fn StuckHint() -> Element {
                     "One site has no silent way out. A protein language model can say whether the residues there are ones evolution has been holding, which turns that into a choice rather than a dead end. "
                     button {
                         class: "ghost",
-                        title: "Downloads a {MODEL_MB} MB protein language model once, then runs it here. Your sequence is not uploaded.",
+                        title: "Loads the protein language model that ships with Ori ({MODEL_MB} MB) and runs it here. Nothing is downloaded and your sequence is not uploaded.",
                         onclick: move |_| protein.enable(),
                         "Score the proteins"
                     }

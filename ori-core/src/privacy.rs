@@ -13,10 +13,12 @@
 //! What it does close is the quiet route: `fetch`, `XMLHttpRequest`, beacons,
 //! websockets, images and fonts pointed at somebody else's server.
 //!
-//! A policy can only ever be tightened after the page has loaded, never relaxed,
-//! so the hosts protein scoring needs have to be admitted from the start even
-//! though most sessions never turn scoring on. The browser check (`drive26.py`)
-//! is what shows that an ordinary session contacts none of them.
+//! Since 2026-11-18 the list of outside hosts is **empty**: protein scoring,
+//! the one feature that used to fetch from public CDNs, ships its model with
+//! Ori (`ori-app/assets/protein`, `tools/fetch_protein_model.py`). The page may
+//! contact its own origin and nothing else, and
+//! `the_page_contacts_nothing_but_itself` holds it there. Adding a host back
+//! means changing that test, on purpose, with the reason beside the host.
 
 /// A host outside the page's own origin that Ori is allowed to contact, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,35 +31,14 @@ pub struct OutsideHost {
     pub scripts: bool,
 }
 
-/// Every host outside the page's origin Ori may contact. All of them serve
-/// protein scoring (`assets/esm.js`), and only once somebody turns it on.
-/// Nothing is ever sent to them beyond an ordinary download request.
-pub const OUTSIDE_HOSTS: &[OutsideHost] = &[
-    OutsideHost {
-        source: "https://cdn.jsdelivr.net",
-        why: "the transformers.js runtime and its ONNX WebAssembly, for protein scoring",
-        scripts: true,
-    },
-    OutsideHost {
-        source: "https://huggingface.co",
-        why: "the ESM-2 protein model's files, for protein scoring",
-        scripts: false,
-    },
-    // The model hub answers with a redirect to its own file storage, whose
-    // host has changed over the years (cdn-lfs.huggingface.co, then
-    // cdn-lfs.hf.co, then cas-bridge.xethub.hf.co). Both families are the
-    // same company's storage for the same public files.
-    OutsideHost {
-        source: "https://*.huggingface.co",
-        why: "where the model hub redirects its file downloads",
-        scripts: false,
-    },
-    OutsideHost {
-        source: "https://*.hf.co",
-        why: "where the model hub redirects its file downloads",
-        scripts: false,
-    },
-];
+/// Every host outside the page's origin Ori may contact, each with the reason.
+///
+/// Empty. It used to hold jsDelivr and Hugging Face (and the storage the hub
+/// redirects to), all for protein scoring; that model now ships with Ori. The
+/// type stays so that a host, if one is ever truly needed, is added the same
+/// way — named, with its reason — and fails the test below until someone
+/// decides it should.
+pub const OUTSIDE_HOSTS: &[OutsideHost] = &[];
 
 /// The policy as (directive, sources) pairs, in the order they are written.
 pub fn directives() -> Vec<(&'static str, Vec<&'static str>)> {
@@ -171,6 +152,16 @@ mod tests {
         }
         assert!(OUTSIDE_HOSTS.iter().all(|h| h.source.starts_with("https://")));
         assert!(OUTSIDE_HOSTS.iter().all(|h| !h.why.is_empty()));
+    }
+
+    /// The promise in one assertion: the page may send requests to its own
+    /// origin and to its own in-memory bytes, and nowhere else at all.
+    #[test]
+    fn the_page_contacts_nothing_but_itself() {
+        assert!(OUTSIDE_HOSTS.is_empty(), "an outside host is back: {OUTSIDE_HOSTS:?}");
+        assert_eq!(sources("connect-src"), vec!["'self'", "blob:", "data:"]);
+        assert_eq!(sources("script-src"), vec!["'self'", "'unsafe-eval'", "'wasm-unsafe-eval'"]);
+        assert!(!content_security_policy().contains("https://"));
     }
 
     #[test]
