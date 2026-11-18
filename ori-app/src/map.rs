@@ -31,7 +31,11 @@ fn export_stem(ori: &Ori) -> String {
     format!("{}_{shape}", file_stem(&name))
 }
 
-/// Download the map as a standalone SVG, or as a PNG at 2x.
+/// Save the map as a standalone SVG, or as a PNG at 2x.
+///
+/// On the web the script downloads the file itself. On the desktop there is
+/// no download to make, so the script hands the finished bytes back and they
+/// go through `Ori::offer` and its Save dialog like any other file.
 ///
 /// The map on screen carries almost no paint of its own: the colours, widths
 /// and type come from `main.css` classes, from custom properties (`--inv`),
@@ -59,14 +63,15 @@ fn export_stem(ori: &Ori) -> String {
 /// generated CSS on `data-key`, so stripping the keys before measuring is what
 /// un-highlights them — after measuring (where the keys were being removed
 /// anyway, to keep the file tidy) the emphasis is already baked in.
-fn export_map(png: bool, plain: bool, stem: &str) {
+fn export_map(ori: Ori, png: bool, plain: bool, stem: &str) {
     let ev = document::eval(
         r#"
         const kind = await dioxus.recv();
         const stem = await dioxus.recv();
         const plain = await dioxus.recv();
+        const keep = await dioxus.recv();
         const src = document.querySelector("svg.map");
-        if (!src) { return "no map on screen"; }
+        if (!src) { return { error: "no map on screen" }; }
 
         const vb = src.viewBox.baseVal;
         const w = vb.width || src.clientWidth;
@@ -151,16 +156,21 @@ fn export_map(png: bool, plain: bool, stem: &str) {
         }
 
         const text = new XMLSerializer().serializeToString(clone);
-        const save = (blob, ext) => {
+        // Download it here, or hand the bytes back for a Save dialog.
+        const save = async (blob, ext) => {
+            const name = stem + "." + ext;
+            if (keep) {
+                return { name, bytes: Array.from(new Uint8Array(await blob.arrayBuffer())) };
+            }
             const url = URL.createObjectURL(blob);
-            const a = Object.assign(document.createElement("a"), { href: url, download: stem + "." + ext });
+            const a = Object.assign(document.createElement("a"), { href: url, download: name });
             document.body.appendChild(a); a.click(); a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return { name };
         };
 
         if (kind !== "png") {
-            save(new Blob([text], { type: "image/svg+xml;charset=utf-8" }), "svg");
-            return "svg " + Math.round(w) + "x" + Math.round(h);
+            return await save(new Blob([text], { type: "image/svg+xml;charset=utf-8" }), "svg");
         }
 
         // PNG: rasterise the standalone SVG. It references nothing external,
@@ -170,7 +180,7 @@ fn export_map(png: bool, plain: bool, stem: &str) {
         const img = new Image();
         const done = new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail("rasterise failed"); });
         img.src = url;
-        try { await done; } catch (e) { URL.revokeObjectURL(url); return String(e); }
+        try { await done; } catch (e) { URL.revokeObjectURL(url); return { error: String(e) }; }
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(w * scale);
         canvas.height = Math.round(h * scale);
@@ -179,14 +189,38 @@ fn export_map(png: bool, plain: bool, stem: &str) {
         ctx.drawImage(img, 0, 0, w, h);
         URL.revokeObjectURL(url);
         const blob = await new Promise(ok => canvas.toBlob(ok, "image/png"));
-        if (!blob) { return "canvas gave nothing"; }
-        save(blob, "png");
-        return "png " + canvas.width + "x" + canvas.height;
+        if (!blob) { return { error: "canvas gave nothing" }; }
+        return await save(blob, "png");
         "#,
     );
     let _ = ev.send(if png { "png" } else { "svg" }.to_string());
     let _ = ev.send(stem.to_string());
     let _ = ev.send(plain);
+    let _ = ev.send(crate::save::KEEP_BYTES);
+
+    /// What the script hands back: an error, or the file's name and — when
+    /// asked to keep them — its bytes.
+    #[derive(serde::Deserialize, Default)]
+    struct Exported {
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        bytes: Option<Vec<u8>>,
+    }
+    let mut ori = ori;
+    spawn(async move {
+        match ev.join::<Exported>().await {
+            Ok(Exported { error: Some(e), .. }) => ori.error.set(Some(format!("Couldn't export the map ({e})."))),
+            Ok(Exported { name: Some(name), bytes: Some(bytes), .. }) => {
+                ori.offer(name, crate::save::Payload::Bytes(bytes), String::new(), |_| {})
+            }
+            // Downloaded by the script itself.
+            Ok(_) => {}
+            Err(e) => ori.error.set(Some(format!("Couldn't export the map ({e:?})."))),
+        }
+    });
 }
 
 const W: f64 = 1000.0;
@@ -972,13 +1006,13 @@ pub fn PlasmidMap() -> Element {
                     "Plain"
                 }
                 button {
-                    title: "Download the whole map as an SVG — vector, for a figure",
-                    onclick: move |_| export_map(false, plain(), &export_stem(&ori)),
+                    title: "{crate::save::VERB} the whole map as an SVG — vector, for a figure",
+                    onclick: move |_| export_map(ori, false, plain(), &export_stem(&ori)),
                     "SVG"
                 }
                 button {
-                    title: "Download the whole map as a PNG at 2× — for a slide",
-                    onclick: move |_| export_map(true, plain(), &export_stem(&ori)),
+                    title: "{crate::save::VERB} the whole map as a PNG at 2× — for a slide",
+                    onclick: move |_| export_map(ori, true, plain(), &export_stem(&ori)),
                     "PNG"
                 }
             }

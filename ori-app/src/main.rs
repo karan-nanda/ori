@@ -24,6 +24,7 @@ mod assembly_panel;
 mod details;
 mod gel;
 mod kept;
+mod save;
 mod library_panel;
 mod map;
 mod panels;
@@ -510,8 +511,9 @@ impl Ori {
         self.refresh_dirty();
     }
 
-    /// Save as a file download.
-    pub fn export(mut self, format: SaveAs) {
+    /// Save the construct on screen: a download on the web, a Save dialog on
+    /// the desktop.
+    pub fn export(self, format: SaveAs) {
         let Some(p) = self.plasmid.peek().clone() else { return };
         let stem = file_stem(&p.name);
         let ext = match format {
@@ -520,25 +522,49 @@ impl Ori {
             SaveAs::SnapGene => "dna",
         };
         let file = format!("{stem}.{ext}");
-        match format {
-            SaveAs::GenBank => download(&file, &ori_core::genbank::to_genbank(&p)),
-            SaveAs::Fasta => download(&file, &ori_core::genbank::to_fasta(&p)),
+        let payload = match format {
+            SaveAs::GenBank => save::Payload::Text(ori_core::genbank::to_genbank(&p)),
+            SaveAs::Fasta => save::Payload::Text(ori_core::genbank::to_fasta(&p)),
             // The primers a SnapGene file came with go back into it, so opening
             // a .dna and saving it again doesn't quietly drop them.
-            SaveAs::SnapGene => download_bytes(
-                &file,
-                &snapgene::to_snapgene(&p, &self.saved_primers.peek(), &|kind: &str| feature_color(kind).to_string()),
-            ),
-        }
-        if format != SaveAs::Fasta {
-            // This history position is now the one on disk, so undoing away
-            // from it and back again is tracked from here. FASTA deliberately
-            // doesn't count: it carries no annotations, so saving one doesn't
-            // mean the edits are safe. GenBank and SnapGene both carry them.
-            self.clean_at.set(Some(self.undo.peek().len()));
-            self.set_dirty(false);
-        }
-        self.notice.set(Some(format!("Downloaded {file}")));
+            SaveAs::SnapGene => save::Payload::Bytes(snapgene::to_snapgene(
+                &p,
+                &self.saved_primers.peek(),
+                &|kind: &str| feature_color(kind).to_string(),
+            )),
+        };
+        // The file holds the molecule as it was at the click, so that is the
+        // history position it marks as saved — even if the person goes on
+        // editing while a Save dialog is open.
+        let depth = self.undo.peek().len();
+        self.offer(file, payload, String::new(), move |mut ori| {
+            if format != SaveAs::Fasta {
+                // This history position is now the one on disk, so undoing
+                // away from it and back again is tracked from here. FASTA
+                // deliberately doesn't count: it carries no annotations, so
+                // saving one doesn't mean the edits are safe. GenBank and
+                // SnapGene both carry them. A cancelled dialog never gets
+                // here, so the edits are never marked safe without a file.
+                ori.clean_at.set(Some(depth));
+                ori.refresh_dirty();
+            }
+        });
+    }
+
+    /// Save a file the person asked for, then say where it went. `on_saved`
+    /// runs only if it was saved: not on a cancelled dialog, not on a failed
+    /// write. `detail` is appended to the notice (" · 3 construct(s)").
+    pub fn offer(mut self, name: String, payload: save::Payload, detail: String, on_saved: impl FnOnce(Ori) + 'static) {
+        spawn(async move {
+            match save::save(name.clone(), payload).await {
+                Ok(Some(saved)) => {
+                    on_saved(self);
+                    self.notice.set(Some(format!("{}{detail}", saved.describe())));
+                }
+                Ok(None) => {}
+                Err(e) => self.error.set(Some(format!("Couldn't save {name} ({e})."))),
+            }
+        });
     }
 
     /// Put the construct on screen into the library.
@@ -693,16 +719,15 @@ impl Ori {
         });
     }
 
-    /// Download the history as one multi-record GenBank file.
-    pub fn history_export(mut self) {
+    /// Save the history as one multi-record GenBank file.
+    pub fn history_export(self) {
         let h = self.history.peek();
         if h.is_empty() {
             return;
         }
         let (n, text) = (h.len(), h.to_genbank());
         drop(h);
-        download("ori-history.gb", &text);
-        self.notice.set(Some(format!("Downloaded ori-history.gb · {n} revision(s)")));
+        self.offer("ori-history.gb".into(), save::Payload::Text(text), format!(" · {n} revision(s)"), |_| {});
     }
 
     /// Merge a team file — somebody else's library *and* their history —
@@ -742,15 +767,19 @@ impl Ori {
         self.notice.set(Some(msg));
     }
 
-    /// Download the library and its history as one team file.
-    pub fn team_export(mut self) {
+    /// Save the library and its history as one team file.
+    pub fn team_export(self) {
         let file = TeamFile::new(self.library.peek().clone(), self.history.peek().clone());
         let (constructs, revisions) = (file.library.len(), file.history.len());
         if constructs == 0 && revisions == 0 {
             return;
         }
-        download("ori-team.gb", &file.to_genbank());
-        self.notice.set(Some(format!("Downloaded ori-team.gb · {constructs} construct(s), {revisions} revision(s)")));
+        self.offer(
+            "ori-team.gb".into(),
+            save::Payload::Text(file.to_genbank()),
+            format!(" · {constructs} construct(s), {revisions} revision(s)"),
+            |_| {},
+        );
     }
 
     /// Add every construct in a file to the library, which is how a team
@@ -805,17 +834,16 @@ impl Ori {
         self.persist_library();
     }
 
-    /// Download the whole library as one multi-record GenBank file — the
-    /// thing a team puts on a shared drive.
-    pub fn library_export(mut self) {
+    /// Save the whole library as one multi-record GenBank file — the thing a
+    /// team puts on a shared drive.
+    pub fn library_export(self) {
         let lib = self.library.peek();
         if lib.is_empty() {
             return;
         }
         let (n, text) = (lib.len(), lib.to_genbank());
         drop(lib);
-        download("ori-library.gb", &text);
-        self.notice.set(Some(format!("Downloaded ori-library.gb · {n} construct(s)")));
+        self.offer("ori-library.gb".into(), save::Payload::Text(text), format!(" · {n} construct(s)"), |_| {});
     }
 
     /// Keep the library (see `kept`).
@@ -950,40 +978,6 @@ pub fn visible_features(p: &Plasmid, show_small: bool) -> Vec<usize> {
         })
         .map(|(i, _)| i)
         .collect()
-}
-
-/// Trigger a browser download. Data goes through the eval channel, so no escaping.
-pub fn download(name: &str, text: &str) {
-    let ev = document::eval(
-        r#"
-        const name = await dioxus.recv();
-        const text = await dioxus.recv();
-        const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-        const a = Object.assign(document.createElement("a"), { href: url, download: name });
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        "#,
-    );
-    let _ = ev.send(name.to_string());
-    let _ = ev.send(text.to_string());
-}
-
-/// Trigger a download of binary data. The bytes cross the eval channel as a
-/// JSON array of numbers, which is bulky but fine at plasmid sizes.
-pub fn download_bytes(name: &str, bytes: &[u8]) {
-    let ev = document::eval(
-        r#"
-        const name = await dioxus.recv();
-        const bytes = await dioxus.recv();
-        const blob = new Blob([new Uint8Array(bytes)], { type: "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        const a = Object.assign(document.createElement("a"), { href: url, download: name });
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        "#,
-    );
-    let _ = ev.send(name.to_string());
-    let _ = ev.send(bytes.to_vec());
 }
 
 /// Copy text to the clipboard.
@@ -1371,19 +1365,19 @@ fn Header() -> Element {
                     div { class: "btn-group",
                         button {
                             class: if dirty { "primary" } else { "ghost" },
-                            title: "Download as GenBank (Ctrl+S)",
+                            title: "{save::VERB} as GenBank (Ctrl+S)",
                             onclick: move |_| ori.export(SaveAs::GenBank),
                             "Save .gb"
                         }
                         button {
                             class: "ghost",
-                            title: "Download as FASTA",
+                            title: "{save::VERB} as FASTA",
                             onclick: move |_| ori.export(SaveAs::Fasta),
                             "FASTA"
                         }
                         button {
                             class: "ghost",
-                            title: "Download as a SnapGene file",
+                            title: "{save::VERB} as a SnapGene file",
                             onclick: move |_| ori.export(SaveAs::SnapGene),
                             ".dna"
                         }

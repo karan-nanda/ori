@@ -14,7 +14,7 @@ use ori_core::plasmid::Plasmid;
 use ori_core::primer::TmConditions;
 
 use crate::protein::{Lookup, MODEL_MB, Status, use_protein};
-use crate::{copy_to_clipboard, download, resolve, use_ori};
+use crate::{copy_to_clipboard, resolve, use_ori};
 
 /// Keep names usable as primer names and GenBank labels.
 fn clean_name(s: &str) -> String {
@@ -914,9 +914,9 @@ fn AssemblyResult(assembly: Assembly, method: Method) -> Element {
                 class: "ghost",
                 onclick: {
                     let sheet = order_sheet.clone();
-                    move |_| download("primers.tsv", &sheet)
+                    move |_| ori.offer("primers.tsv".into(), crate::save::Payload::Text(sheet.clone()), String::new(), |_| {})
                 },
-                "Download primers"
+                "{crate::save::VERB} primers"
             }
         }
 

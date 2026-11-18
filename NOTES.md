@@ -46,9 +46,11 @@ easier story to tell IT. **Both** ship from one codebase (`--features desktop` v
 `web`). Step 1 is done: on the desktop the library, history and author name are **real files** in
 `%APPDATA%\Ori`, written so a failed save never costs the last good one. See "The desktop app".
 
-Nothing is half-finished and the tree is clean. **Next: step 2 of the desktop app** — Save and
-Export through a native Save dialog instead of a download (see "The desktop app" for what that
-involves, the map export especially).
+Step 2 is done too: on the desktop every Save and Export goes through a **native Save dialog**,
+and `drive28.py` drives that real dialog (pywinauto) as well as checking every kind of file.
+
+Nothing is half-finished and the tree is clean. **Next: step 3 of the desktop app** — see the
+list at the top of "Next steps".
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -174,15 +176,14 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 **The desktop app comes first now** (decided 2026-11-18, see the top of this file). In order:
 
 1. ~~The library, history and author as real files~~ — **done**.
-2. **Save and Export through a native Save dialog.** `download` / `download_bytes` in `main.rs`
-   become "save a file": a download on the web, an `rfd` Save dialog plus `store::write_atomic`
-   on the desktop, with the notice saying where the file went. The map export builds its blob in
-   JavaScript and clicks a link, so on the desktop it has to hand the SVG text / PNG bytes back to
-   Rust instead. A native dialog can't be driven by Playwright, so give the save an
-   `ORI_SAVE_DIR`-style seam for `drive27`'s successor and check the dialog itself by hand once.
-3. **Opening files from disk** the same way (a native Open dialog; drag and drop already works).
-4. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
-5. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
+2. ~~Save and Export through a native Save dialog~~ — **done**.
+3. **Warn before closing with unsaved edits.** The web version does it with `onbeforeunload`,
+   which a desktop window ignores: closing Ori with an edited construct loses the edits silently
+   today. Dioxus desktop can intercept the close (`WindowCloseBehaviour` / a close-requested
+   handler); ask "Save, Don't save, Cancel" the way every desktop app does.
+4. **Opening files from disk** the same way (a native Open dialog; drag and drop already works).
+5. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
+6. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
    stacks the layout) and **an installer** (`dx bundle`), Windows first.
 
 Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
@@ -354,6 +355,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive28.py` | **desktop saves**: every kind of file through `ORI_SAVE_DIR`, read back by Biopython, Pillow and an XML parser; then the real Save dialog via pywinauto — Cancel keeps the edit unsaved, a typed path gets the file. Needs `--with biopython --with pillow --with pywinauto` |
 | `drive27.py` | **the desktop app** (`dx build --platform desktop` first): the library, history and author as files, read by Biopython, surviving a hard kill and a relaunch, the previous version in `.bak`, and a damaged library left untouched |
 | `drive26.py` | nothing leaves the machine: every request of a full session, against the **release** build it serves itself (`dx build --release --platform web` first), and outside fetch/beacon/image/websocket each refused |
 
@@ -793,6 +795,45 @@ Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and t
 a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
+
+### Saving a file you asked for
+
+`ori-app/src/save.rs`. Every Save and Export — `.gb`, `.dna`, FASTA, a selection's FASTA, the
+map's SVG and PNG, the library, the team file, the primer sheet — goes through `Ori::offer`,
+which calls `save::save` and answers one of three ways, and callers must treat them differently:
+
+- **Saved** — the notice says where (`Downloaded x.gb` on the web, `Saved C:\…\x.gb` on the
+  desktop, the full path because the person just chose it). Only now does `on_saved` run, which
+  is where Save .gb clears the edited mark.
+- **Cancelled** — nothing at all happens. In particular the construct stays *edited*: marking
+  edits safe when no file was written is the bug this shape exists to prevent.
+- **Failed** — an error naming the file.
+
+On the desktop the dialog is `rfd`'s (already in the tree through dioxus-desktop), modal to
+Ori's window (`set_parent`), filtered by `store::file_type`, and opens in the folder the last save
+went to. The write is `store::write_export`: the same temp-then-rename as the library, without
+the `.bak`, since the dialog has already asked before replacing and a `.bak` beside every export
+would be litter. The map export's script hands its bytes back to Rust on the desktop
+(`save::KEEP_BYTES`) instead of clicking a download link. Button words follow the platform
+(`save::VERB`): "Download primers" on the web, "Save primers" on the desktop, so the web's
+browser checks didn't change.
+
+`ORI_SAVE_DIR` (absolute) skips the dialog and saves straight into that folder. It is a seam for
+`drive28.py`, never set in normal use.
+
+**Driving the real dialog** (`drive28.py`, part 2) took three wrong turns, all worth knowing:
+
+- **UI Automation does not list a modal dialog as a top-level window.** It is on screen and
+  nothing finds it. The Win32 window list does: class `#32770`, owned by Ori's process ID.
+- **The file-name box is the Edit with control ID 1001.** There are other Edits (the address
+  bar, the search box); the first one found is not reliably the right one.
+- **Setting the box's text is not typing into it.** `WM_SETTEXT`, or UI Automation's value,
+  changes what the box shows and not what the dialog saves: pressing Save then wrote the
+  *suggested* name into the dialog's default folder — an early run left a `SYNPBR322.gb` in
+  Documents (found and removed). Keystrokes work, and they are **posted to the box itself**
+  (`send_keystrokes`), never sent through the keyboard, so a check running on somebody's
+  machine cannot type into whatever window has focus. The check also fails if anything new
+  named like its files appears in Documents.
 
 `ori_core::store::write_atomic` is the save, and its contract is the point of it: the new text
 goes to `<name>.tmp`, is `sync_all`ed, the current file is *copied* to `<name>.bak`, and the tmp

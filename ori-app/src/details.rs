@@ -472,10 +472,9 @@ pub fn Details() -> Element {
                     }
                     button {
                         class: "ghost",
-                        title: "Download just this selection as a FASTA file",
+                        title: "{crate::save::VERB} just this selection as a FASTA file",
                         onclick: move |_| {
-                            crate::download(&fasta_name, &fasta);
-                            ori.notice.set(Some(format!("Downloaded {fasta_name}")));
+                            ori.offer(fasta_name.clone(), crate::save::Payload::Text(fasta.clone()), String::new(), |_| {});
                         },
                         "Save FASTA"
                     }

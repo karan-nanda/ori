@@ -27,6 +27,28 @@ use std::path::{Path, PathBuf};
 /// the library on a particular drive.
 pub const DATA_DIR_VAR: &str = "ORI_DATA_DIR";
 
+/// When set to an absolute folder, the desktop app saves exports straight into
+/// it instead of asking with a Save dialog. It exists for the browser checks —
+/// a native dialog is a window no automated test can click — and is never set
+/// in normal use, so a person is always asked where their file goes.
+pub const SAVE_DIR_VAR: &str = "ORI_SAVE_DIR";
+
+/// What a file Ori saves is, for the filter in a Save dialog: a name to show
+/// and the extensions that count as it. Decided by the extension of `name`,
+/// ignoring case; `None` for an extension Ori never writes.
+pub fn file_type(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "gb" | "gbk" | "genbank" => ("GenBank", &["gb", "gbk", "genbank"]),
+        "fasta" | "fa" | "fna" => ("FASTA", &["fasta", "fa", "fna"]),
+        "dna" => ("SnapGene", &["dna"]),
+        "svg" => ("SVG image", &["svg"]),
+        "png" => ("PNG image", &["png"]),
+        "tsv" => ("Tab-separated text", &["tsv", "txt"]),
+        _ => return None,
+    })
+}
+
 /// The files in the data folder, one per thing kept.
 pub const LIBRARY_FILE: &str = "library.gb";
 pub const HISTORY_FILE: &str = "history.gb";
@@ -84,6 +106,17 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// or the new one, never part of either. Creates the folder if needed, and
 /// keeps the version being replaced as `<name>.bak`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_via_temp(path, bytes, true)
+}
+
+/// The same all-or-nothing write, without the `.bak`: for a file the person
+/// chose in a Save dialog, which has already asked before replacing anything,
+/// and where a stray `plasmid.gb.bak` beside every export would be litter.
+pub fn write_export(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_via_temp(path, bytes, false)
+}
+
+fn write_via_temp(path: &Path, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
 
@@ -100,7 +133,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
     // The backup is taken only once the new text is safely written, and it is
     // a copy, so the real file is never absent — not even for an instant.
-    if path.exists() {
+    if keep_backup && path.exists() {
         fs::copy(path, backup_path(path))?;
     }
     // Replaces an existing file on every platform std supports (on Windows
@@ -195,6 +228,41 @@ mod tests {
 
         let left: Vec<_> = fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "no temporary file left behind: {left:?}");
+    }
+
+    /// Every kind of file Ori offers to save gets a filter whose extensions
+    /// include its own — otherwise the dialog would hide the very file it is
+    /// about to replace, or append a second extension to the name.
+    #[test]
+    fn every_file_ori_saves_has_a_filter_that_admits_it() {
+        let saved = [
+            "SYNPBR322.gb", "SYNPBR322.fasta", "SYNPBR322.dna", "SYNPBR322_map.svg", "SYNPBR322_map.png",
+            "ori-library.gb", "ori-history.gb", "ori-team.gb", "primers.tsv", "SYNPBR322_1-100.fasta",
+        ];
+        for name in saved {
+            let (label, exts) = file_type(name).unwrap_or_else(|| panic!("no filter for {name}"));
+            let ext = name.rsplit('.').next().unwrap();
+            assert!(exts.contains(&ext), "{name}: the {label} filter would hide it");
+        }
+        assert_eq!(file_type("PLASMID.GB").map(|t| t.0), Some("GenBank"));
+        assert!(file_type("notes.docx").is_none());
+        assert!(file_type("no-extension").is_none());
+    }
+
+    #[test]
+    fn an_export_replaces_its_file_and_leaves_nothing_beside_it() {
+        let d = scratch("export");
+        let p = d.join("SYNPBR322.gb");
+        write_export(&p, b"old").unwrap();
+        write_export(&p, b"new").unwrap();
+        assert_eq!(read_text(&p).unwrap(), "new");
+        let left: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("SYNPBR322.gb")], "no .bak, no .tmp");
+
+        // And it is just as all-or-nothing.
+        fs::create_dir_all(d.join("SYNPBR322.gb.tmp")).unwrap();
+        assert!(write_export(&p, b"half").is_err());
+        assert_eq!(read_text(&p).unwrap(), "new");
     }
 
     /// The promise that matters: a save that fails part-way leaves the old

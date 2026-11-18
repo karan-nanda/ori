@@ -8,10 +8,12 @@ license.workspace = true
 [dependencies]
 ori-core = { path = "../ori-core" }
 dioxus = { version = "0.7.10", features = [] }
-# Only for shuttling scores back from the protein model across `document::eval`.
+# For values coming back across `document::eval`: protein scores, exported map bytes.
 serde = { version = "1", features = ["derive"] }
+# The desktop app's Save dialog. Already in the tree through dioxus-desktop.
+rfd = { version = "0.17", optional = true }
 
 [features]
 default = ["web"]
 web = ["dioxus/web"]
-desktop = ["dioxus/desktop"]
+desktop = ["dioxus/desktop", "dep:rfd"]
