@@ -17,6 +17,7 @@ pub mod optimize;
 pub mod orf;
 pub mod plasmid;
 pub mod primer;
+pub mod privacy;
 pub mod sequencing;
 pub mod silent;
 pub mod snapgene;

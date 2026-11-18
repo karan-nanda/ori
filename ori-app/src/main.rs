@@ -1301,9 +1301,14 @@ fn App() -> Element {
     });
 
     let mut dragging = use_signal(|| false);
+    let csp = use_hook(ori_core::privacy::content_security_policy);
 
     rsx! {
         document::Title { "Ori · plasmid editor" }
+        // Where the page may send anything: its own origin and the hosts in
+        // `ori_core::privacy::OUTSIDE_HOSTS`, enforced by the browser. A policy
+        // can only tighten once in place, so this goes in first and stays.
+        document::Meta { http_equiv: "Content-Security-Policy", content: csp }
         document::Stylesheet { href: CSS }
         div {
             class: if dragging() { "app dragging" } else { "app" },

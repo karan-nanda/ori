@@ -32,8 +32,15 @@ with its own core module, its own unit tests, and its own browser check:
 - `b09d56f`, `814ae5a` — **two people on one library**: a team file on a shared drive that
   converges however the two of you interleave. See "Two people, one library".
 
-Nothing is half-finished and the tree is clean. **The next thing worth doing is not a feature** —
-see the top of "Next steps".
+Then, on 2026-11-18, **the paperwork started**: a security and data-handling write-up for a
+buyer's reviewer (a Claude doc, not in the repo), and the first gap it named was closed in code —
+"nothing leaves the machine" is now **enforced by the browser and proven by a test**, not merely
+true. See "Nothing leaves the machine". Writing that test against `dx serve` turned up that the
+*dev* page fetches a Google font on every load; the release build does not, which is why the check
+runs against the release build.
+
+Nothing is half-finished and the tree is clean. **The next thing worth doing is still not a
+feature** — see the top of "Next steps".
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -167,9 +174,13 @@ roughly in the order it decides a trial:
   3'-anchored search (SnapGene's own threshold is `minContinuousMatchLen`, 10) whose footprint is
   the annealed part rather than the whole primer — `primer::find_binding_sites` can't express
   that, since its footprint is always the full length.
-- **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
-  say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
-  implicit in the architecture, and worth a self-hostable or fully offline build.
+- **Sequences must not leave the machine.** True, and now **enforced and tested**: a
+  Content-Security-Policy from `ori_core::privacy` admits only the page's origin and the protein
+  model's hosts, and `drive26.py` records every request of a real session against the release
+  build. What's left: protein scoring still reaches two public CDNs, so a **self-hostable build**
+  that serves the transformers.js runtime and the ESM-2 model from the page's own origin would let
+  `OUTSIDE_HOSTS` go empty — the policy then says "nothing", with no exception to explain. That is
+  the next technical step here, and the one a strict buyer would ask for.
 - **Team features** are **done**: a library that is kept, searched and shared as one file; a
   history saying what changed, when and by whom, with Restore; and two people converging on one
   team file with no server and no account. See the three sections below. The file-not-a-service
@@ -308,6 +319,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive26.py` | nothing leaves the machine: every request of a full session, against the **release** build it serves itself (`dx build --release --platform web` first), and outside fetch/beacon/image/websocket each refused |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -721,6 +733,44 @@ Constructs tab's "Add a file…" is routed to the sync rather than added record 
 (`data_is_a_team_file` sniffs the text, not the filename): adding it would ignore the history
 that says which copy is newer and would quietly resurrect everything the other person deleted.
 
+## Nothing leaves the machine
+
+`ori-core/src/privacy.rs`. The promise on the welcome screen was true only because no code
+happened to break it. Now the browser keeps it: the app puts a `Content-Security-Policy` meta tag
+in the head (`App` in `main.rs`), built from `privacy::directives()`, and every host outside the
+page's origin is listed in `OUTSIDE_HOSTS` with the reason beside it. Today that is four sources,
+all for protein scoring: jsDelivr (the runtime, the only one allowed to serve scripts) and the
+Hugging Face hub plus the two storage families it redirects downloads to.
+
+What the policy is and isn't — say this to a reviewer rather than letting them assume more:
+
+- **It closes the quiet routes**: `fetch`, XHR, `sendBeacon`, websockets, images, fonts and forms
+  aimed at anybody else's server. `form-action`, `object-src` and `base-uri` are `'none'`.
+- **It is not an XSS defence.** Dioxus runs `document::eval` through `new Function`, so
+  `script-src` needs `'unsafe-eval'`, and Rust writes inline `style` attributes, so `style-src`
+  needs `'unsafe-inline'`. It also does nothing about a top-level navigation; no CSP can.
+- **It cannot be loosened once in place**, only tightened. That is why the protein hosts are
+  admitted from the first frame even though most sessions never turn scoring on, and why "no
+  outside request in an ordinary session" is a test, not a policy.
+- A meta-tag policy can't carry `frame-ancestors` or `report-uri`. Those need a real header from
+  whoever hosts the page — a line for the self-hosting instructions when they exist.
+
+`drive26.py` is the proof, in two halves. A session through the ordinary features (Find, Enzymes,
+the walk, SVG and PNG export, `.gb`, `.dna`, the library and its export, a reload) must make no
+request off the page's origin and trip no violation — a violation during ordinary use is a
+feature the policy broke. Then a fetch, a beacon, an image and a websocket aimed at another host
+must each be refused, and none may reach the network. Three things in that test are not what they
+look like:
+
+- **`sendBeacon` returns `true` and is blocked afterwards; `new WebSocket` doesn't throw and fails
+  later.** Their return values prove nothing. The test counts violations (three `connect-src`, one
+  `img-src`) instead.
+- **Playwright's `request` event fires before the policy drops a request**, so a blocked image
+  still shows up there. "Reached the network" is measured with `context.route`, which only
+  requests that got past the renderer ever hit.
+- **Listen on the page, not the context.** The context also sees the browser's own download
+  bubble (`edge://downloads-hub/...`), dozens of requests that are nothing to do with Ori.
+
 ## Writing .dna
 
 `snapgene::to_snapgene(plasmid, primers, &colour)` writes the five packets a SnapGene file opens
@@ -1085,6 +1135,13 @@ is the house style of every generated dashboard, and it is what this was redesig
   `source`, so it renders a perfectly correct map with no features on it. A browser check that
   waits for `path.feature` on that page times out with nothing wrong and nothing in the console;
   wait for `.seqinfo` instead. `pBR322.gb` is the annotated one.
+- **The dev server's page is not the product's page.** `dx serve` wraps the app in a shell of its
+  own — an `@import` of the Inter font from Google, inline toast scripts — that the release build
+  does not have. Anything that asks "what does Ori load?" has to be asked of the release build, or
+  it measures dx. `drive26.py` serves `target/dx/ori-app/release/web/public` itself for that reason.
+- **`drive22.py` needs `--with biopython`.** Without it the script still runs, reports
+  `"biopython": "biopython not installed"`, and `primer_site_is_right` comes back `false` —
+  which reads like a regression and is not one.
 - **Hot-reloaded rsx is not in the built app.** `dx serve` patches the *running* page over its
   websocket, but a Playwright run navigates to a fresh page and is served the last full **build**.
   So an rsx-only change — a reworded lede, a new class — appears simply not to have happened, and
