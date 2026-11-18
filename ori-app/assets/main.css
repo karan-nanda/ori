@@ -225,10 +225,13 @@ pre.protein { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* --- panels --- */
 /* Underlined tabs. The active one is ink with a rule under it, which is how
    tabs have worked in print and in every real tool for decades. */
-.tabs { display: flex; gap: 0; padding: 0 10px; border-bottom: 1px solid var(--border-strong);
+/* Seven tabs have to fit a 450px pane that clips rather than scrolls, so they
+   are allowed to give up horizontal padding before any of them is cut off. */
+.tabs { display: flex; gap: 0; padding: 0 6px; border-bottom: 1px solid var(--border-strong);
   background: var(--surface-2); }
 .tab { border: 0; border-radius: 0; background: none; padding: 9px 11px; color: var(--muted);
-  font-weight: 450; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  font-weight: 450; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  min-width: 0; padding-inline: clamp(5px, 1.1vw, 11px); white-space: nowrap; }
 .tab:hover { background: none; color: var(--text); }
 .tab.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent);
   background: none; }
@@ -486,3 +489,13 @@ code .tail { background: var(--accent-soft); color: var(--accent); border-radius
 /* Junction overlaps are 4-60 bases in a narrow column: wrap rather than overflow. */
 table.list td.mono { overflow-wrap: anywhere; white-space: normal; font-family: var(--mono); }
 .nowrap { white-space: nowrap; }
+
+/* --- library --- */
+/* The side pane is a fixed 450px and clips rather than scrolls, so this table
+   has to fit inside it: the name takes what is left and ellipsizes, the
+   remove column is as narrow as its button, and nothing else grows. */
+.library-list td.name { max-width: 190px; }
+.library-list td.remove, .library-list th.remove { width: 1%; padding-left: 0; }
+.library-list td.remove button { padding: 2px 7px; }
+.library-search { flex: 1; min-width: 150px; }
+.library .footnote { margin-top: 12px; }

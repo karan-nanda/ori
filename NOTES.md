@@ -107,12 +107,18 @@ Working and tested:
   notice says which was assumed. See "Pasted sequences" below.
 - **Find hits on the map**: every hit of the current motif is marked on the DNA, clickable, and
   removed when the box is emptied.
+- **The library**: the constructs this browser keeps, in their own tab. Add the one on screen,
+  open one back, search them, read in a file somebody else exported, and export the lot as a
+  single multi-record GenBank file. It is held in `localStorage` and survives a reload; it is
+  never uploaded anywhere, which is the thing a hosted editor can't say. Adding never overwrites:
+  the same construct twice is recognised, and a *different* one under a name already taken goes
+  in under a free name. See "The library" below.
 - **A fragment from another file**: the Assembly tab reads a donor file for its parts without
   opening it, so the plasmid on screen stays put. Pick the whole molecule or any feature big
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 152 pass
+- `cargo test -p ori-core`: 161 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -134,8 +140,12 @@ roughly in the order it decides a trial:
 - **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
   say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
   implicit in the architecture, and worth a self-hostable or fully offline build.
-- **Team features**: a shared library of constructs and primers, versioning, who changed what.
-  This is what turns one user into an account, and none of it exists.
+- **Team features**: the library is **the first half of this** — a set of constructs that is
+  kept, searched, and shared as one file (see "The library" below). What is still missing is
+  everything about *more than one person*: versioning, who changed what, and some way for two
+  people to work on one library without passing a file back and forth. The file is a deliberate
+  floor under that, not a placeholder: it means a team can already share through the drive or
+  repo they back up, with no server and no account, and so no sequence leaving the building.
 - **An audit trail**: which construct changed, by whom, when. Regulated teams buy on it.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, and
   deals close on it.
@@ -193,8 +203,11 @@ Smaller loose ends:
 - The sequence view renders every row (no virtualisation). Fine for plasmids; 100 kb+ would want it.
 - Clicking a translation selects the whole CDS. Selecting the clicked codon would be nicer.
 - `ori-core/Cargo.lock` is a stray; the workspace uses the root `Cargo.lock`.
-- GenBank export truncates the LOCUS name to 16 characters, so `SYNPBR322_assembly` reopens as
-  `SYNPBR322_assemb`. That matches the strict spec, but most tools now allow longer names.
+- GenBank export used to truncate the LOCUS name to 16 characters (`SYNPBR322_assembly` reopened
+  as `SYNPBR322_assemb`). It no longer does, since in a library a renamed construct is a lost
+  one; `Library::over_long_names` flags the ones that are out of spec. A long name does push the
+  rest of the LOCUS line right, and a reader that indexes into those columns rather than
+  splitting them can then miss the topology — Biopython reports `None` for such a record.
 - Assembly always puts the fragments in the staged order; there's no "find the best order" step.
 - A SnapGene feature with no `directionality` imports as `Strand::None` and draws as a blunt arc,
   but GenBank can't say "no strand" (a plain location means the top strand), so it comes back as
@@ -252,6 +265,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive20.py` | a fragment taken from a donor file, which is read and never opened |
 | `drive21.py` | the walk on both strands, primers already in hand, and that a linear set stays small |
 | `drive22.py` | `.dna` export: the real button, the bytes, the primer sites, and Biopython reading them back |
+| `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -366,6 +380,9 @@ number but not a plausible wrong one.
   - `assembly_panel.rs`: the Assembly tab. Staged fragments live in `ori.assembly` so they survive
     tab switches and file loads; `ori.open()` shows a plasmid we built rather than one we parsed.
   - `gel.rs`: the gel image.
+  - `library_panel.rs`: the Library tab. The library itself lives in `ori.library`, so it
+    outlives both the tab and the file on screen; `localStorage` is written through
+    `Ori::persist_library`. See "The library".
 
 ## Codon usage
 
@@ -469,6 +486,41 @@ tell. If this is built, it needs the hedge the protein strip and the inferred fr
 the identity shown as a match against a named reference with its percentage, not as a bare label.
 That is also the shape of the smaller version worth considering first — "this 1,200 bp stretch is
 98% identical to pBR322 86..1276" is a measurement, and needs no curated library at all.
+
+## The library
+
+A library is **one multi-record GenBank file**, and everything else follows from that choice.
+
+- It is not a database and not a format of Ori's own, so a team shares it through whatever they
+  already have — a network drive, a git repo — with no server, no account, and no sequence
+  leaving the building. That last part is the thing a hosted editor cannot offer, and it is why
+  industry is the market (see the top of this file).
+- Every tool reads it, so the library isn't locked inside Ori.
+- It diffs as text, which answers "who changed which construct" long before Ori has an audit
+  trail of its own.
+- The cost: GenBank has no free-standing primers, so a library's primers ride on the construct
+  they were designed against.
+
+`Library::add` **never overwrites**. The same construct twice is recognised and ignored; a
+different construct under a name already taken goes in as `name_2`. In a shared library the thing
+already there may be a colleague's, and silently replacing it would lose work nobody asked to
+lose. `replace` exists and has to be asked for.
+
+Names are normalised **on the way in** (`safe_name`), not on the way out. A GenBank LOCUS line is
+split on whitespace, so "only theirs" cannot survive as such; normalising at save time would
+quietly rename every construct the first time a library was reopened, and `add` would then see a
+new name and make a second copy of each.
+
+In the browser it lives in `localStorage` under `ori.library.v1`, as that same GenBank text.
+Two things guard it, and both were bugs first:
+
+- **Nothing is written until the stored library has been read back** (`library_ready`). Otherwise
+  the empty library of the first frame is saved over a full one.
+- **A read that fails does not raise that flag.** Unreadable storage, or text that won't parse,
+  leaves `library_ready` down for good, so the only copy is never overwritten by the empty
+  library sitting in front of the user — who is told, and told to export.
+- Anything added in the moment *before* the stored library lands is merged into it rather than
+  replaced by it, since `add` can't lose either side.
 
 ## Writing .dna
 
@@ -830,6 +882,16 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **`document::eval(...).join()` reads the script's `return` value, not what `dioxus.send` sends.**
+  The library's startup read used `dioxus.send`, so it came back as an empty string every time:
+  the library looked empty after every reload, and the next change then saved that emptiness over
+  the real thing. Where a script answers a question, `return` the answer. Where it answers
+  *after* receiving something (`download_bytes`), the send/recv channel is the right one.
+- **The side pane is a fixed 450px and clips rather than scrolls** (`overflow: hidden`). A table
+  or a tab bar that doesn't fit doesn't get a scrollbar — it loses its leftmost column, or its
+  last tab, silently and only on screen. The first library table had an "Open" button per row
+  and did exactly that. `drive23.py` measures `scrollWidth - clientWidth` and the last tab's
+  right edge rather than trusting a screenshot, since the markup was perfectly correct either way.
 - **An exporter needs a round trip through a reader that isn't ours.** The unit tests for the
   `.dna` writer read its output back with Ori's own reader, which can only prove the writer
   agrees with the reader — the pair could be wrong together and silent about it. Biopython

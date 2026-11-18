@@ -1,4 +1,4 @@
-//! Right-hand tool panels.
+﻿//! Right-hand tool panels.
 
 use dioxus::prelude::*;
 use ori_core::digest;
@@ -25,6 +25,7 @@ pub fn Panels() -> Element {
                 (Tab::Primers, "Primers"),
                 (Tab::Digest, "Digest"),
                 (Tab::Assembly, "Assembly"),
+                (Tab::Library, "Library"),
             ]
             {
                 button {
@@ -42,6 +43,7 @@ pub fn Panels() -> Element {
                 Tab::Primers => rsx! { PrimersPanel {} },
                 Tab::Digest => rsx! { DigestPanel {} },
                 Tab::Assembly => rsx! { crate::assembly_panel::AssemblyPanel {} },
+                Tab::Library => rsx! { crate::library_panel::LibraryPanel {} },
             }
         }
     }

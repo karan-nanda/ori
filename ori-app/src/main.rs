@@ -12,6 +12,7 @@ use ori_core::dna::Host;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::find::{self, Match};
+use ori_core::library::{Added, Library};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Format, Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
@@ -20,6 +21,7 @@ use ori_core::snapgene::{self, SavedPrimer};
 mod assembly_panel;
 mod details;
 mod gel;
+mod library_panel;
 mod map;
 mod panels;
 mod protein;
@@ -41,6 +43,7 @@ pub enum Tab {
     Primers,
     Digest,
     Assembly,
+    Library,
 }
 
 /// Fragments staged for assembly, plus the method settings. Lives in context
@@ -146,6 +149,13 @@ pub struct Ori {
     pub find_mismatches: Signal<usize>,
     /// Primers stored in the file we loaded (SnapGene keeps them there).
     pub saved_primers: Signal<Vec<SavedPrimer>>,
+    /// The constructs this browser keeps. Deliberately *not* cleared by
+    /// `open` or `close`: a library outlives the file on screen, the way the
+    /// staged assembly fragments do.
+    pub library: Signal<Library>,
+    /// False until the stored library has been read back, so an empty library
+    /// on the first frame is never written over a full one on disk.
+    pub library_ready: Signal<bool>,
     pub error: Signal<Option<String>>,
     /// Bumped on every load (not on edits): keys the map so edits keep zoom.
     pub doc: Signal<u64>,
@@ -491,6 +501,115 @@ impl Ori {
         }
         self.notice.set(Some(format!("Downloaded {file}")));
     }
+
+    /// Put the construct on screen into the library.
+    pub fn library_add(mut self) {
+        let Some(p) = self.plasmid.peek().clone() else { return };
+        let outcome = self.library.write().add((*p).clone());
+        let msg = match &outcome {
+            Added::New(n) => format!("Saved {n} to the library"),
+            Added::AlreadyThere(n) => format!("{n} is in the library already, exactly as it is here"),
+            // Said in full, because the alternative — overwriting a
+            // colleague's construct — is the thing this refused to do.
+            Added::Renamed { asked, used } => {
+                format!("The library already has a different {asked}, so this went in as {used}")
+            }
+        };
+        self.persist_library();
+        self.notice.set(Some(msg));
+    }
+
+    /// Open a construct from the library. It came from a file once, but this
+    /// copy hasn't been saved anywhere the user chose, so it opens clean:
+    /// the library *is* where it lives.
+    pub fn library_open(self, name: &str) {
+        let Some(p) = self.library.peek().get(name).cloned() else { return };
+        let n = p.len();
+        self.open(p, false, Some(format!("Opened {name} from the library · {n} bp")));
+    }
+
+    /// Take a construct out of the library. Nothing else is touched: if it is
+    /// the one on screen, it stays on screen.
+    pub fn library_remove(mut self, name: &str) {
+        if self.library.write().remove(name).is_some() {
+            self.persist_library();
+            self.notice.set(Some(format!("Removed {name} from the library")));
+        }
+    }
+
+    /// Add every construct in a file to the library, which is how a team
+    /// library made elsewhere gets picked up.
+    pub fn library_merge(mut self, data: &[u8], name: &str) {
+        match self.library.write().merge_file(data, name) {
+            Ok(outcomes) => {
+                let new = outcomes.iter().filter(|o| matches!(o, Added::New(_))).count();
+                let known = outcomes.iter().filter(|o| matches!(o, Added::AlreadyThere(_))).count();
+                let renamed = outcomes.iter().filter(|o| matches!(o, Added::Renamed { .. })).count();
+                let mut msg = format!("Read {} construct(s) from {name}: {new} new", outcomes.len());
+                if known > 0 {
+                    msg += &format!(", {known} already here");
+                }
+                if renamed > 0 {
+                    msg += &format!(", {renamed} renamed to avoid overwriting");
+                }
+                self.notice.set(Some(msg));
+            }
+            Err(e) => {
+                self.error.set(Some(format!("Couldn't read {name}: {e}")));
+                return;
+            }
+        }
+        self.persist_library();
+    }
+
+    /// Download the whole library as one multi-record GenBank file — the
+    /// thing a team puts on a shared drive.
+    pub fn library_export(mut self) {
+        let lib = self.library.peek();
+        if lib.is_empty() {
+            return;
+        }
+        let (n, text) = (lib.len(), lib.to_genbank());
+        drop(lib);
+        download("ori-library.gb", &text);
+        self.notice.set(Some(format!("Downloaded ori-library.gb · {n} construct(s)")));
+    }
+
+    /// Write the library to this browser's storage.
+    ///
+    /// Storage is per-browser and finite, so a failure here means the user's
+    /// library is only in this tab and would be lost on reload — that is an
+    /// error to put in front of them, not a line in the console.
+    pub fn persist_library(mut self) {
+        // Until the stored library has been read back, writing would save an
+        // empty one over it.
+        if !*self.library_ready.peek() {
+            return;
+        }
+        let text = self.library.peek().to_genbank();
+        let mut ev = document::eval(
+            r#"
+            const text = await dioxus.recv();
+            try {
+                if (text === "") localStorage.removeItem("ori.library.v1");
+                else localStorage.setItem("ori.library.v1", text);
+                dioxus.send("");
+            } catch (e) {
+                dioxus.send(String(e && e.name ? e.name : e));
+            }
+            "#,
+        );
+        let _ = ev.send(text);
+        spawn(async move {
+            if let Ok(err) = ev.recv::<String>().await
+                && !err.is_empty()
+            {
+                self.error.set(Some(format!(
+                    "The library couldn't be saved in this browser ({err}). It is still open here — export it to a file before closing the tab."
+                )));
+            }
+        });
+    }
 }
 
 /// What the toolbar saves as.
@@ -723,6 +842,8 @@ fn App() -> Element {
         find_protein,
         find_mismatches,
         saved_primers: Signal::new(vec![]),
+        library: Signal::new(Library::new()),
+        library_ready: Signal::new(false),
         linear_view: Signal::new(false),
         error: Signal::new(None),
         doc: Signal::new(0),
@@ -737,6 +858,80 @@ fn App() -> Element {
         find_hits,
     });
     use_context_provider(protein::ProteinModel::new);
+
+    // The library this browser kept from last time. Reading it is the only
+    // thing that may set `library_ready`, and nothing is written back before
+    // that flag is up — otherwise the first render would save an empty
+    // library over a full one.
+    use_future(move || async move {
+        // The answer comes back through the script's *return value*, which is
+        // what `join` reads — a `dioxus.send` here is received by nobody and
+        // arrives as an empty string, which is how the first version of this
+        // silently reported "no stored library" every time.
+        //
+        // It is prefixed rather than bare so that "there is nothing stored"
+        // and "the question couldn't be answered" don't look alike, since
+        // only the first makes it safe to start writing.
+        let stored = document::eval(
+            r#"
+            try {
+                const v = localStorage.getItem("ori.library.v1");
+                return "ok:" + (v === null ? "" : v);
+            } catch (e) {
+                return "err:" + String(e && e.name ? e.name : e);
+            }
+            "#,
+        )
+        .join::<String>()
+        .await
+        .unwrap_or_default();
+        let mut ori = ori;
+
+        let Some(text) = stored.strip_prefix("ok:") else {
+            // Storage unreadable (blocked cookies, private mode, a failed
+            // eval). `library_ready` stays down, so nothing will be written
+            // over whatever is actually in there.
+            let why = stored.strip_prefix("err:").unwrap_or("no answer from the browser");
+            ori.error.set(Some(format!(
+                "This browser's stored library couldn't be read ({why}). The library here starts empty and won't be saved; export it to a file to keep it."
+            )));
+            return;
+        };
+
+        if !text.trim().is_empty() {
+            match Library::from_file(text.as_bytes(), "library") {
+                // Anything added in the moment before this landed is kept:
+                // the stored library is the base and what is already in
+                // memory goes into it, rather than being replaced by it.
+                // `add` never overwrites, so neither side can lose an entry.
+                Ok((mut lib, _)) => {
+                    let pending: Vec<_> = ori.library.peek().entries().to_vec();
+                    let raced = !pending.is_empty();
+                    for p in pending {
+                        lib.add(p);
+                    }
+                    ori.library.set(lib);
+                    if raced {
+                        ori.library_ready.set(true);
+                        ori.persist_library();
+                        return;
+                    }
+                }
+                // Keep the unreadable text where it is rather than replacing
+                // it with an empty library: it is the only copy, and a person
+                // can still get it out of their browser's storage. That means
+                // not raising `library_ready` either, or the next change
+                // would overwrite the very thing being preserved.
+                Err(e) => {
+                    ori.error.set(Some(format!(
+                        "The library stored in this browser couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it."
+                    )));
+                    return;
+                }
+            }
+        }
+        ori.library_ready.set(true);
+    });
 
     // Shareable demo links: ?sample=puc19 or ?sample=pbr322
     use_future(move || async move {
