@@ -38,7 +38,80 @@ const PUC19: &[u8] = include_bytes!("../../samples/pUC19.gb");
 const PBR322: &[u8] = include_bytes!("../../samples/pBR322.gb");
 
 fn main() {
+    #[cfg(feature = "desktop")]
+    {
+        dioxus::LaunchBuilder::desktop().with_cfg(desktop_config()).launch(App);
+    }
+    #[cfg(not(feature = "desktop"))]
     dioxus::launch(App);
+}
+
+/// The desktop window: Ori's own title and icon, and a size that holds the
+/// map and the side pane side by side (the layout stacks them below 1100 px
+/// of width, see `main.css`). On a screen smaller than that, `fit_window`
+/// maximises it instead of letting it hang off the edge.
+#[cfg(feature = "desktop")]
+fn desktop_config() -> dioxus::desktop::Config {
+    use dioxus::desktop::{Config, LogicalSize, WindowBuilder, icon_from_memory};
+    let icon = icon_from_memory(include_bytes!("../icons/ori.png")).ok();
+    let window = WindowBuilder::new()
+        .with_title("Ori · plasmid editor")
+        .with_inner_size(LogicalSize::new(WINDOW_W, WINDOW_H))
+        .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_window_icon(icon.clone());
+    let cfg = Config::new().with_window(window);
+    // Dioxus's default menu is macOS-shaped ("Hide Others", "Show All"), and
+    // its Edit → Undo undoes inside a text field, not Ori's own undo — a
+    // second, different Undo beside the toolbar's. Windows apps with their own
+    // toolbar don't have one. macOS keeps it: there the Edit menu is what makes
+    // ⌘C and ⌘V work in the page at all.
+    #[cfg(not(target_os = "macos"))]
+    let cfg = cfg.with_menu(None);
+    match icon {
+        Some(i) => cfg.with_icon(i),
+        None => cfg,
+    }
+}
+
+#[cfg(feature = "desktop")]
+const WINDOW_W: f64 = 1440.0;
+#[cfg(feature = "desktop")]
+const WINDOW_H: f64 = 900.0;
+
+/// Maximise the window if the screen can't hold the size it opened at.
+#[cfg(feature = "desktop")]
+fn fit_window() {
+    let win = dioxus::desktop::window();
+    let Some(monitor) = win.current_monitor() else { return };
+    let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+    if !screen_holds_window(screen.width, screen.height) {
+        win.set_maximized(true);
+    }
+}
+
+/// Whether a screen of this logical size holds the opening window, with a
+/// little room for the taskbar and the window's own frame.
+#[cfg(feature = "desktop")]
+fn screen_holds_window(width: f64, height: f64) -> bool {
+    width >= WINDOW_W + 40.0 && height >= WINDOW_H + 80.0
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod window_tests {
+    use super::screen_holds_window;
+
+    /// The screens people actually have, in logical pixels (after Windows'
+    /// display scaling): a 1080p laptop at 125% is 1536 × 864 — too short for
+    /// 900 px of window, so it opens maximised rather than hanging off the
+    /// bottom; a 1440p monitor at 100% has room to spare.
+    #[test]
+    fn small_screens_maximise_and_large_ones_dont() {
+        assert!(!screen_holds_window(1366.0, 768.0));
+        assert!(!screen_holds_window(1536.0, 864.0));
+        assert!(!screen_holds_window(1920.0, 1080.0 / 1.5));
+        assert!(screen_holds_window(1920.0, 1080.0));
+        assert!(screen_holds_window(2560.0, 1440.0));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1339,6 +1412,8 @@ fn App() -> Element {
     });
 
     let mut dragging = use_signal(|| false);
+    #[cfg(feature = "desktop")]
+    use_hook(fit_window);
     let csp = use_hook(ori_core::privacy::content_security_policy);
 
     rsx! {

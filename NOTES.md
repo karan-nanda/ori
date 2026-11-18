@@ -818,6 +818,22 @@ a file that exists but can't be read (not UTF-8, locked, a folder where the file
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
 
+### The window
+
+`desktop_config()` in `main.rs`: Ori's title and icon (`ori-app/icons/`, drawn by
+`tools/make_icon.py` — the wordmark's ring as a plasmid with one forward feature, in the accent
+greens), opening at 1440 × 900 logical px with a 960 × 640 minimum. 1440 is chosen because the map
+and the side pane sit side by side only above 1100 px (`main.css`); measured in the real window,
+the columns come out 930 + 450. On a screen that can't hold that (`screen_holds_window`, unit
+tested: a 1080p laptop at 125% is 1536 × 864 logical), it opens maximised instead. **No menu bar**
+on Windows and Linux: Dioxus's default one is macOS-shaped ("Hide Others", "Show All") and its
+Edit → Undo undoes inside a text field rather than running Ori's undo; macOS keeps it, because
+there the Edit menu is what makes ⌘C/⌘V work in the page. Seen, not assumed: `PrintWindow` of the
+real window (Windows won't let a script bring a window to the front for a screen grab).
+
+Known, not fixed: at 1440 px the map card's Image / Plain / SVG / PNG controls overlap the end of
+the "double-click to zoom in" hint beneath the map.
+
 ### Nothing replaces unsaved edits without asking
 
 `Ori::replace_then(next, then)`: with nothing unsaved, `then` runs at once, exactly as before;
