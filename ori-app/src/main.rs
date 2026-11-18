@@ -23,6 +23,7 @@ use ori_core::snapgene::{self, SavedPrimer};
 mod assembly_panel;
 mod details;
 mod gel;
+mod kept;
 mod library_panel;
 mod map;
 mod panels;
@@ -660,36 +661,22 @@ impl Ori {
         });
     }
 
-    /// Write the history to this browser's storage. The same contract as
-    /// `persist_library`, and deliberately a separate key and a separate
-    /// readiness flag: one of the two failing must not silence the other.
+    /// Keep the history (see `kept`). The same contract as `persist_library`,
+    /// and deliberately a separate slot and a separate readiness flag: one of
+    /// the two failing must not silence the other.
     pub fn persist_history(mut self) {
         if !*self.history_ready.peek() {
             return;
         }
         let text = self.history.peek().to_genbank();
-        let mut ev = document::eval(
-            r#"
-            const text = await dioxus.recv();
-            try {
-                if (text === "") localStorage.removeItem("ori.history.v1");
-                else localStorage.setItem("ori.history.v1", text);
-                dioxus.send("");
-            } catch (e) {
-                dioxus.send(String(e && e.name ? e.name : e));
-            }
-            "#,
-        );
-        let _ = ev.send(text);
         spawn(async move {
-            if let Ok(err) = ev.recv::<String>().await
-                && !err.is_empty()
-            {
-                // Said once and plainly: the usual cause is a full quota,
-                // and the answer is to export rather than to keep working
-                // and hope.
+            if let Err(err) = kept::write(kept::Slot::History, text).await {
+                // Said once and plainly: in a browser the usual cause is a
+                // full quota, and the answer either way is to export rather
+                // than to keep working and hope.
                 self.error.set(Some(format!(
-                    "The history couldn't be saved in this browser ({err}). Export it from the Library tab, or trim it, before closing the tab."
+                    "The history couldn't be saved {} ({err}). Export it from the Library tab before closing Ori.",
+                    kept::WHERE
                 )));
             }
         });
@@ -699,16 +686,10 @@ impl Ori {
     pub fn set_author(mut self, who: &str) {
         self.author.set(who.trim().to_string());
         let who = who.trim().to_string();
+        // A name that isn't kept costs a retype next time, nothing more, so a
+        // failure here is not worth interrupting anybody for.
         spawn(async move {
-            let mut ev = document::eval(
-                r#"
-                const who = await dioxus.recv();
-                try { if (who === "") localStorage.removeItem("ori.author.v1"); else localStorage.setItem("ori.author.v1", who); } catch (e) {}
-                dioxus.send("");
-                "#,
-            );
-            let _ = ev.send(who);
-            let _ = ev.recv::<String>().await;
+            let _ = kept::write(kept::Slot::Author, who).await;
         });
     }
 
@@ -837,37 +818,25 @@ impl Ori {
         self.notice.set(Some(format!("Downloaded ori-library.gb · {n} construct(s)")));
     }
 
-    /// Write the library to this browser's storage.
+    /// Keep the library (see `kept`).
     ///
-    /// Storage is per-browser and finite, so a failure here means the user's
-    /// library is only in this tab and would be lost on reload — that is an
-    /// error to put in front of them, not a line in the console.
+    /// A failure here means the user's library is only in memory and would be
+    /// lost on closing — that is an error to put in front of them, not a line
+    /// in the console.
     pub fn persist_library(mut self) {
         // Until the stored library has been read back, writing would save an
         // empty one over it.
         if !*self.library_ready.peek() {
             return;
         }
+        // The text is taken now, not when the task runs, so each save writes
+        // the library as it was at the change that asked for it.
         let text = self.library.peek().to_genbank();
-        let mut ev = document::eval(
-            r#"
-            const text = await dioxus.recv();
-            try {
-                if (text === "") localStorage.removeItem("ori.library.v1");
-                else localStorage.setItem("ori.library.v1", text);
-                dioxus.send("");
-            } catch (e) {
-                dioxus.send(String(e && e.name ? e.name : e));
-            }
-            "#,
-        );
-        let _ = ev.send(text);
         spawn(async move {
-            if let Ok(err) = ev.recv::<String>().await
-                && !err.is_empty()
-            {
+            if let Err(err) = kept::write(kept::Slot::Library, text).await {
                 self.error.set(Some(format!(
-                    "The library couldn't be saved in this browser ({err}). It is still open here — export it to a file before closing the tab."
+                    "The library couldn't be saved {} ({err}). It is still open here — export it to a file before closing Ori.",
+                    kept::WHERE
                 )));
             }
         });
@@ -1124,43 +1093,24 @@ fn App() -> Element {
     });
     use_context_provider(protein::ProteinModel::new);
 
-    // The library this browser kept from last time. Reading it is the only
+    // The library kept from last time (see `kept`). Reading it is the only
     // thing that may set `library_ready`, and nothing is written back before
     // that flag is up — otherwise the first render would save an empty
     // library over a full one.
     use_future(move || async move {
-        // The answer comes back through the script's *return value*, which is
-        // what `join` reads — a `dioxus.send` here is received by nobody and
-        // arrives as an empty string, which is how the first version of this
-        // silently reported "no stored library" every time.
-        //
-        // It is prefixed rather than bare so that "there is nothing stored"
-        // and "the question couldn't be answered" don't look alike, since
-        // only the first makes it safe to start writing.
-        let stored = document::eval(
-            r#"
-            try {
-                const v = localStorage.getItem("ori.library.v1");
-                return "ok:" + (v === null ? "" : v);
-            } catch (e) {
-                return "err:" + String(e && e.name ? e.name : e);
-            }
-            "#,
-        )
-        .join::<String>()
-        .await
-        .unwrap_or_default();
         let mut ori = ori;
-
-        let Some(text) = stored.strip_prefix("ok:") else {
-            // Storage unreadable (blocked cookies, private mode, a failed
-            // eval). `library_ready` stays down, so nothing will be written
-            // over whatever is actually in there.
-            let why = stored.strip_prefix("err:").unwrap_or("no answer from the browser");
-            ori.error.set(Some(format!(
-                "This browser's stored library couldn't be read ({why}). The library here starts empty and won't be saved; export it to a file to keep it."
-            )));
-            return;
+        let text = match kept::read(kept::Slot::Library).await {
+            Ok(text) => text,
+            // Unreadable (blocked storage, private mode, a file that isn't
+            // text or can't be opened). `library_ready` stays down, so
+            // nothing will be written over whatever is actually in there.
+            Err(why) => {
+                ori.error.set(Some(format!(
+                    "The library kept {} couldn't be read ({why}). The library here starts empty and won't be saved; export it to a file to keep it.",
+                    kept::WHERE
+                )));
+                return;
+            }
         };
 
         if !text.trim().is_empty() {
@@ -1184,12 +1134,13 @@ fn App() -> Element {
                 }
                 // Keep the unreadable text where it is rather than replacing
                 // it with an empty library: it is the only copy, and a person
-                // can still get it out of their browser's storage. That means
-                // not raising `library_ready` either, or the next change
-                // would overwrite the very thing being preserved.
+                // can still get it out. That means not raising
+                // `library_ready` either, or the next change would overwrite
+                // the very thing being preserved.
                 Err(e) => {
                     ori.error.set(Some(format!(
-                        "The library stored in this browser couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it."
+                        "The library kept {} couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it.",
+                        kept::WHERE
                     )));
                     return;
                 }
@@ -1203,35 +1154,25 @@ fn App() -> Element {
     // and a failed read leaves it down for good rather than letting an empty
     // history be saved over the only record of what happened.
     use_future(move || async move {
-        let stored = document::eval(
-            r#"
-            try {
-                const v = localStorage.getItem("ori.history.v1");
-                const who = localStorage.getItem("ori.author.v1") || "";
-                return "ok:" + who + "\u0000" + (v === null ? "" : v);
-            } catch (e) {
-                return "err:" + String(e && e.name ? e.name : e);
-            }
-            "#,
-        )
-        .join::<String>()
-        .await
-        .unwrap_or_default();
         let mut ori = ori;
-
-        let Some(rest) = stored.strip_prefix("ok:") else {
-            let why = stored.strip_prefix("err:").unwrap_or("no answer from the browser");
-            ori.error.set(Some(format!(
-                "This browser's stored history couldn't be read ({why}). Changes from here on won't be recorded; the library itself is unaffected."
-            )));
-            return;
-        };
-        // The author's name and the history come back in one read, separated
-        // by a NUL — a round trip each would be two chances to fail.
-        let (who, text) = rest.split_once('\u{0}').unwrap_or(("", rest));
-        if !who.is_empty() {
-            ori.author.set(who.to_string());
+        // The name first, and on its own: a name that can't be read costs a
+        // retype, and must not stop the history from loading.
+        if let Ok(who) = kept::read(kept::Slot::Author).await {
+            let who = who.trim();
+            if !who.is_empty() {
+                ori.author.set(who.to_string());
+            }
         }
+        let text = match kept::read(kept::Slot::History).await {
+            Ok(text) => text,
+            Err(why) => {
+                ori.error.set(Some(format!(
+                    "The history kept {} couldn't be read ({why}). Changes from here on won't be recorded; the library itself is unaffected.",
+                    kept::WHERE
+                )));
+                return;
+            }
+        };
 
         if !text.trim().is_empty() {
             match History::from_file(text.as_bytes(), "history") {
@@ -1252,7 +1193,8 @@ fn App() -> Element {
                 }
                 Err(e) => {
                     ori.error.set(Some(format!(
-                        "The history stored in this browser couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it."
+                        "The history kept {} couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it.",
+                        kept::WHERE
                     )));
                     return;
                 }

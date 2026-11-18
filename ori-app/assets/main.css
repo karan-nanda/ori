@@ -499,6 +499,8 @@ table.list td.mono { overflow-wrap: anywhere; white-space: normal; font-family: 
 .library-list td.remove button { padding: 2px 7px; }
 .library-search { flex: 1; min-width: 150px; }
 .library .footnote { margin-top: 12px; }
+/* A Windows path is one long word, and the pane clips rather than scrolls. */
+.kept-folder code { overflow-wrap: anywhere; }
 
 /* --- history --- */
 /* Two lists behind one tab rather than an eighth tab, which would not fit

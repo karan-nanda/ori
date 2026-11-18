@@ -245,9 +245,21 @@ pub fn LibraryPanel() -> Element {
 
             }
 
-            p { class: "footnote",
-                "The library is kept in this browser, on this machine — nothing is uploaded. "
-                "Export it to share it, or to keep a copy somewhere that gets backed up."
+            if let Some(dir) = crate::kept::folder() {
+                // The desktop app: say where the files are, and let the
+                // person look. Seeing library.gb in a folder is what makes
+                // "your data is files you own" believable.
+                p { class: "footnote kept-folder",
+                    "The library and its history are files on this computer, in "
+                    code { "{dir.display()}" }
+                    " — nothing is uploaded. "
+                    button { class: "link", onclick: move |_| crate::kept::reveal(), "Show the folder" }
+                }
+            } else {
+                p { class: "footnote",
+                    "The library is kept in this browser, on this machine — nothing is uploaded. "
+                    "Export it to share it, or to keep a copy somewhere that gets backed up."
+                }
             }
         }
     }

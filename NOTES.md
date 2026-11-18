@@ -39,8 +39,16 @@ true. See "Nothing leaves the machine". Writing that test against `dx serve` tur
 *dev* page fetches a Google font on every load; the release build does not, which is why the check
 runs against the release build.
 
-Nothing is half-finished and the tree is clean. **The next thing worth doing is still not a
-feature** — see the top of "Next steps".
+**Then the direction changed: Ori is going to be a desktop app as well as a web page.** The
+user's own picture of it was installed software whose work is saved as files on the computer,
+not a page whose library lives in browser storage — and for the buyers above that is also the
+easier story to tell IT. **Both** ship from one codebase (`--features desktop` vs the default
+`web`). Step 1 is done: on the desktop the library, history and author name are **real files** in
+`%APPDATA%\Ori`, written so a failed save never costs the last good one. See "The desktop app".
+
+Nothing is half-finished and the tree is clean. **Next: step 2 of the desktop app** — Save and
+Export through a native Save dialog instead of a download (see "The desktop app" for what that
+involves, the map export especially).
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -162,6 +170,20 @@ Tests:
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
 ## Next steps (in order)
+
+**The desktop app comes first now** (decided 2026-11-18, see the top of this file). In order:
+
+1. ~~The library, history and author as real files~~ — **done**.
+2. **Save and Export through a native Save dialog.** `download` / `download_bytes` in `main.rs`
+   become "save a file": a download on the web, an `rfd` Save dialog plus `store::write_atomic`
+   on the desktop, with the notice saying where the file went. The map export builds its blob in
+   JavaScript and clicks a link, so on the desktop it has to hand the SVG text / PNG bytes back to
+   Rust instead. A native dialog can't be driven by Playwright, so give the save an
+   `ORI_SAVE_DIR`-style seam for `drive27`'s successor and check the dialog itself by hand once.
+3. **Opening files from disk** the same way (a native Open dialog; drag and drop already works).
+4. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
+5. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
+   stacks the layout) and **an installer** (`dx bundle`), Windows first.
 
 Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
 roughly in the order it decides a trial:
@@ -285,6 +307,19 @@ dx serve --platform web --port 8080      # http://localhost:8080/?sample=pbr322
 
 The dx CLI 0.7.10 needs rustc ≥ 1.88 (`rustup update stable`).
 
+The desktop app is the same code with the `desktop` feature:
+
+```sh
+cd ori-app
+dx build --platform desktop        # target/dx/ori-app/debug/windows/app/ori-app.exe
+dx serve --platform desktop        # or run it with hot reload
+```
+
+`ORI_DATA_DIR=<absolute path>` points it at a different data folder (the browser check uses a
+fresh one per run). To drive it with Playwright, start it with
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and
+`connect_over_cdp` — WebView2 is Chromium, so the usual locators work.
+
 To run the browser tests, start dx serve first, then:
 
 ```sh
@@ -319,6 +354,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive27.py` | **the desktop app** (`dx build --platform desktop` first): the library, history and author as files, read by Biopython, surviving a hard kill and a relaunch, the previous version in `.bak`, and a damaged library left untouched |
 | `drive26.py` | nothing leaves the machine: every request of a full session, against the **release** build it serves itself (`dx build --release --platform web` first), and outside fetch/beacon/image/websocket each refused |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
@@ -733,6 +769,42 @@ Constructs tab's "Add a file…" is routed to the sync rather than added record 
 (`data_is_a_team_file` sniffs the text, not the filename): adding it would ignore the history
 that says which copy is newer and would quietly resurrect everything the other person deleted.
 
+## The desktop app
+
+The same app with `--no-default-features --features desktop`: a native window around WebView2
+(Edge's engine, built into Windows 11), with the code running natively rather than as
+WebAssembly. Nothing needed changing for it to run — the map, the policy and `document::eval`
+all work as they do in a browser. What changes is **where things are kept**.
+
+`ori-app/src/kept.rs` is the one place that knows. It offers `read(slot)` and `write(slot,
+text)` for the library, the history and the author's name, and nothing above it mentions
+`localStorage` or a path any more:
+
+- **Web:** `localStorage`, exactly as before (`ori.library.v1` and friends).
+- **Desktop:** `library.gb`, `history.gb`, `author.txt` in the data folder —
+  `%APPDATA%\Ori` on Windows, `~/Library/Application Support/Ori` on a Mac,
+  `$XDG_DATA_HOME/ori` elsewhere, or `ORI_DATA_DIR` if that is an absolute path
+  (`ori_core::store::data_dir`). The Library tab names the folder and has a "Show the folder"
+  button, because seeing `library.gb` sitting in Explorer is what makes "your data is files you
+  own" believable.
+
+Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and the
+`library_ready` / `history_ready` guards are unchanged on top of that — so on the desktop too,
+a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
+reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
+still there after an add.
+
+`ori_core::store::write_atomic` is the save, and its contract is the point of it: the new text
+goes to `<name>.tmp`, is `sync_all`ed, the current file is *copied* to `<name>.bak`, and the tmp
+is renamed over the real one. The real file is never absent and never half-written; a crash at
+any step leaves the previous version whole. `.bak` is the previous version, one deep — the thing
+to reach for after a save that worked but shouldn't have. Saves happen on every change, not on
+exit: `drive27` kills the process rather than closing it, and the files are already right.
+
+Not handled, deliberately for now: **two Ori windows on one data folder** both write whole
+files, so the last one to save wins. The team file's merge is the answer for two *people*; two
+windows of one person is rarer and wants a lock file when it matters.
+
 ## Nothing leaves the machine
 
 `ori-core/src/privacy.rs`. The promise on the welcome screen was true only because no code
@@ -1135,6 +1207,14 @@ is the house style of every generated dashboard, and it is what this was redesig
   `source`, so it renders a perfectly correct map with no features on it. A browser check that
   waits for `path.feature` on that page times out with nothing wrong and nothing in the console;
   wait for `.seqinfo` instead. `pBR322.gb` is the annotated one.
+- **A stale `ori-app.exe` will answer for a new one.** WebView2's debugging port belongs to
+  whichever process opened it first, so a desktop run that died before killing its app leaves
+  the *next* run connecting to the old process — on the old data folder — while every file check
+  looks at the new, empty one. It surfaced as a footnote naming a folder from the previous run.
+  `drive27.py` now refuses to start if the port is taken and kills what it launched however it
+  exits.
+- **The side pane only exists with a construct open.** On a fresh start there is no Library tab
+  to click, so a check that wants the library has to open something first.
 - **The dev server's page is not the product's page.** `dx serve` wraps the app in a shell of its
   own — an `@import` of the Inter font from Google, inline toast scripts — that the release build
   does not have. Anything that asks "what does Ori load?" has to be asked of the release build, or
