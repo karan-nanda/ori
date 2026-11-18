@@ -458,17 +458,19 @@ pub fn to_snapgene(p: &Plasmid, primers: &[SavedPrimer], colour: &dyn Fn(&str) -
     out
 }
 
-/// `<BindingSite>` elements for one primer: where it anneals along the whole
-/// of its length, with no mismatches.
+/// `<BindingSite>` elements for one primer: where its 3' end anneals, with no
+/// mismatches inside the annealed stretch.
 ///
 /// A reader that lists primers by their binding sites — Biopython does — shows
-/// none without these. SnapGene recomputes them when it opens a file, so what
-/// is written here only has to be true, not complete, which is why this asks
-/// the existing [`crate::primer::find_binding_sites`] for exact full-length
-/// matches rather than growing a second search. The cost is that a primer with
-/// a 5' tail (a restriction site, a Gibson arm) anneals by its 3' end only and
-/// so gets no binding site written; it is still in the file, with its name and
-/// bases, and SnapGene will place it itself.
+/// none without these. The site is the *annealed* part, not the whole primer:
+/// a cloning primer with a 5' tail (a restriction site, a Gibson arm) sits down
+/// by its 3' end only, and writing the tail as though it were on the template
+/// would put bases where they are not. [`crate::primer::find_annealed_sites`]
+/// draws that line at [`crate::primer::MIN_ANNEAL`], which is SnapGene's own
+/// `minContinuousMatchLen` — or at the primer's whole length when the primer is
+/// shorter than that. The threshold is there to stop a *partial* match being
+/// called a site; an oligo that matches end to end is simply where it is, and
+/// refusing to say so would lose a site the old exact search did write.
 ///
 /// The coordinate trap: a primer's `location` is **0-based and inclusive**,
 /// where a feature's `Segment range` is 1-based. That is not a guess —
@@ -477,7 +479,8 @@ pub fn to_snapgene(p: &Plasmid, primers: &[SavedPrimer], colour: &dyn Fn(&str) -
 /// they do only under this reading.
 fn binding_sites(p: &Plasmid, seq: &[u8]) -> Vec<String> {
     let n = p.len();
-    crate::primer::find_binding_sites(p, seq, seq.len(), 0)
+    let min_anneal = crate::primer::MIN_ANNEAL.min(crate::dna::clean(seq).len());
+    crate::primer::find_annealed_sites(p, seq, min_anneal)
         .iter()
         .map(|b| {
             // `end` is exclusive and may be `n` (the reader normalises 0 to n),
@@ -889,8 +892,8 @@ mod tests {
         let primers = vec![
             SavedPrimer { name: "fwd".into(), seq: fwd.clone(), description: String::new() },
             SavedPrimer { name: "rev".into(), seq: rev, description: String::new() },
-            // A tail that doesn't match: no site is claimed for it, and the
-            // primer is still written.
+            // A tailed primer: it anneals by its 3' end, and the site written
+            // for it is that end, not the tail.
             SavedPrimer { name: "tailed".into(), seq: [b"GGGGGGGG".as_slice(), &fwd].concat(), description: String::new() },
         ];
         let bytes = to_snapgene(&p, &primers, &grey);
@@ -901,7 +904,11 @@ mod tests {
         // the same bases would be written "5-14", which is the trap.
         assert!(xml.contains("<BindingSite location=\"4-13\" boundStrand=\"0\""), "{xml}");
         assert!(xml.contains("<BindingSite location=\"4-13\" boundStrand=\"1\""), "{xml}");
-        assert_eq!(xml.matches("<BindingSite").count(), 2);
+        // The tailed primer gets the same footprint as the untailed one: the
+        // eight G's are not on the template and are not claimed to be. Three
+        // sites in all, one per primer.
+        assert_eq!(xml.matches("<BindingSite").count(), 3);
+        assert_eq!(xml.matches("<BindingSite location=\"4-13\" boundStrand=\"0\"").count(), 2);
         assert_eq!(xml.matches("<Primer ").count(), 3);
         // All three still come back out, tail and all.
         assert_eq!(saved_primers(&bytes), primers);

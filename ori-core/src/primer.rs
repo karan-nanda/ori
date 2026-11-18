@@ -184,12 +184,236 @@ pub fn find_binding_sites(p: &Plasmid, primer: &[u8], anchor: usize, max_mismatc
     out
 }
 
+/// Where a primer anneals when its 5' end need not match — a tailed primer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnnealedSite {
+    /// Top-strand position of the *annealed* footprint, half-open; may wrap.
+    /// The tail is not part of it, because the tail is not on the template.
+    pub start: usize,
+    pub end: usize,
+    pub strand: Strand,
+    /// How many 5' bases hang off the template. 0 means the whole primer sits
+    /// down, which is what [`find_binding_sites`] finds.
+    pub tail: usize,
+}
+
+/// SnapGene's own threshold for calling a stretch annealed
+/// (`minContinuousMatchLen`), and a sensible floor: ten exact bases at the 3'
+/// end is where a primer starts behaving like one.
+pub const MIN_ANNEAL: usize = 10;
+
+/// Where does this primer anneal, allowing a 5' tail?
+///
+/// A cloning primer usually carries bases that are *not* on the template — a
+/// restriction site, a Gibson arm, a His tag — and anneals by its 3' end only.
+/// [`find_binding_sites`] cannot express that: its footprint is always the
+/// primer's whole length, so a tailed primer simply has no site. This walks the
+/// 3' end back instead, and reports the longest exact match of at least
+/// `min_anneal` bases at each position, with the footprint being the part that
+/// is actually on the template.
+///
+/// Exact matches only. A mismatched base inside the annealed stretch ends it;
+/// that is what "continuous match" means, and it keeps the answer something a
+/// reader can trust rather than a guess about what might still prime.
+pub fn find_annealed_sites(p: &Plasmid, primer: &[u8], min_anneal: usize) -> Vec<AnnealedSite> {
+    let primer = dna::clean(primer);
+    let (n, m) = (p.len(), primer.len());
+    if m == 0 || n == 0 || min_anneal == 0 || min_anneal > m {
+        return vec![];
+    }
+    let at = |i: usize| p.seq[i % n];
+    let rc = dna::revcomp(&primer);
+    let mut out: Vec<AnnealedSite> = Vec::new();
+
+    // Both strands are walked from the primer's 3' end — the end that has to
+    // match — until a base disagrees. That run is the annealed footprint, and
+    // whatever is left over at the 5' end is the tail.
+    for pos in 0..n {
+        // Forward: the 3' end sits at the *right* of the footprint, so the run
+        // grows leftwards from `pos` and the footprint is [pos-len+1, pos+1).
+        // On a linear molecule it may not run off the left end.
+        let room = if p.circular { m.min(n) } else { pos + 1 };
+        let mut len = 0;
+        while len < m.min(room) && at(pos + n - len) == primer[m - 1 - len] {
+            len += 1;
+        }
+        if len >= min_anneal {
+            out.push(AnnealedSite {
+                start: (pos + n + 1 - len) % n,
+                end: (pos + 1) % n,
+                strand: Strand::Forward,
+                tail: m - len,
+            });
+        }
+
+        // Reverse: the primer anneals to the bottom strand, so the top strand
+        // reads its reverse complement and the 3' end sits at the *left* of the
+        // footprint: the run grows rightwards from `pos`, matching `rc`.
+        let room = if p.circular { m.min(n) } else { n - pos };
+        let mut len = 0;
+        while len < m.min(room) && at(pos + len) == rc[len] {
+            len += 1;
+        }
+        if len >= min_anneal {
+            out.push(AnnealedSite {
+                start: pos,
+                end: (pos + len) % n,
+                strand: Strand::Reverse,
+                tail: m - len,
+            });
+        }
+    }
+
+    // Keep `end` in 1..=n, as features and `find_binding_sites` do.
+    for s in &mut out {
+        if s.end == 0 {
+            s.end = n;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
+    }
+
+    /// A plasmid with no repeats, so every site below is the only one.
+    fn tailed_template() -> Plasmid {
+        Plasmid {
+            name: "x".into(),
+            description: String::new(),
+            seq: b"ATGGCAACTTTCAGGTACCGATCCAAGTGCTTACGGACATCTGAGCCTTTGACAGTCCATG".to_vec(),
+            circular: true,
+            features: vec![],
+        }
+    }
+
+    /// The point of the whole function: a primer carrying bases that are not
+    /// on the template still has a site, and the site is the part that is.
+    #[test]
+    fn a_tailed_primer_anneals_by_its_three_prime_end() {
+        let p = tailed_template();
+        let anneal = p.seq[20..40].to_vec(); // 20 bases that are really there
+        let tailed = [b"GCGGAATTCGC".as_slice(), &anneal].concat(); // + an EcoRI arm
+
+        let plain = find_annealed_sites(&p, &anneal, MIN_ANNEAL);
+        assert_eq!(plain.len(), 1, "{plain:?}");
+        assert_eq!((plain[0].start, plain[0].end, plain[0].tail), (20, 40, 0));
+
+        let hits = find_annealed_sites(&p, &tailed, MIN_ANNEAL);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let h = hits[0];
+        assert_eq!(h.strand, Strand::Forward);
+        // The footprint is the annealed 20, not the 31 bases of primer, and
+        // the 11 that hang off are reported rather than silently included.
+        assert_eq!((h.start, h.end, h.tail), (20, 40, 11));
+        // And the old full-length search still finds nothing for it, which is
+        // the gap this fills.
+        assert!(find_binding_sites(&p, &tailed, tailed.len(), 0).is_empty());
+    }
+
+    /// The same primer on the other strand: the 3' end is the *left* end of
+    /// the footprint there, which is the easiest thing to get backwards.
+    #[test]
+    fn a_tailed_reverse_primer_puts_its_tail_on_the_right_side() {
+        let p = tailed_template();
+        let anneal = dna::revcomp(&p.seq[20..40]);
+        let tailed = [b"GCGGAATTCGC".as_slice(), &anneal].concat();
+
+        let hits = find_annealed_sites(&p, &tailed, MIN_ANNEAL);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let h = hits[0];
+        assert_eq!(h.strand, Strand::Reverse);
+        assert_eq!((h.start, h.end, h.tail), (20, 40, 11));
+
+        // Confirmed against the bases rather than the arithmetic: the
+        // footprint read back off the template is what the primer's 3' end
+        // anneals to.
+        let footprint = &p.seq[h.start..h.end];
+        assert_eq!(dna::revcomp(footprint), tailed[h.tail..]);
+    }
+
+    /// A mismatch inside the annealed stretch ends it — "continuous match"
+    /// means continuous.
+    #[test]
+    fn a_mismatch_shortens_the_footprint_to_the_matching_end() {
+        let p = tailed_template();
+        let mut primer = p.seq[20..40].to_vec();
+        // Break base 5 from the 5' end: the 3'-most 14 still match.
+        primer[5] ^= 0b0000_0100;
+        let hits = find_annealed_sites(&p, &primer, MIN_ANNEAL);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].start, hits[0].end, hits[0].tail), (26, 40, 6));
+
+        // Break the 3'-most base instead and the site goes entirely: a primer
+        // that cannot prime is not a site.
+        let mut dead = p.seq[20..40].to_vec();
+        let last = dead.len() - 1;
+        dead[last] ^= 0b0000_0100;
+        assert!(find_annealed_sites(&p, &dead, MIN_ANNEAL).is_empty());
+    }
+
+    /// Short of the threshold, nothing is claimed: ten bases of coincidence
+    /// in a plasmid is not a binding site.
+    #[test]
+    fn a_run_shorter_than_the_threshold_is_not_a_site() {
+        let p = tailed_template();
+        // The filler must not match the template base just before the run, or
+        // it extends it: `T` here did, and the nine-base case found a site.
+        assert_eq!(p.seq[30], b'T');
+        let nine = [b"GGGGGGGGGGGG".as_slice(), &p.seq[31..40]].concat();
+        assert!(find_annealed_sites(&p, &nine, MIN_ANNEAL).is_empty());
+        let ten = [b"GGGGGGGGGGGG".as_slice(), &p.seq[30..40]].concat();
+        let hits = find_annealed_sites(&p, &ten, MIN_ANNEAL);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].start, hits[0].end, hits[0].tail), (30, 40, 12));
+    }
+
+    /// A linear molecule has no bases before its start or past its end, so a
+    /// footprint can't run off either edge; a circular one wraps.
+    #[test]
+    fn the_ends_of_a_linear_molecule_are_ends() {
+        let mut p = tailed_template();
+        let over_origin = [&p.seq[55..], &p.seq[..6]].concat(); // 12 bases, wrapping
+
+        let circular = find_annealed_sites(&p, &over_origin, MIN_ANNEAL);
+        assert_eq!(circular.len(), 1, "{circular:?}");
+        assert_eq!((circular[0].start, circular[0].end, circular[0].tail), (55, 6, 0));
+
+        p.circular = false;
+        assert!(
+            find_annealed_sites(&p, &over_origin, MIN_ANNEAL).is_empty(),
+            "a linear molecule has no sequence across its ends"
+        );
+    }
+
+    /// Everything the exact full-length search finds, this finds too, with no
+    /// tail — the new search is a superset, so nothing that worked is lost.
+    #[test]
+    fn it_finds_everything_the_exact_search_does() {
+        let p = tailed_template();
+        for (start, end) in [(0, 20), (12, 32), (41, 61), (55, 6)] {
+            let seq: Vec<u8> = if start < end {
+                p.seq[start..end].to_vec()
+            } else {
+                [&p.seq[start..], &p.seq[..end]].concat()
+            };
+            for seq in [seq.clone(), dna::revcomp(&seq)] {
+                let exact = find_binding_sites(&p, &seq, seq.len(), 0);
+                let annealed = find_annealed_sites(&p, &seq, MIN_ANNEAL);
+                for e in &exact {
+                    assert!(
+                        annealed.iter().any(|a| a.start == e.start && a.end == e.end
+                            && a.strand == e.strand && a.tail == 0),
+                        "exact site {e:?} missing from {annealed:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

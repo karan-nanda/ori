@@ -205,14 +205,10 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 Ori is aimed at biotech and pharma teams (see the top of this file). What such a team buys on,
 roughly in the order it decides a trial:
 
-- **It has to hand files back.** `.dna` export is **done**, binding sites included. The one gap
-  left: a primer with a 5' tail (a restriction site, a Gibson arm) anneals by its 3' end only,
-  and Ori writes a site only for a primer that matches the template over its whole length, so a
-  tailed one goes into the file with its name and bases but no site. SnapGene places it itself
-  on open; a reader that lists primers *from* their sites shows one fewer. Closing that means a
-  3'-anchored search (SnapGene's own threshold is `minContinuousMatchLen`, 10) whose footprint is
-  the annealed part rather than the whole primer — `primer::find_binding_sites` can't express
-  that, since its footprint is always the full length.
+- **It has to hand files back.** `.dna` export is **done**, binding sites included, **tailed
+  primers too** (2026-11-18): `primer::find_annealed_sites` walks back from a primer's 3' end and
+  reports the annealed stretch, so a primer carrying a restriction site or a Gibson arm gets a
+  site covering the part that is really on the template. Nothing left open here.
 - **Sequences must not leave the machine.** True, **enforced and tested**, and since 2026-11-18
   **without exception**: the protein model ships with Ori, so the Content-Security-Policy from
   `ori_core::privacy` admits the page's own origin and nothing else (`OUTSIDE_HOSTS` is empty;
@@ -1049,6 +1045,18 @@ look like:
   bubble (`edge://downloads-hub/...`), dozens of requests that are nothing to do with Ori.
 
 ## Writing .dna
+
+**A primer's site is where it anneals, not how long it is.** A cloning primer carries bases that
+are not on the template — a restriction site, a Gibson arm, a tag — and sits down by its 3' end
+only. `primer::find_annealed_sites(p, primer, min_anneal)` walks back from that end until a base
+disagrees and reports the matching run as the footprint, with the leftover 5' bases as `tail`;
+`primer::MIN_ANNEAL` is 10, which is SnapGene's own `minContinuousMatchLen`. The `.dna` writer uses
+it, so a tailed primer now gets a `<BindingSite>` over the annealed part. Three things it refuses
+to do: count a run with a mismatch in it (that is what "continuous" means), claim a site when the
+3'-most base doesn't match (a primer that can't prime isn't one), and apply the threshold to a
+primer shorter than it — an oligo that matches end to end is simply where it is, and the exact
+search used to say so. `drive22.py` has a tailed primer in its fixture and checks, with Biopython,
+that the site covers the annealed 20 bases and not the 11-base tail.
 
 `snapgene::to_snapgene(plasmid, primers, &colour)` writes the five packets a SnapGene file opens
 with — cookie, sequence, features, primers, notes — and nothing else. The app passes its own

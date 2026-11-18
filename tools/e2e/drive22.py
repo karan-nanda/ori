@@ -38,9 +38,15 @@ NOTES = (
     "<Description>&lt;html&gt;&lt;body&gt;a vector made by the test&lt;/body&gt;&lt;/html&gt;</Description>"
     "</Notes>"
 )
+# The second one is how a cloning primer really looks: an EcoRI site and a
+# clamp that are *not* on the template, then 20 bases that are. Its site must
+# cover the annealed 20 only — writing the tail as though it were on the
+# plasmid would put bases where they are not.
+TAIL = "GCGGAATTCGC"
 PRIMERS = (
-    '<?xml version="1.0"?><Primers nextValidID="1">'
+    '<?xml version="1.0"?><Primers nextValidID="2">'
     f'<Primer name="saved_one" sequence="{SEQ[100:122].upper()}" description="came with the file"/>'
+    f'<Primer name="tailed_one" sequence="{TAIL}{SEQ[200:220].upper()}" description="EcoRI arm"/>'
     "</Primers>"
 )
 
@@ -196,7 +202,11 @@ async def main():
         # The primer the file came in with must land on the bases it came from
         # (SEQ[100:122]), as read by biopython rather than by Ori.
         sites = res["biopython"]["primer_sites"] if isinstance(res["biopython"], dict) else []
-        res["primer_site_is_right"] = sites == [("saved_one", 100, 122, 1, SEQ[100:122].upper())]
+        res["primer_site_is_right"] = sites == [
+            ("saved_one", 100, 122, 1, SEQ[100:122].upper()),
+            # The tail is not in the footprint: 200..220, not 189..220.
+            ("tailed_one", 200, 220, 1, SEQ[200:220].upper()),
+        ]
 
         # A sequence with no annotations at all still writes a valid file.
         await pg.goto("http://localhost:8080/?sample=pbr322")
