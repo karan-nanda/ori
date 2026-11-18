@@ -188,8 +188,18 @@ async def main():
         # one to read a stretch those already read is an oligo paid for twice.
         path = f"{OUT}/have-primers.dna"
         mkdna.write(path, DNA_SEQ, circular=True, primers=DNA_PRIMERS)
+        # Section 6 made the molecule linear, which is an unsaved edit, so
+        # opening another file asks first (drive31 covers the question). The
+        # point here is the new file, so the answer is yes.
+        asked = []
+
+        async def yes(d):
+            asked.append(d.message)
+            await d.accept()
+        pg.once("dialog", lambda d: asyncio.ensure_future(yes(d)))
         await pg.locator("input[type=file]").first.set_input_files(path)
         await pg.wait_for_timeout(1500)
+        res["asked_before_replacing_the_edit"] = bool(asked)
         await pg.get_by_role("button", name="Primers", exact=True).click()
         await pg.wait_for_timeout(400)
         res["dna_loaded"] = " ".join((await texts(pg, ".seqinfo"))[:1])[:80]

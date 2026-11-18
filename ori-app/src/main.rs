@@ -247,7 +247,15 @@ impl Ori {
         Host::by_name(*self.host.read()).unwrap_or_else(Host::ecoli)
     }
 
-    pub fn load(mut self, data: &[u8], name: &str) {
+    pub fn load(self, data: &[u8], name: &str) {
+        self.load_from(data, name, None);
+    }
+
+    /// `load`, remembering the file on disk it came from (`source`) when
+    /// there is one. The file is read and parsed *before* anything is asked,
+    /// so a file that can't be opened never costs a question — let alone the
+    /// edits on screen.
+    fn load_from(mut self, data: &[u8], name: &str, from: Option<std::path::PathBuf>) {
         match Plasmid::parse(data, name) {
             Ok(p) => {
                 // A SnapGene file also carries the primers the author saved,
@@ -270,8 +278,19 @@ impl Ori {
                     )),
                     _ => None,
                 };
-                self.open(p, false, notice);
-                self.saved_primers.set(primers);
+                let what = p.name.clone();
+                self.replace_then(&what, move |mut ori| {
+                    // Said with the path when Ori knows it, so the person can
+                    // see which copy of a construct they are looking at.
+                    let notice = match (&from, notice) {
+                        (Some(f), Some(n)) => Some(format!("{n} · {}", f.display())),
+                        (Some(f), None) => Some(format!("Opened {}", f.display())),
+                        (None, n) => n,
+                    };
+                    ori.open(p, false, notice);
+                    ori.saved_primers.set(primers);
+                    ori.source.set(from);
+                });
             }
             Err(e) => self.error.set(Some(format!("Couldn't open {name}: {e}"))),
         }
@@ -284,20 +303,10 @@ impl Ori {
     pub fn open_dialog(mut self) {
         spawn(async move {
             match save::pick_file().await {
-                Ok(Some(f)) => {
-                    let before = *self.doc.peek();
-                    self.load(&f.bytes, &f.name);
-                    // `load` reports its own failures; only a file that
-                    // actually opened becomes the source.
-                    if *self.doc.peek() != before {
-                        let said = self.notice.peek().clone();
-                        self.notice.set(Some(match said {
-                            Some(n) => format!("{n} · {}", f.path.display()),
-                            None => format!("Opened {}", f.path.display()),
-                        }));
-                        self.source.set(Some(f.path));
-                    }
-                }
+                // `load_from` reports its own failures, asks before replacing
+                // unsaved edits, and only a file that actually opens becomes
+                // the source.
+                Ok(Some(f)) => self.load_from(&f.bytes, &f.name, Some(f.path)),
                 Ok(None) => {}
                 Err(e) => self.error.set(Some(format!("Couldn't open the file ({e})."))),
             }
@@ -341,14 +350,46 @@ impl Ori {
     /// combined with the next — and coming back to the start screen to open
     /// the other half of an assembly is exactly that journey.
     pub fn home(self) {
+        self.replace_then("", |ori| ori.close());
+    }
+
+    /// Do `then` — something that takes the construct on screen away — but if
+    /// it has unsaved edits, ask first, and do nothing unless the answer is
+    /// yes. With nothing unsaved it runs at once, exactly as if unguarded.
+    ///
+    /// Every way a construct leaves the screen goes through here: opening a
+    /// file (the Open button, a drop, a sample), opening one from the library,
+    /// restoring a revision, the assembled plasmid, and Home. Closing the
+    /// window has its own guard (`onbeforeunload` on the web, `closing.rs` on
+    /// the desktop). `next` names what would replace it, for the question;
+    /// empty means nothing does.
+    pub fn replace_then(self, next: &str, then: impl FnOnce(Ori) + 'static) {
         if !*self.dirty.peek() {
-            self.close();
+            then(self);
             return;
         }
+        let here = self.plasmid.peek().as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        let question = if next.is_empty() {
+            format!("Leave {here}? Its unsaved edits will be lost.")
+        } else if next == here {
+            // Another copy under the same name — a file opened again, the
+            // library's copy, an older revision.
+            format!("Replace {here} with the other copy? The unsaved edits on screen will be lost.")
+        } else {
+            format!("Open {next} in place of {here}? The unsaved edits to {here} will be lost.")
+        };
         spawn(async move {
-            let ask = "return window.confirm('Leave this sequence? Unsaved edits will be lost.');";
-            if document::eval(ask).join::<bool>().await.unwrap_or(false) {
-                self.close();
+            // The question goes down the channel, not into the script, so a
+            // name with a quote in it can't break the script.
+            let ev = document::eval(
+                r#"
+                const q = await dioxus.recv();
+                return window.confirm(q);
+                "#,
+            );
+            let _ = ev.send(question);
+            if ev.join::<bool>().await.unwrap_or(false) {
+                then(self);
             }
         });
     }
@@ -671,7 +712,10 @@ impl Ori {
     pub fn library_open(self, name: &str) {
         let Some(p) = self.library.peek().get(name).cloned() else { return };
         let n = p.len();
-        self.open(p, false, Some(format!("Opened {name} from the library · {n} bp")));
+        let name = name.to_string();
+        self.replace_then(&name.clone(), move |ori| {
+            ori.open(p, false, Some(format!("Opened {name} from the library · {n} bp")));
+        });
     }
 
     /// Take a construct out of the library. Nothing else is touched: if it is
@@ -696,8 +740,17 @@ impl Ori {
     /// restoring something wants to look at it, and because leaving the
     /// edited version on screen over a restored library entry is the kind of
     /// quiet disagreement that gets one of them saved over the other.
-    pub fn history_restore(mut self, index: usize) {
+    pub fn history_restore(self, index: usize) {
         let Some(rev) = self.history.peek().revisions().get(index).cloned() else { return };
+        // Asked before anything changes: refusing must leave the library
+        // as it was too, or the restored entry and the edited construct on
+        // screen would disagree — the quiet kind that gets one saved over
+        // the other.
+        let what = rev.restore().name.clone();
+        self.replace_then(&what, move |ori| ori.history_restore_now(rev));
+    }
+
+    fn history_restore_now(mut self, rev: ori_core::history::Revision) {
         let p = rev.restore();
         let (name, n) = (p.name.clone(), p.len());
         let replaced = self.library.write().replace(&name, p.clone());

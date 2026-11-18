@@ -18,6 +18,8 @@ went through it in the Recent folder on C:.
 4. **Cancel, and a file that isn't a sequence.** Cancelling leaves the start
    screen as it was, and a file Ori can't read says so without opening
    anything.
+5. **Opening over unsaved edits asks** — WebView2's own confirm(), answered
+   over the debugging connection: refused keeps the edit, accepted opens.
 
     cd ori-app && dx build --platform desktop
     uv run --no-project --with playwright --with biopython python drive30.py <dir>
@@ -166,6 +168,28 @@ async def main():
         res["junk_nothing_opened"] = await pg.locator(".welcome h1").count() == 1
         await done(proc, b)
 
+        # ---- 5. opening over unsaved edits asks (WebView2's confirm) ------
+        proc, b, pg = await launch(pw, ORI_OPEN_ANSWER=mine)
+        asked, answer = [], {"accept": False}
+
+        async def on_dialog(d):
+            asked.append(d.message)
+            await (d.accept() if answer["accept"] else d.dismiss())
+        pg.on("dialog", lambda d: asyncio.ensure_future(on_dialog(d)))
+        await pg.locator(".welcome-actions").get_by_role("button", name="pBR322").click()
+        await pg.wait_for_selector("path.feature", timeout=30000)
+        await pg.locator(".seqinfo .topology").click()
+        await pg.wait_for_timeout(400)
+        await pg.get_by_role("banner").get_by_role("button", name="Open file…").click()
+        await pg.wait_for_timeout(1000)
+        res["over_edits_asked"] = asked[-1] if asked else None
+        res["over_edits_refused_kept"] = " ".join((await pg.locator(".seqinfo").inner_text()).split())
+        answer["accept"] = True
+        await pg.get_by_role("banner").get_by_role("button", name="Open file…").click()
+        await pg.wait_for_timeout(1000)
+        res["over_edits_accepted_notice"] = await notice(pg)
+        await done(proc, b)
+
     res["errors"] = errors
     print(json.dumps(res, indent=1, default=str))
     checks = {
@@ -183,6 +207,11 @@ async def main():
         "cancel leaves the start screen as it was": res["cancel_still_welcome"] and res["cancel_error"] == 0,
         "a file that isn't a sequence is refused, nothing opened": bool(res["junk_error"])
             and "notes.txt" in res["junk_error"] and res["junk_nothing_opened"],
+        "opening over unsaved edits asks (desktop)": bool(res["over_edits_asked"])
+            and res["over_edits_asked"].startswith("Replace SYNPBR322 with the other copy?"),
+        "refusing keeps the edited construct": "●" in res["over_edits_refused_kept"]
+            and "linear" in res["over_edits_refused_kept"],
+        "accepting opens the file": res["over_edits_accepted_notice"] == f"Opened {mine}",
         "no console errors": not errors,
     }
     for k, v in checks.items():

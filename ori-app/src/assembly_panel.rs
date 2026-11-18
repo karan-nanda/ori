@@ -907,7 +907,13 @@ fn AssemblyResult(assembly: Assembly, method: Method) -> Element {
             button {
                 class: "primary",
                 title: "Replace the current view with the assembled plasmid (it isn't saved until you export it)",
-                onclick: move |_| ori.open(built.clone(), true, Some(built_notice.clone())),
+                onclick: move |_| {
+                    let (p, notice) = (built.clone(), built_notice.clone());
+                    // The parts may be from the construct on screen, edits and
+                    // all; replacing it with the product asks first like any
+                    // other way of taking it off screen.
+                    ori.replace_then(&p.name.clone(), move |ori| ori.open(p, true, Some(notice)));
+                },
                 "Open assembled plasmid"
             }
             button {

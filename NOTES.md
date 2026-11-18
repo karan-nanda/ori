@@ -55,10 +55,12 @@ Cancel), and closes on Yes only once a file has really been written (`drive29.py
 Step 4 too: the desktop **Open dialog** knows where a file lives, so the notice names the path
 and Save offers that file's own name in its own folder (`drive30.py`).
 
-Nothing is half-finished and the tree is clean. **Next:** opening another file over unsaved
-edits replaces them *without asking* — on the web and the desktop, from Open, a drop or a sample
-button alike (only Home asks). Same data loss the close button had; fix it before the remaining
-desktop steps.
+And nothing replaces a construct with unsaved edits without asking any more — Open, a drop, a
+sample, the library, Restore, the assembled plasmid, Home — on the web and the desktop
+(`Ori::replace_then`, `drive31.py`).
+
+Nothing is half-finished and the tree is clean. **Next: step 5 of the desktop app** — the
+protein model bundled so scoring works offline. See the list at the top of "Next steps".
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -368,6 +370,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive31.py` | **unsaved edits are never replaced without asking**: a sample, the Open button, the library, Restore and Home each asked while edited — refused keeps the construct, its edit and the library; accepted proceeds; an unreadable file never asks; nothing edited never asks |
 | `drive30.py` | **desktop Open**: open a file by scripted answer, the notice names its path, Save goes back to that file under its own name (holding the edit), `.dna` lands beside it, a sample forgets the source, Cancel and a non-sequence file are handled |
 | `drive29.py` | **closing the desktop window**: nothing edited closes without asking; edited asks; Cancel keeps it open and edited; No closes and writes nothing; Yes saves then closes; Yes with the Save dialog cancelled stays open. `--with biopython --with pywinauto` |
 | `drive28.py` | **desktop saves**: every kind of file through `ORI_SAVE_DIR`, read back by Biopython, Pillow and an XML parser; then the real Save dialog via pywinauto — Cancel keeps the edit unsaved, a typed path gets the file. Needs `--with biopython --with pillow --with pywinauto` |
@@ -810,6 +813,26 @@ Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and t
 a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
+
+### Nothing replaces unsaved edits without asking
+
+`Ori::replace_then(next, then)`: with nothing unsaved, `then` runs at once, exactly as before;
+with unsaved edits it asks (`window.confirm`, which WebView2 shows on the desktop too) and runs
+only on yes. Everything that takes the construct off screen goes through it — `load` (the Open
+button, a drop, the sample buttons, the desktop Open dialog), `library_open`, `history_restore`,
+the assembled plasmid, and `home`. Closing the window has its own guards. Three choices in it:
+
+- **A file is parsed before the question** (`load_from`), so an unreadable file reports its error
+  and never asks you to give up edits for nothing.
+- **Restore asks before changing anything** — refusing leaves the library untouched as well,
+  rather than restoring the library entry under an edited construct that then disagrees with it.
+- The question names both constructs ("Open SYNPUC19CV in place of SYNPBR322?"), says "the other
+  copy" when the names match, and "Leave X?" for Home.
+
+Older checks that open a file over an edit now meet the question: Playwright dismisses dialogs
+nobody handles, so such a check silently keeps the old construct and times out later. `drive21`
+did exactly that (its linear-molecule section is an edit); it now answers yes and records that it
+was asked.
 
 ### Opening a file, and where it came from
 
