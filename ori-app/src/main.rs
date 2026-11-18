@@ -14,6 +14,7 @@ use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::find::{self, Match};
 use ori_core::history::{History, Verb};
 use ori_core::library::{Added, Library};
+use ori_core::sync::{self, TeamFile};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Format, Plasmid, Strand};
 use ori_core::primer::{self, BindingSite};
@@ -192,6 +193,21 @@ pub struct Ori {
 /// Shortest motif worth searching for: below this nearly every sequence
 /// matches, so the hit list says nothing. Protein is lower because three
 /// residues already pin nine bases.
+/// Whether these bytes are a team file rather than a plain set of
+/// constructs — that is, whether any record in them is a revision.
+///
+/// Sniffed from the text rather than from the file's name, because the name
+/// is whatever the person who put it on the drive called it, and getting
+/// this wrong resurrects everything a colleague deleted.
+fn data_is_a_team_file(data: &[u8]) -> bool {
+    // The tag only ever appears at the start of a DEFINITION value, and a
+    // substring search over a few hundred kilobytes is nothing next to
+    // parsing the file twice to find out.
+    data.windows(TEAM_MARK.len()).any(|w| w == TEAM_MARK)
+}
+
+const TEAM_MARK: &[u8] = b"DEFINITION  ori-rev|";
+
 /// How many revisions this browser keeps.
 ///
 /// A whole plasmid per revision is a few kilobytes, and browser storage is
@@ -708,25 +724,66 @@ impl Ori {
         self.notice.set(Some(format!("Downloaded ori-history.gb · {n} revision(s)")));
     }
 
-    /// Fold somebody else's history file into this one.
+    /// Merge a team file — somebody else's library *and* their history —
+    /// into this browser's.
     ///
-    /// By union, because two people working from one shared drive each hold
-    /// revisions the other does not and neither copy is authoritative.
-    pub fn history_merge(mut self, data: &[u8], name: &str) {
-        match History::from_file(data, name) {
-            Ok(other) => {
-                let fresh = self.history.write().merge(other);
-                self.history.write().trim(HISTORY_LIMIT);
-                self.persist_history();
-                self.notice.set(Some(format!("Read {name}: {fresh} revision(s) this browser didn't have")));
+    /// This is the whole of "two people, one library": they put the file
+    /// where the team already keeps things, everybody syncs with it, and
+    /// `sync::merge` converges. Nothing is uploaded and no server is
+    /// involved; the sharing is the drive's job, which the team already
+    /// solved.
+    pub fn team_sync(mut self, data: &[u8], name: &str) {
+        let theirs = match TeamFile::from_file(data, name) {
+            Ok(t) => t,
+            Err(e) => {
+                self.error.set(Some(format!("Couldn't read {name}: {e}")));
+                return;
             }
-            Err(e) => self.error.set(Some(format!("Couldn't read {name} as a history: {e}"))),
+        };
+        // Cloned out and put back rather than held open: `merge` needs both
+        // at once, and a panic between two live signal borrows would leave
+        // the library and the history disagreeing about what happened.
+        let (mut library, mut history) = (self.library.peek().clone(), self.history.peek().clone());
+        let report = sync::merge(&mut library, &mut history, theirs);
+        history.trim(HISTORY_LIMIT);
+        self.library.set(library);
+        self.history.set(history);
+        self.persist_library();
+        self.persist_history();
+
+        let mut msg = format!("{name}: {}", report.summary());
+        // The one outcome the user has to do something about: two copies
+        // nothing could choose between, both kept. Named, because "1 kept
+        // both ways" leaves them hunting for which.
+        for (name, parked) in &report.kept_both {
+            msg += &format!(" · {name} and theirs disagreed, so theirs is here as {parked}");
         }
+        self.notice.set(Some(msg));
+    }
+
+    /// Download the library and its history as one team file.
+    pub fn team_export(mut self) {
+        let file = TeamFile::new(self.library.peek().clone(), self.history.peek().clone());
+        let (constructs, revisions) = (file.library.len(), file.history.len());
+        if constructs == 0 && revisions == 0 {
+            return;
+        }
+        download("ori-team.gb", &file.to_genbank());
+        self.notice.set(Some(format!("Downloaded ori-team.gb · {constructs} construct(s), {revisions} revision(s)")));
     }
 
     /// Add every construct in a file to the library, which is how a team
     /// library made elsewhere gets picked up.
     pub fn library_merge(mut self, data: &[u8], name: &str) {
+        // A team file dropped on "Add a file…" is not a folder of constructs
+        // and must not be treated as one: adding its records would ignore
+        // the history that says which copy is newer, and would quietly
+        // resurrect everything the other person had deleted. The file says
+        // which it is, so the user does not have to.
+        if data_is_a_team_file(data) {
+            self.team_sync(data, name);
+            return;
+        }
         // Bound rather than matched in place: the arms need to read the
         // library back to snapshot what went in, and a `match` on
         // `self.library.write()` holds the borrow for the whole statement.

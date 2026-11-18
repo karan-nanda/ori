@@ -91,7 +91,7 @@ pub fn LibraryPanel() -> Element {
             }
 
             if view() == View::History {
-                HistoryView { timeline, author, revisions }
+                HistoryView { timeline, author, revisions, constructs: total }
             } else {
 
             if total == 0 {
@@ -261,7 +261,7 @@ pub fn LibraryPanel() -> Element {
 /// pushes the leftmost one off the edge — which is exactly how the first
 /// version of the construct table went wrong.
 #[component]
-fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: String, revisions: usize) -> Element {
+fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: String, revisions: usize, constructs: usize) -> Element {
     let ori = use_ori();
 
     rsx! {
@@ -283,7 +283,7 @@ fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: Stri
                     }
                 }
                 label { class: "button history-import",
-                    "Add a history…"
+                    "Sync with a team file…"
                     input {
                         r#type: "file",
                         accept: ".gb,.gbk,.genbank,.gbff",
@@ -293,7 +293,7 @@ fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: Stri
                             spawn(async move {
                                 for f in files {
                                     match f.read_bytes().await {
-                                        Ok(b) => ori.history_merge(&b, &f.name()),
+                                        Ok(b) => ori.team_sync(&b, &f.name()),
                                         Err(err) => ori.error.clone().set(Some(format!("{err}"))),
                                     }
                                 }
@@ -303,10 +303,10 @@ fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: Stri
                 }
                 button {
                     class: "ghost",
-                    disabled: revisions == 0,
-                    title: "One GenBank file holding every revision — a colleague's copy merges into yours, and neither loses anything",
-                    onclick: move |_| ori.history_export(),
-                    "Export history"
+                    disabled: revisions == 0 && constructs == 0,
+                    title: "The library and its history in one file. Put it where the team keeps things; whoever syncs with it keeps what you both have.",
+                    onclick: move |_| ori.team_export(),
+                    "Export for the team"
                 }
             }
 
@@ -361,6 +361,12 @@ fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: Stri
                 "A revision is recorded when the library changes, not as you edit — update a "
                 "construct in the library to record what you have done to it. The name above "
                 "is a label, not a login: Ori has no server to check it against."
+                br {}
+                br {}
+                "To work with somebody else, put the team file where you already keep things — "
+                "a shared drive, a repository — and both sync with it. Whoever edited a "
+                "construct last is the one you both end up with, and the version it replaced "
+                "stays here. Nothing is uploaded anywhere."
             }
         }
     }

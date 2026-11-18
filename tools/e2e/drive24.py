@@ -134,16 +134,21 @@ async def main():
         await pg.screenshot(path=f"{OUT}/44-history.png", full_page=True)
 
         # ---- the file it travels in ------------------------------------
+        # One file holds both: the tagged records are the history, the rest
+        # are the library as it stands. drive25 is where two people pass it
+        # between them; here it only has to be well formed.
         await show(pg, "History")
         async with pg.expect_download() as dl:
-            await pg.get_by_role("button", name="Export history").click()
+            await pg.get_by_role("button", name="Export for the team").click()
         got = await dl.value
-        path = f"{OUT}/ori-history.gb"
+        path = f"{OUT}/ori-team.gb"
         await got.save_as(path)
         text = open(path, encoding="utf-8").read()
         res["export_name"] = got.suggested_filename
         res["export_records"] = len(re.findall(r"^LOCUS", text, re.M))
-        res["every_record_tagged"] = len(re.findall(r"^DEFINITION  ori-rev\|", text, re.M)) == res["export_records"]
+        res["revision_records"] = len(re.findall(r"^DEFINITION  ori-rev\|", text, re.M))
+        res["construct_records"] = res["export_records"] - res["revision_records"]
+        res["holds_history_and_library"] = res["revision_records"] == 4 and res["construct_records"] == 1
 
         try:
             from Bio import SeqIO
@@ -151,18 +156,20 @@ async def main():
             warnings.simplefilter("ignore")
             recs = list(SeqIO.parse(path, "genbank"))
             res["biopython"] = [
-                (r.name, len(r.seq), r.annotations.get("topology"), r.description.split("|")[3])
+                (r.name, len(r.seq), r.annotations.get("topology"),
+                 r.description.split("|")[3] if r.description.startswith("ori-rev|") else "in the library")
                 for r in recs
             ]
         except ImportError:
             res["biopython"] = "not installed"
 
-        # ---- merging a colleague's copy loses nothing -------------------
+        # ---- syncing with your own file says nothing --------------------
         before = len(await revisions(pg))
         await pg.locator(".history-import input[type=file]").set_input_files(path)
-        await pg.wait_for_timeout(800)
+        await pg.wait_for_timeout(900)
         res["merge_notice"] = await text_of(pg, ".notice span")
         res["merge_added_nothing"] = len(await revisions(pg)) == before
+        res["merge_is_quiet"] = "Already in step" in res["merge_notice"]
 
         # ---- it fits the pane ------------------------------------------
         res["fit"] = await pg.evaluate(

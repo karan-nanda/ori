@@ -118,7 +118,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 177 pass
+- `cargo test -p ori-core`: 190 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -141,10 +141,12 @@ roughly in the order it decides a trial:
   say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
   implicit in the architecture, and worth a self-hostable or fully offline build.
 - **Team features**: the library and the history are **the first two thirds of this** — a set of constructs that is
-  kept, searched, and shared as one file (see "The library" below). Versioning and who-changed-what now exist
-  (see "Version history" below). What is still missing is the rest of *more than one person*:
-  some way for two people to work on one library without passing a file back and forth, and the
-  things a buyer asks for rather than a user — SSO, and an answer to a security questionnaire. The file is a deliberate
+  kept, searched, and shared as one file (see "The library" below). Versioning, who-changed-what, and two
+  people on one library now exist (see "Version history" and "Two people, one library"). What is
+  still missing is the ergonomics and the paperwork: syncing is a download and an upload rather
+  than a watched folder, since the File System Access API needs a native directory picker that no
+  automated check can drive — and the things a buyer asks for rather than a user, SSO and an
+  answer to a security questionnaire. The file is a deliberate
   floor under that, not a placeholder: it means a team can already share through the drive or
   repo they back up, with no server and no account, and so no sequence leaving the building.
 - **An audit trail**: which construct changed, by whom, when. Regulated teams buy on it.
@@ -268,6 +270,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive22.py` | `.dna` export: the real button, the bytes, the primer sites, and Biopython reading them back |
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
+| `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -596,6 +599,67 @@ show an edit at all. The panel now notices that the construct on screen is a cha
 one the library holds and splits the choice — "Update it in the library" (`library_update`,
 which overwrites on purpose) and "Add as a copy" (the old, never-overwriting behaviour). What
 makes offering the first one safe is that the version it replaces is kept as a revision.
+
+## Two people, one library
+
+`ori-core/src/sync.rs`. A **team file** is a library and its history in one GenBank file, put
+wherever the team already keeps things — a drive, a Dropbox folder, a git repo. Everybody reads
+it, merges, writes it back. No server, no account, nothing uploaded. Records carrying the
+`ori-rev|` tag are the history and the rest are the library, so one file needs no manifest and
+still looks like ordinary plasmid records to any reader. The two older shapes read as the
+degenerate cases without being told which they are: a plain library export has no tagged records,
+a history export is all of them.
+
+What makes it work rather than merely exist is **convergence** — merging their copy into mine and
+mine into theirs must reach the same answer, or the two of us spend the afternoon overwriting
+each other. `merge` is a pure function of the two sides, which is what lets the tests state that
+property directly. Three rules:
+
+1. **Histories union.** A revision is a thing that happened, and neither side of a shared drive
+   is authoritative about what happened. Union loses nothing and is order-independent.
+2. **The newer copy of a construct wins, and the history says which is newer.** A library entry
+   carries no time — GenBank has nowhere to put one — so a copy is dated by finding the revision
+   it *is* (`History::when`). Last-writer-wins, but on a merged, auditable log, and the loser is
+   still in the history and restorable. Nothing is destroyed, only de-selected.
+3. **When they disagree and neither can be dated, keep both.** An extra construct is a nuisance;
+   a silently discarded one is a disaster.
+
+**Deletions are the part file sync usually gets wrong.** Their copy still holds what I deleted,
+so a union puts it straight back and it can never be got rid of. A removal is a dated event
+(`History::removed_at`), so it is compared like any other: the construct goes if the removal is
+newer than the copy, and stays if somebody edited it since. A removal only beats a copy it can be
+*shown* to postdate — an undatable copy is kept, because a wrong keep costs a second deletion and
+a wrong delete costs work nobody can see has gone.
+
+**The merge records nothing of its own.** "Imported from the team file" would be written by each
+side, union into near-duplicates, and grow the history a page every time anybody synced. Only
+things people do are events.
+
+### Two things only a generated test was going to find
+
+- **Keeping both cascaded.** Naming the spare copy by counting asks the library what is already
+  in it, so each sync made a copy of the last copy and two machines chased each other through
+  `pUC19_2_2_2`, `pUC19_2_2_3` for ever. `conflict_name` derives the name from the construct's
+  contents instead, with its own LOCUS line left out of the hash — renaming the copy must not
+  change the name it would be renamed to, or the second sync renames it again.
+- **The generator never reached the hard branch.** Every save it made was dated, so "keep both"
+  had not once fired and the test was passing for no reason. It now also reads constructs in
+  without recording them ("Add a file…"), which is the one path that produces an undatable copy,
+  and the test asserts that each branch was provoked before it asserts anything else.
+
+The property is asserted directly: four people, forty random operations, 59 seeds, then everybody
+syncs with everybody and all four files must be **byte-identical** — and one more sync must be
+silent, since a sync that keeps finding news in an untouched library is an endless loop on a
+watched folder. `merge` leaves the library in **name order** for the same reason: a shared order
+is worth more than a personal one when the question is "are we in step?", and nothing in Ori lets
+a person arrange a library by hand anyway.
+
+### In the app
+
+`team_sync` and `team_export` (`ori-team.gb`), on the History view. A team file dropped on the
+Constructs tab's "Add a file…" is routed to the sync rather than added record by record
+(`data_is_a_team_file` sniffs the text, not the filename): adding it would ignore the history
+that says which copy is newer and would quietly resurrect everything the other person deleted.
 
 ## Writing .dna
 
@@ -957,6 +1021,10 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **A sample is not a guarantee of annotations.** `samples/pUC19.gb` carries nothing but
+  `source`, so it renders a perfectly correct map with no features on it. A browser check that
+  waits for `path.feature` on that page times out with nothing wrong and nothing in the console;
+  wait for `.seqinfo` instead. `pBR322.gb` is the annotated one.
 - **Hot-reloaded rsx is not in the built app.** `dx serve` patches the *running* page over its
   websocket, but a Playwright run navigates to a fresh page and is served the last full **build**.
   So an rsx-only change — a reworded lede, a new class — appears simply not to have happened, and
