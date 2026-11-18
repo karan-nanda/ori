@@ -1459,9 +1459,32 @@ base 1 is. While any DNA is visible it does nothing, so the zoomed-out view and 
 are untouched; and because the anchor afterwards sits on the ring, further scrolling magnifies
 that part rather than drifting again.
 
+**And you can drag the molecule itself.** A plain drag on the DNA selects, which is the point of
+it — but zoomed in the molecule fills the card and there is no empty space left to take hold of, so
+dragging appeared to do nothing at all except make selections. **Alt-drag and middle-drag now pan
+from anywhere**, the DNA included (`force_pan` in the mousedown handler; the middle button's
+press is `prevent_default`ed, or Windows starts its autoscroll). The hint under the map says so.
+
+The clamp has two manners, because a gesture that is stopped and one that is re-aimed want
+different things (`Keep`):
+
+- **`Keep::Edge`, for panning:** the smallest move that keeps the DNA in view, so a drag runs
+  into a wall and stays under the pointer. The first version of this re-centred the view on the
+  band instead — a teleport mid-drag, which is exactly what "doesn't drag well" feels like.
+- **`Keep::Onto`, for zooming:** put the view on the nearest piece of the molecule, since the
+  alternative is magnifying empty space.
+
+**A wall needs a margin.** Stopping the moment the box *touches* the DNA left a sliver too thin to
+see: the pan check came back with the molecule technically in view and nothing on screen. A
+correction now brings 60 map units of it properly inside, while the test for "already fine" stays
+a plain touch, so the view is never nudged twice.
+
 `drive.py` zooms eight notches at the centre of each view and then pans hard to a corner, and
 checks from the drawing's own boxes that some backbone, feature, site or tick is still inside the
-map — a blank map is perfectly valid markup, so counting elements proves nothing.
+map — a blank map is perfectly valid markup, so counting elements proves nothing. It also drags
+the molecule by a feature arc three ways (plain, Alt, middle), and checks that a long drag moves
+in even steps — a teleport shows up as one step far bigger than the rest — and stops short of the
+distance asked for.
 
 ## Gotchas
 

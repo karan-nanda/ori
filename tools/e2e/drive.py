@@ -117,6 +117,63 @@ async def main():
                 **await pg.evaluate(VISIBLE_DNA),
             }
             await pg.screenshot(path=f"{OUT}/7-zoomed-{which}.png")
+        # Dragging the molecule itself. A plain drag on the DNA selects (that
+        # is the point of it), but zoomed in there is no empty space left to
+        # grab, so Alt-drag and middle-drag pan from anywhere. The steps must
+        # stay even all the way to the edge: the clamp is a wall, not a jump.
+        async def pan_now():
+            return await pg.evaluate("""() => {
+                const g = document.querySelector('svg.map g[style*="transform"]');
+                const m = /translate\\(([-\\d.]+)px, ([-\\d.]+)px\\)/.exec(g.style.transform);
+                return m ? [+m[1], +m[2]] : null; }""")
+
+        async def drag_map(x, y, dx, steps=12, button="left", alt=False):
+            before = await pan_now()
+            await pg.mouse.move(x, y)
+            if alt:
+                await pg.keyboard.down("Alt")
+            await pg.mouse.down(button=button)
+            per, prev = [], before
+            for i in range(1, steps + 1):
+                await pg.mouse.move(x + dx * i / steps, y)
+                await pg.wait_for_timeout(30)
+                now = await pan_now()
+                per.append(round(now[0] - prev[0], 1))
+                prev = now
+            await pg.mouse.up(button=button)
+            if alt:
+                await pg.keyboard.up("Alt")
+            await pg.wait_for_timeout(150)
+            return round((await pan_now())[0] - before[0], 1), per
+
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(300)
+        feat = pg.locator("svg.map path.feature").first
+        fp = await feat.evaluate(ON_PATH)
+        drag_checks = {}
+        moved, _ = await drag_map(fp["x"], fp["y"], -180)
+        drag_checks["plain_drag_selects_not_pans"] = moved == 0 and await pg.locator("svg.map .wedge").count() > 0
+        await pg.keyboard.press("Escape")
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(250)
+        moved, _ = await drag_map(fp["x"], fp["y"], -180, alt=True)
+        drag_checks["alt_drag_pans_the_molecule"] = moved < -50
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(250)
+        moved, _ = await drag_map(fp["x"], fp["y"], -180, button="middle")
+        drag_checks["middle_drag_pans_the_molecule"] = moved < -50
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(250)
+        total, per = await drag_map(fp["x"], fp["y"], -1100, steps=36, alt=True)
+        moving = [abs(v) for v in per if abs(v) > 0.5]
+        typical = sum(moving) / len(moving) if moving else 0
+        # Every step is the size of the mouse step, or zero once it stops:
+        # a teleport would show up as one step far bigger than the rest.
+        drag_checks["drag_never_jumps"] = max(abs(v) for v in per) <= typical * 1.5 + 1
+        drag_checks["drag_stops_at_the_edge"] = abs(total) < 1100 and abs(per[-1]) < 1
+        await pg.screenshot(path=f"{OUT}/8-dragged-to-edge.png")
+        deep_zoom["drag"] = drag_checks
+
         # And panning far away can't throw the molecule off either.
         box = await pg.locator("svg.map").bounding_box()
         await pg.mouse.move(box["x"] + 30, box["y"] + 30)
@@ -128,7 +185,7 @@ async def main():
         # The invariant, stated: whatever you do with the wheel or the mouse,
         # some of the molecule is still on screen.
         deep_zoom["dna_always_on_screen"] = all(
-            v["visible"] > 0 for v in deep_zoom.values() if isinstance(v, dict))
+            v["visible"] > 0 for v in deep_zoom.values() if isinstance(v, dict) and "visible" in v)
         await pg.locator(".zoom-controls button.view-toggle").click()  # back to the ring
         await pg.wait_for_timeout(500)
 
