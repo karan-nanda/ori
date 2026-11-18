@@ -1482,6 +1482,13 @@ map — a blank map is perfectly valid markup, so counting elements proves nothi
   `source`, so it renders a perfectly correct map with no features on it. A browser check that
   waits for `path.feature` on that page times out with nothing wrong and nothing in the console;
   wait for `.seqinfo` instead. `pBR322.gb` is the annotated one.
+- **Don't launch the app with `cmd /c start`.** `start` hands the new process a show-window
+  flag taken from the console it inherits, and from a non-interactive shell that came out as
+  *maximised*: the window opened at 2576x1408 instead of 1440x900, which looked like
+  `fit_window` misjudging the screen. It wasn't — run the exe directly (`nohup ./ori-plasmid.exe &`)
+  and it opens at 1456x939 (1440x900 plus its frame). The machine has three monitors, two of them
+  portrait (1080x1920, 480x1280), so that was the obvious suspect; `current_monitor()` reported the
+  2560x1440 primary and `screen_holds_window` returned true, which is what ruled it out.
 - **A stale `ori-plasmid.exe` will answer for a new one.** WebView2's debugging port belongs to
   whichever process opened it first, so a desktop run that died before killing its app leaves
   the *next* run connecting to the old process — on the old data folder — while every file check
