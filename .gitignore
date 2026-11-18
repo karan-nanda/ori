@@ -5,3 +5,6 @@ __pycache__/
 # The protein model: ~55 MB, fetched by tools/fetch_protein_model.py, never committed.
 /ori-app/assets/protein/*
 !/ori-app/assets/protein/README.md
+
+# Built installers (tools/build_installer.py).
+/dist

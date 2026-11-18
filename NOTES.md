@@ -830,11 +830,14 @@ still there after an add.
 ### The installer
 
 ```sh
-cd ori-app
-DX_HOME="D:/RUST BIO/scratch/dx-home" dx bundle --platform desktop --release --package-types msi
-#   -> target/dx/ori-plasmid/bundle/windows/msi/OriPlasmid_0.1.0_x64.msi (the file's name is dx's)
-python ../tools/fetch_protein_model.py --check-shipped ../target/dx/ori-plasmid/bundle/windows/msi/_staging/assets/protein
+python tools/build_installer.py      # -> dist/Ori-<version>-x64.msi, and its .sha256
 ```
+
+It checks the protein model is fetched and pinned, runs `dx bundle --platform desktop --release
+--package-types msi` (with `DX_HOME` on D:), holds what the MSI carries to the model's pins
+(`fetch_protein_model.py --check-shipped`), and copies the result to `dist/` under the product's
+name — dx names its own output after the program file (`OriPlasmid_0.1.0_x64.msi`). `dist/` is
+git-ignored.
 
 **MSI**, because biotech and pharma IT deploy through Intune/SCCM, which expect one. Settings are
 in `Dioxus.toml` under `[bundle]`. What it installs, read out of its tables (`msilib`, read-only):
