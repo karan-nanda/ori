@@ -492,6 +492,23 @@ impl History {
         });
     }
 
+    /// Fill in the time on revisions recorded since `from` that have none.
+    ///
+    /// The browser's clock is only reachable asynchronously, and waiting for
+    /// it before recording would let two quick changes land out of order.
+    /// So a revision is recorded the moment it happens, with no time, and
+    /// stamped a tick later. `from` is where the caller started, which is
+    /// what keeps the stamp off revisions that are legitimately undated —
+    /// a history file from elsewhere may say nothing about when, and
+    /// stamping those with the time they were *read* would be a lie.
+    pub fn stamp_from(&mut self, from: usize, at: &str) {
+        for r in self.revisions.iter_mut().skip(from) {
+            if r.at.is_empty() {
+                r.at = field(at);
+            }
+        }
+    }
+
     /// Keep at most `max` revisions, dropping the oldest first — but never
     /// the newest revision of any construct.
     ///
@@ -745,6 +762,18 @@ mod tests {
         assert!(!h.record("kim", "2026-11-17T09:01:00Z", Verb::Edited, &p));
         assert_eq!(h.len(), 1);
         assert!(h.revisions()[0].note.is_empty(), "the first revision has nothing to compare against");
+    }
+
+    #[test]
+    fn a_revision_recorded_before_the_clock_answered_gets_stamped_afterwards() {
+        let mut h = History::new();
+        // Something read in from elsewhere, genuinely undated.
+        h.record("", "", Verb::Imported, &plasmid("from_a_colleague", "ACGT"));
+        let from = h.len();
+        h.record("kim", "", Verb::Added, &plasmid("mine", "ACGT"));
+        h.stamp_from(from, "2026-11-17T09:00:00Z");
+        assert_eq!(h.latest("mine").unwrap().at, "2026-11-17T09:00:00Z");
+        assert_eq!(h.latest("from_a_colleague").unwrap().at, "", "an undated revision is not given a time it never had");
     }
 
     #[test]

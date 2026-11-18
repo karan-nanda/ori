@@ -12,6 +12,7 @@ use ori_core::dna::Host;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
 use ori_core::find::{self, Match};
+use ori_core::history::{History, Verb};
 use ori_core::library::{Added, Library};
 use ori_core::orf::{self, Orf};
 use ori_core::plasmid::{Format, Plasmid, Strand};
@@ -156,6 +157,17 @@ pub struct Ori {
     /// False until the stored library has been read back, so an empty library
     /// on the first frame is never written over a full one on disk.
     pub library_ready: Signal<bool>,
+    /// What happened to the constructs in the library, and who says they did
+    /// it. Kept beside the library rather than inside it because the library
+    /// is a file other tools read and the history is a separate one.
+    pub history: Signal<History>,
+    /// The same guard as `library_ready`, for the same reason, and separate
+    /// because the two files are stored and can fail independently.
+    pub history_ready: Signal<bool>,
+    /// The name that goes on a revision. Typed by the user and verified by
+    /// nobody — with no server there is nobody to verify it against. It is a
+    /// label that tells a colleague who to go and ask.
+    pub author: Signal<String>,
     pub error: Signal<Option<String>>,
     /// Bumped on every load (not on edits): keys the map so edits keep zoom.
     pub doc: Signal<u64>,
@@ -180,6 +192,16 @@ pub struct Ori {
 /// Shortest motif worth searching for: below this nearly every sequence
 /// matches, so the hit list says nothing. Protein is lower because three
 /// residues already pin nine bases.
+/// How many revisions this browser keeps.
+///
+/// A whole plasmid per revision is a few kilobytes, and browser storage is
+/// a handful of megabytes shared with everything else, so this cannot grow
+/// without end. `History::trim` drops the oldest detail first and never the
+/// last copy of a construct, so the limit costs resolution rather than
+/// safety — and the history file a team keeps on their drive has no limit
+/// at all.
+pub const HISTORY_LIMIT: usize = 200;
+
 pub const MIN_FIND_DNA: usize = 4;
 pub const MIN_FIND_AA: usize = 3;
 
@@ -515,7 +537,40 @@ impl Ori {
                 format!("The library already has a different {asked}, so this went in as {used}")
             }
         };
+        // The snapshot is taken from the library rather than from the screen:
+        // `add` may have given it a different name, and the history has to
+        // record what the library actually holds.
+        let stored = self.library.peek().get(outcome.name()).cloned();
+        if let Some(stored) = stored {
+            let verb = if matches!(outcome, Added::AlreadyThere(_)) { Verb::Edited } else { Verb::Added };
+            self.record_revision(|h, who| h.record(who, "", verb, &stored));
+        }
         self.persist_library();
+        self.notice.set(Some(msg));
+    }
+
+    /// Save the construct on screen *over* the one of that name in the
+    /// library.
+    ///
+    /// `library_add` deliberately never overwrites, because in a shared
+    /// library the thing already there may be a colleague's. But a person
+    /// editing their own construct has to be able to save it, and without
+    /// this the only route was to remove and re-add, which reads as a
+    /// deletion in the history and loses the thread. So overwriting is a
+    /// separate, explicitly-asked-for action — and what makes it safe to
+    /// offer at all is that the version it replaces is kept as a revision.
+    pub fn library_update(mut self) {
+        let Some(p) = self.plasmid.peek().clone() else { return };
+        let p = (*p).clone();
+        let name = p.name.clone();
+        let replaced = self.library.write().replace(&name, p.clone());
+        self.record_revision(move |h, who| h.record(who, "", Verb::Edited, &p));
+        self.persist_library();
+        let msg = if replaced {
+            format!("Updated {name} in the library · the version before this is in History")
+        } else {
+            format!("Saved {name} to the library")
+        };
         self.notice.set(Some(msg));
     }
 
@@ -531,16 +586,152 @@ impl Ori {
     /// Take a construct out of the library. Nothing else is touched: if it is
     /// the one on screen, it stays on screen.
     pub fn library_remove(mut self, name: &str) {
-        if self.library.write().remove(name).is_some() {
+        let gone = self.library.write().remove(name);
+        if let Some(gone) = gone {
+            // Recorded with what it was, which is the whole reason a removal
+            // is survivable: `history_restore` hands this snapshot back.
+            self.record_revision(move |h, who| {
+                h.record_removal(who, "", &gone);
+                true
+            });
             self.persist_library();
-            self.notice.set(Some(format!("Removed {name} from the library")));
+            self.notice.set(Some(format!("Removed {name} from the library · you can put it back from History")));
+        }
+    }
+
+    /// Put a construct back as it was at some earlier revision.
+    ///
+    /// It goes back into the library *and* onto the screen, because somebody
+    /// restoring something wants to look at it, and because leaving the
+    /// edited version on screen over a restored library entry is the kind of
+    /// quiet disagreement that gets one of them saved over the other.
+    pub fn history_restore(mut self, index: usize) {
+        let Some(rev) = self.history.peek().revisions().get(index).cloned() else { return };
+        let p = rev.restore();
+        let (name, n) = (p.name.clone(), p.len());
+        let replaced = self.library.write().replace(&name, p.clone());
+        let snapshot = p.clone();
+        self.record_revision(move |h, who| h.record(who, "", Verb::Restored, &snapshot));
+        self.persist_library();
+        self.open(p, false, None);
+        let what = if replaced { "over the one in the library" } else { "into the library" };
+        self.notice.set(Some(format!("Restored {name} {what} · {n} bp, as it was {}", rev.day())));
+    }
+
+    /// Record a revision, then stamp it with the browser's clock and save.
+    ///
+    /// The closure runs now and returns whether it wrote anything; the time
+    /// is filled in a tick later, because the clock is only reachable through
+    /// an `eval` and waiting for it would let two quick changes be recorded
+    /// out of order. See `History::stamp_from`.
+    fn record_revision(mut self, f: impl FnOnce(&mut History, &str) -> bool) {
+        let who = self.author.peek().clone();
+        let from = self.history.peek().len();
+        if !f(&mut self.history.write(), &who) {
+            return;
+        }
+        spawn(async move {
+            let at = document::eval("return new Date().toISOString()").join::<String>().await.unwrap_or_default();
+            {
+                let mut h = self.history.write();
+                h.stamp_from(from, &at);
+                // Bounded so that a browser's storage cannot be filled by a
+                // long afternoon's work. `trim` drops detail, never the last
+                // copy of anything — see its doc comment.
+                h.trim(HISTORY_LIMIT);
+            }
+            self.persist_history();
+        });
+    }
+
+    /// Write the history to this browser's storage. The same contract as
+    /// `persist_library`, and deliberately a separate key and a separate
+    /// readiness flag: one of the two failing must not silence the other.
+    pub fn persist_history(mut self) {
+        if !*self.history_ready.peek() {
+            return;
+        }
+        let text = self.history.peek().to_genbank();
+        let mut ev = document::eval(
+            r#"
+            const text = await dioxus.recv();
+            try {
+                if (text === "") localStorage.removeItem("ori.history.v1");
+                else localStorage.setItem("ori.history.v1", text);
+                dioxus.send("");
+            } catch (e) {
+                dioxus.send(String(e && e.name ? e.name : e));
+            }
+            "#,
+        );
+        let _ = ev.send(text);
+        spawn(async move {
+            if let Ok(err) = ev.recv::<String>().await
+                && !err.is_empty()
+            {
+                // Said once and plainly: the usual cause is a full quota,
+                // and the answer is to export rather than to keep working
+                // and hope.
+                self.error.set(Some(format!(
+                    "The history couldn't be saved in this browser ({err}). Export it from the Library tab, or trim it, before closing the tab."
+                )));
+            }
+        });
+    }
+
+    /// Remember who is working, for the revisions from here on.
+    pub fn set_author(mut self, who: &str) {
+        self.author.set(who.trim().to_string());
+        let who = who.trim().to_string();
+        spawn(async move {
+            let mut ev = document::eval(
+                r#"
+                const who = await dioxus.recv();
+                try { if (who === "") localStorage.removeItem("ori.author.v1"); else localStorage.setItem("ori.author.v1", who); } catch (e) {}
+                dioxus.send("");
+                "#,
+            );
+            let _ = ev.send(who);
+            let _ = ev.recv::<String>().await;
+        });
+    }
+
+    /// Download the history as one multi-record GenBank file.
+    pub fn history_export(mut self) {
+        let h = self.history.peek();
+        if h.is_empty() {
+            return;
+        }
+        let (n, text) = (h.len(), h.to_genbank());
+        drop(h);
+        download("ori-history.gb", &text);
+        self.notice.set(Some(format!("Downloaded ori-history.gb · {n} revision(s)")));
+    }
+
+    /// Fold somebody else's history file into this one.
+    ///
+    /// By union, because two people working from one shared drive each hold
+    /// revisions the other does not and neither copy is authoritative.
+    pub fn history_merge(mut self, data: &[u8], name: &str) {
+        match History::from_file(data, name) {
+            Ok(other) => {
+                let fresh = self.history.write().merge(other);
+                self.history.write().trim(HISTORY_LIMIT);
+                self.persist_history();
+                self.notice.set(Some(format!("Read {name}: {fresh} revision(s) this browser didn't have")));
+            }
+            Err(e) => self.error.set(Some(format!("Couldn't read {name} as a history: {e}"))),
         }
     }
 
     /// Add every construct in a file to the library, which is how a team
     /// library made elsewhere gets picked up.
     pub fn library_merge(mut self, data: &[u8], name: &str) {
-        match self.library.write().merge_file(data, name) {
+        // Bound rather than matched in place: the arms need to read the
+        // library back to snapshot what went in, and a `match` on
+        // `self.library.write()` holds the borrow for the whole statement.
+        let merged = self.library.write().merge_file(data, name);
+        match merged {
             Ok(outcomes) => {
                 let new = outcomes.iter().filter(|o| matches!(o, Added::New(_))).count();
                 let known = outcomes.iter().filter(|o| matches!(o, Added::AlreadyThere(_))).count();
@@ -552,6 +743,20 @@ impl Ori {
                 if renamed > 0 {
                     msg += &format!(", {renamed} renamed to avoid overwriting");
                 }
+                // Every construct that actually went in gets a revision, so
+                // that "where did this come from?" has an answer later. The
+                // ones already here unchanged do not: `record` ignores them
+                // anyway, and a file re-read twice should not grow the
+                // history by a page.
+                let names: Vec<String> = outcomes.iter().map(|o| o.name().to_string()).collect();
+                let added: Vec<Plasmid> = names.iter().filter_map(|n| self.library.peek().get(n).cloned()).collect();
+                self.record_revision(move |h, who| {
+                    let mut any = false;
+                    for p in &added {
+                        any |= h.record(who, "", Verb::Imported, p);
+                    }
+                    any
+                });
                 self.notice.set(Some(msg));
             }
             Err(e) => {
@@ -844,6 +1049,9 @@ fn App() -> Element {
         saved_primers: Signal::new(vec![]),
         library: Signal::new(Library::new()),
         library_ready: Signal::new(false),
+        history: Signal::new(History::new()),
+        history_ready: Signal::new(false),
+        author: Signal::new(String::new()),
         linear_view: Signal::new(false),
         error: Signal::new(None),
         doc: Signal::new(0),
@@ -931,6 +1139,69 @@ fn App() -> Element {
             }
         }
         ori.library_ready.set(true);
+    });
+
+    // The history, read on the same terms as the library: the flag that
+    // permits writing goes up only when the stored copy has been read back,
+    // and a failed read leaves it down for good rather than letting an empty
+    // history be saved over the only record of what happened.
+    use_future(move || async move {
+        let stored = document::eval(
+            r#"
+            try {
+                const v = localStorage.getItem("ori.history.v1");
+                const who = localStorage.getItem("ori.author.v1") || "";
+                return "ok:" + who + "\u0000" + (v === null ? "" : v);
+            } catch (e) {
+                return "err:" + String(e && e.name ? e.name : e);
+            }
+            "#,
+        )
+        .join::<String>()
+        .await
+        .unwrap_or_default();
+        let mut ori = ori;
+
+        let Some(rest) = stored.strip_prefix("ok:") else {
+            let why = stored.strip_prefix("err:").unwrap_or("no answer from the browser");
+            ori.error.set(Some(format!(
+                "This browser's stored history couldn't be read ({why}). Changes from here on won't be recorded; the library itself is unaffected."
+            )));
+            return;
+        };
+        // The author's name and the history come back in one read, separated
+        // by a NUL — a round trip each would be two chances to fail.
+        let (who, text) = rest.split_once('\u{0}').unwrap_or(("", rest));
+        if !who.is_empty() {
+            ori.author.set(who.to_string());
+        }
+
+        if !text.trim().is_empty() {
+            match History::from_file(text.as_bytes(), "history") {
+                Ok(stored) => {
+                    // Anything recorded in the moment before this landed is
+                    // merged in rather than replaced, the same race the
+                    // library has. `merge` is a union, so neither side loses.
+                    let pending = ori.history.peek().clone();
+                    let raced = !pending.is_empty();
+                    let mut h = stored;
+                    h.merge(pending);
+                    ori.history.set(h);
+                    if raced {
+                        ori.history_ready.set(true);
+                        ori.persist_history();
+                        return;
+                    }
+                }
+                Err(e) => {
+                    ori.error.set(Some(format!(
+                        "The history stored in this browser couldn't be read ({e}), so it has been left exactly as it is and nothing here will overwrite it."
+                    )));
+                    return;
+                }
+            }
+        }
+        ori.history_ready.set(true);
     });
 
     // Shareable demo links: ?sample=puc19 or ?sample=pbr322

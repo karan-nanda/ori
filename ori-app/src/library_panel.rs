@@ -17,12 +17,26 @@ use ori_core::library::STRICT_LOCUS_NAME;
 
 use crate::use_ori;
 
+/// Which half of the tab is showing: what the library holds, or how it got
+/// that way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    Constructs,
+    History,
+}
+
 #[component]
 pub fn LibraryPanel() -> Element {
     // Every hook first: this panel renders with no plasmid open, so an early
     // return above a hook would change the hook order (see NOTES.md).
     let ori = use_ori();
     let mut query = use_signal(String::new);
+    // Local, like the search box: which of the two lists you are looking at
+    // is about looking, not about the library, so it is not worth keeping
+    // across a tab switch.
+    let mut view = use_signal(|| View::Constructs);
+
+    let revisions = ori.history.read().len();
 
     let lib = ori.library.read();
     let q = query.read().clone();
@@ -33,9 +47,53 @@ pub fn LibraryPanel() -> Element {
 
     let open_name = ori.plasmid.read().as_ref().map(|p| p.name.clone());
     let here = open_name.clone();
+    // Whether the construct on screen is a changed version of one the
+    // library already holds — which is what decides between offering to add
+    // it and offering to update it.
+    let differs = match (ori.plasmid.read().as_ref(), open_name.as_deref()) {
+        (Some(p), Some(name)) => ori.library.read().get(name).is_some_and(|stored| stored != &**p),
+        _ => false,
+    };
+
+    // Revisions newest first, which is the order somebody reads a history
+    // in, paired with the index `history_restore` wants. The search box
+    // filters both lists, since a person looking for one construct wants
+    // the same word to work in either.
+    let hist = ori.history.read();
+    let needle = q.trim().to_ascii_lowercase();
+    let timeline: Vec<(usize, ori_core::history::Revision)> = hist
+        .revisions()
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, r)| needle.is_empty() || r.construct.to_ascii_lowercase().contains(&needle))
+        .map(|(i, r)| (i, r.clone()))
+        .collect();
+    drop(hist);
+    let author = ori.author.read().clone();
 
     rsx! {
         div { class: "library",
+            // Two lists behind one tab, rather than an eighth tab: the tab
+            // bar already only just fits the pane (see NOTES.md), and what
+            // the library holds and how it got that way belong together.
+            div { class: "view-switch",
+                button {
+                    class: if view() == View::Constructs { "active" } else { "" },
+                    onclick: move |_| view.set(View::Constructs),
+                    "Constructs ({total})"
+                }
+                button {
+                    class: if view() == View::History { "active" } else { "" },
+                    onclick: move |_| view.set(View::History),
+                    "History ({revisions})"
+                }
+            }
+
+            if view() == View::History {
+                HistoryView { timeline, author, revisions }
+            } else {
+
             if total == 0 {
                 p { class: "lede",
                     "Nothing here yet. The library is this browser's own set of constructs — "
@@ -50,10 +108,31 @@ pub fn LibraryPanel() -> Element {
 
             div { class: "panel-controls",
                 if here.is_some() {
-                    button {
-                        class: "primary",
-                        onclick: move |_| ori.library_add(),
-                        "Add the one on screen"
+                    // When the library already holds a *different* construct
+                    // under this name, "add" would put it in beside the old
+                    // one rather than over it. That is the right default —
+                    // the one already there may be a colleague's — but a
+                    // person editing their own construct needs to say
+                    // "update", and the history is what makes saying it safe.
+                    if differs {
+                        button {
+                            class: "primary",
+                            title: "Replace the one in the library. The version it replaces stays in History.",
+                            onclick: move |_| ori.library_update(),
+                            "Update it in the library"
+                        }
+                        button {
+                            class: "ghost",
+                            title: "Keep both: this goes in under a free name",
+                            onclick: move |_| ori.library_add(),
+                            "Add as a copy"
+                        }
+                    } else {
+                        button {
+                            class: "primary",
+                            onclick: move |_| ori.library_add(),
+                            "Add the one on screen"
+                        }
                     }
                 }
                 label { class: "button library-import",
@@ -164,9 +243,124 @@ pub fn LibraryPanel() -> Element {
                 }
             }
 
+            }
+
             p { class: "footnote",
                 "The library is kept in this browser, on this machine — nothing is uploaded. "
                 "Export it to share it, or to keep a copy somewhere that gets backed up."
+            }
+        }
+    }
+}
+
+/// What happened to the library, newest first.
+///
+/// A list of blocks rather than a table. A table wants a column for the
+/// change, and the change is a sentence; in a pane that is 450px wide and
+/// clips rather than scrolls, that column either wraps into nonsense or
+/// pushes the leftmost one off the edge — which is exactly how the first
+/// version of the construct table went wrong.
+#[component]
+fn HistoryView(timeline: Vec<(usize, ori_core::history::Revision)>, author: String, revisions: usize) -> Element {
+    let ori = use_ori();
+
+    rsx! {
+        div { class: "history",
+            div { class: "panel-controls",
+                label { class: "who",
+                    "You are"
+                    input {
+                        class: "small",
+                        r#type: "text",
+                        placeholder: "your name",
+                        value: "{author}",
+                        // Typing updates the name that goes on the next
+                        // revision; leaving the field is when it is written
+                        // to storage, so a name is not saved letter by
+                        // letter as it is typed.
+                        oninput: move |e| ori.author.clone().set(e.value()),
+                        onchange: move |e| ori.set_author(&e.value()),
+                    }
+                }
+                label { class: "button history-import",
+                    "Add a history…"
+                    input {
+                        r#type: "file",
+                        accept: ".gb,.gbk,.genbank,.gbff",
+                        style: "display:none",
+                        onchange: move |e| {
+                            let files = e.files();
+                            spawn(async move {
+                                for f in files {
+                                    match f.read_bytes().await {
+                                        Ok(b) => ori.history_merge(&b, &f.name()),
+                                        Err(err) => ori.error.clone().set(Some(format!("{err}"))),
+                                    }
+                                }
+                            });
+                        },
+                    }
+                }
+                button {
+                    class: "ghost",
+                    disabled: revisions == 0,
+                    title: "One GenBank file holding every revision — a colleague's copy merges into yours, and neither loses anything",
+                    onclick: move |_| ori.history_export(),
+                    "Export history"
+                }
+            }
+
+            if revisions == 0 {
+                p { class: "lede",
+                    "Nothing recorded yet. Adding a construct to the library, updating it after "
+                    "an edit, or taking one out, each leaves a revision here — with whatever "
+                    "changed written out, and a way to put it back."
+                }
+            } else if timeline.is_empty() {
+                p { class: "muted", "No revision touches a construct by that name." }
+            }
+
+            div { class: "history-list",
+                for (index , r) in timeline {
+                    {
+                    // A revision read from a file may say nothing about
+                    // when it happened, and "undated" is the honest word
+                    // for that — better than a blank cell or a made-up time.
+                    let when = if r.day().is_empty() { "undated".to_string() } else { r.day().to_string() };
+                    rsx! {
+                    div {
+                        key: "{index}",
+                        class: if r.verb.is_removal() { "rev gone" } else { "rev" },
+                        div { class: "rev-head",
+                            span { class: "rev-name", title: "{r.construct}", "{r.construct}" }
+                            span { class: "rev-when", "{when}" }
+                            button {
+                                class: "ghost",
+                                title: "Put {r.construct} back exactly as it was at this revision, in the library and on screen",
+                                onclick: move |_| ori.history_restore(index),
+                                "Restore"
+                            }
+                        }
+                        p { class: "rev-what",
+                            span { class: "verb", "{r.verb.as_str()}" }
+                            " by {r.who_or_unknown()}"
+                            // Empty for a first revision, which has nothing
+                            // to compare against, and for a removal, which
+                            // the verb already explains.
+                            if !r.note.is_empty() {
+                                " · {r.summary()}"
+                            }
+                        }
+                    }
+                    }
+                    }
+                }
+            }
+
+            p { class: "footnote",
+                "A revision is recorded when the library changes, not as you edit — update a "
+                "construct in the library to record what you have done to it. The name above "
+                "is a label, not a login: Ori has no server to check it against."
             }
         }
     }

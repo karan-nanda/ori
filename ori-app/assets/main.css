@@ -499,3 +499,37 @@ table.list td.mono { overflow-wrap: anywhere; white-space: normal; font-family: 
 .library-list td.remove button { padding: 2px 7px; }
 .library-search { flex: 1; min-width: 150px; }
 .library .footnote { margin-top: 12px; }
+
+/* --- history --- */
+/* Two lists behind one tab rather than an eighth tab, which would not fit
+   the tab bar (see NOTES.md). */
+.view-switch { display: flex; gap: 0; margin: 2px 0 4px; }
+.view-switch button { background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 6px 12px 7px; font-size: 13.5px; cursor: pointer; }
+.view-switch button:hover { color: var(--text); }
+.view-switch button.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* A revision is a block, not a table row. The change is a sentence, and a
+   sentence in a column either wraps into nonsense or pushes the pane's
+   leftmost column off the edge — the way the construct table first did. */
+.history-list { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.rev { border-left: 2px solid var(--border); padding: 7px 0 7px 10px; }
+.rev:hover { border-left-color: var(--accent); background: var(--accent-soft); }
+/* A removal is the revision somebody comes back for, so it is the one that
+   looks different in a long list. */
+.rev.gone { border-left-color: var(--warn); }
+.rev-head { display: flex; align-items: baseline; gap: 8px; }
+.rev-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.rev-when { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* Pushed to the right edge and quiet: restoring is rare, and a bright
+   column of buttons reads as a column of work waiting to be done. Quiet,
+   not hidden — undoing a mistake is the whole point of this list, and a
+   control that only appears on hover is one a hurried person never finds. */
+.rev-head button { margin-left: auto; padding: 1px 8px; font-size: 12px; opacity: .5; }
+.rev:hover .rev-head button, .rev-head button:focus-visible { opacity: 1; }
+.rev-what { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin: 2px 0 0; }
+.rev-what .verb { color: var(--text); }
+.rev.gone .rev-what .verb { color: var(--warn); }
+.history .who { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+.history .who input { width: 11ch; }
+.history .footnote { margin-top: 14px; }

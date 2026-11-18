@@ -118,7 +118,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 161 pass
+- `cargo test -p ori-core`: 177 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -140,10 +140,11 @@ roughly in the order it decides a trial:
 - **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
   say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
   implicit in the architecture, and worth a self-hostable or fully offline build.
-- **Team features**: the library is **the first half of this** — a set of constructs that is
-  kept, searched, and shared as one file (see "The library" below). What is still missing is
-  everything about *more than one person*: versioning, who changed what, and some way for two
-  people to work on one library without passing a file back and forth. The file is a deliberate
+- **Team features**: the library and the history are **the first two thirds of this** — a set of constructs that is
+  kept, searched, and shared as one file (see "The library" below). Versioning and who-changed-what now exist
+  (see "Version history" below). What is still missing is the rest of *more than one person*:
+  some way for two people to work on one library without passing a file back and forth, and the
+  things a buyer asks for rather than a user — SSO, and an answer to a security questionnaire. The file is a deliberate
   floor under that, not a placeholder: it means a team can already share through the drive or
   repo they back up, with no server and no account, and so no sequence leaving the building.
 - **An audit trail**: which construct changed, by whom, when. Regulated teams buy on it.
@@ -266,6 +267,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive21.py` | the walk on both strands, primers already in hand, and that a linear set stays small |
 | `drive22.py` | `.dna` export: the real button, the bytes, the primer sites, and Biopython reading them back |
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
+| `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 
 `mkdna.py` beside them builds a SnapGene file, so `drive6.py` and `drive7.py` need no network.
 `mkstuck.py` builds `drive10.py`'s fixture: pBR322 with one extra overlapping reading frame
@@ -521,6 +523,79 @@ Two things guard it, and both were bugs first:
   library sitting in front of the user — who is told, and told to export.
 - Anything added in the moment *before* the stored library lands is merged into it rather than
   replaced by it, since `add` can't lose either side.
+
+## Version history
+
+The library says what the team has; the history says how it got that way, and lets somebody put
+back a construct that was edited or deleted by mistake. `ori-core/src/history.rs`.
+
+**A revision keeps the whole construct, not a patch.** Patches are smaller, but a chain of
+patches is only as good as its weakest link, and the one moment this feature has to work is the
+moment somebody has already lost something. A snapshot restores on its own even if every other
+revision in the file is corrupt. `History::trim` is what keeps the total bounded, and it will
+drop detail but **never the last revision of any construct** — a construct removed months ago is
+exactly the one somebody comes back for.
+
+**It is a file, for the same reasons the library is.** One multi-record GenBank file, one record
+per revision, `ori-history.gb`. The when, the who, the verb and what changed ride in the record's
+DEFINITION line as `ori-rev|at|who|verb|construct|note|description`, so somebody who opens it in
+SnapGene sees them written out rather than an unexplained pile of near-identical plasmids. A
+record *without* the tag is kept as an undated import rather than refused: losing a construct
+because it has no provenance would be the worst possible behaviour for a feature whose job is
+not losing things. Two copies merge by **union** (`History::merge`), since neither side of a
+shared drive is authoritative and union is the only answer that loses nothing.
+
+**"Who" is a name the user types and nobody verifies.** With no server there is nobody to verify
+it against. It is a label on a bench: it tells a colleague who to go and ask, and it is not
+evidence. The doc comments and the UI footnote both say so rather than letting a reader assume
+otherwise.
+
+### The English is the product
+
+"pUC19 changed" is worth nothing. `describe` exists to produce the line somebody reads and says
+"that was me, and it was wrong", and real data is what shaped it:
+
+- **Deleting six bases from pBR322 shifts thirty-nine downstream features**, and the first
+  version listed every one — forty-two lines, with the one real change invisible among them. A
+  feature carried along by an edit elsewhere has not been changed; the coordinates moved under
+  it. Those are counted, not named.
+- **Matching has to prefer the shift over the coincidence.** pBR322 has twelve `echinomycin`
+  sites, and after a six-base deletion one lands exactly where its neighbour used to be. Pairing
+  features by position first marries those two, leaves the real partners over, and reports a
+  move of twelve that nobody made. `rode_along` is tried before exact equality for that reason,
+  and the order is load-bearing.
+- **Length changes are never reported base by base.** Everything after an insertion is shifted,
+  so counting mismatched positions would call a one-base insertion a near-total rewrite.
+- Output is capped at eight lines, duplicate lines are dropped (a gene and its CDS share a label
+  and say the same thing), and it now reads:
+
+      4361 → 4355 bp (6 shorter)
+      tet 6 bp shorter
+      39 other feature(s) shifted with the edit, unchanged
+
+### In the app
+
+The Library tab holds two lists behind a `.view-switch`, not an eighth tab — the tab bar only
+just fits the pane already. A revision is a **block**, not a table row: the change is a sentence,
+and a sentence in a column either wraps into nonsense or pushes the leftmost column off the edge,
+the way the construct table first did.
+
+`ori.history.v1` and `ori.author.v1` in `localStorage`, with the same two guards as the library
+(`history_ready`, and a failed read that never raises it) and **separate flags**, so one of the
+two failing does not silence the other. Capped at `HISTORY_LIMIT` revisions.
+
+The browser's clock is only reachable through an `eval`, so a revision is recorded **now** with
+no time and stamped a tick later (`History::stamp_from`); waiting for the clock first would let
+two quick changes be recorded out of order. `stamp_from` takes a starting index so that
+revisions read from somebody else's file, which are legitimately undated, are not given the time
+they were read.
+
+**`add` never overwrites, so there was no way to save an edit.** Writing the browser check found
+this: an edited construct went in beside the old one as `name_2`, and the history could never
+show an edit at all. The panel now notices that the construct on screen is a changed version of
+one the library holds and splits the choice — "Update it in the library" (`library_update`,
+which overwrites on purpose) and "Add as a copy" (the old, never-overwriting behaviour). What
+makes offering the first one safe is that the version it replaces is kept as a revision.
 
 ## Writing .dna
 
@@ -882,6 +957,19 @@ is the house style of every generated dashboard, and it is what this was redesig
 
 ## Gotchas
 
+- **Hot-reloaded rsx is not in the built app.** `dx serve` patches the *running* page over its
+  websocket, but a Playwright run navigates to a fresh page and is served the last full **build**.
+  So an rsx-only change — a reworded lede, a new class — appears simply not to have happened, and
+  the driver reports the old string with no error anywhere. Restart `dx serve` (or press `r`)
+  before a browser check that depends on text you have just changed. The log says `Hotreloading:`
+  rather than `Build completed`, which is the tell.
+- **`Feature::label` is derived, not stored.** It is filled in from the `/label` qualifier when a
+  file is read (`plasmid::feature_label`) and is never written out on its own, so a `Feature`
+  built in code without that qualifier silently loses its name the first time it is saved. A
+  round-trip test is what caught it.
+- **A `match` on `self.x.write()` holds the borrow for the whole statement**, so no arm can read
+  `self` back. Bind the result first. `library_merge` needs to read the library back to snapshot
+  what went in, and this is why it does so in two steps.
 - **`document::eval(...).join()` reads the script's `return` value, not what `dioxus.send` sends.**
   The library's startup read used `dioxus.send`, so it came back as an empty string every time:
   the library looked empty after every reload, and the next change then saved that emptiness over

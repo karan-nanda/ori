@@ -93,7 +93,10 @@ async def main():
 
         # ---- a different construct under a name already taken ----------
         # Edit the sequence, keeping the name, then add: the one already in
-        # the library must not be overwritten.
+        # the library must not be overwritten. Once the open construct is a
+        # changed version of one the library holds, the panel splits the
+        # choice in two — "Update it in the library" overwrites on purpose
+        # (drive24), "Add as a copy" is this, the one that never does.
         await pg.get_by_role("button", name="Features", exact=True).click()
         await pg.wait_for_timeout(200)
         await pg.get_by_title("Undo (Ctrl+Z)").is_visible()
@@ -102,7 +105,8 @@ async def main():
         await pg.locator(".seqinfo .topology").click()  # topology counts as an edit
         await pg.wait_for_timeout(400)
         await open_library(pg)
-        await pg.get_by_role("button", name="Add the one on screen").click()
+        res["plain_add_is_gone"] = await pg.get_by_role("button", name="Add the one on screen").count() == 0
+        await pg.get_by_role("button", name="Add as a copy").click()
         await pg.wait_for_timeout(400)
         res["clash_notice"] = await text_of(pg, ".notice span")
         res["clash_rows"] = await library_rows(pg)
