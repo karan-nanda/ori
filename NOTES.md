@@ -52,8 +52,13 @@ and `drive28.py` drives that real dialog (pywinauto) as well as checking every k
 Step 3 as well: closing the desktop window over unsaved edits **asks first** (Yes / No /
 Cancel), and closes on Yes only once a file has really been written (`drive29.py`).
 
-Nothing is half-finished and the tree is clean. **Next: step 4 of the desktop app** — opening
-files through a native Open dialog. See the list at the top of "Next steps".
+Step 4 too: the desktop **Open dialog** knows where a file lives, so the notice names the path
+and Save offers that file's own name in its own folder (`drive30.py`).
+
+Nothing is half-finished and the tree is clean. **Next:** opening another file over unsaved
+edits replaces them *without asking* — on the web and the desktop, from Open, a drop or a sample
+button alike (only Home asks). Same data loss the close button had; fix it before the remaining
+desktop steps.
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -181,7 +186,7 @@ Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each 
 1. ~~The library, history and author as real files~~ — **done**.
 2. ~~Save and Export through a native Save dialog~~ — **done**.
 3. ~~Warn before closing with unsaved edits~~ — **done**.
-4. **Opening files from disk** the same way (a native Open dialog; drag and drop already works).
+4. ~~Opening files from disk through a native Open dialog~~ — **done**.
 5. **The protein model bundled**, so scoring works offline — which also empties `OUTSIDE_HOSTS`.
 6. **A window that fits** (title, a sensible default size: it opens at 800 px wide today, which
    stacks the layout) and **an installer** (`dx bundle`), Windows first.
@@ -355,6 +360,7 @@ uv run --no-project --with playwright python drive3.py <screenshot-dir>
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive30.py` | **desktop Open**: open a file by scripted answer, the notice names its path, Save goes back to that file under its own name (holding the edit), `.dna` lands beside it, a sample forgets the source, Cancel and a non-sequence file are handled |
 | `drive29.py` | **closing the desktop window**: nothing edited closes without asking; edited asks; Cancel keeps it open and edited; No closes and writes nothing; Yes saves then closes; Yes with the Save dialog cancelled stays open. `--with biopython --with pywinauto` |
 | `drive28.py` | **desktop saves**: every kind of file through `ORI_SAVE_DIR`, read back by Biopython, Pillow and an XML parser; then the real Save dialog via pywinauto — Cancel keeps the edit unsaved, a typed path gets the file. Needs `--with biopython --with pillow --with pywinauto` |
 | `drive27.py` | **the desktop app** (`dx build --platform desktop` first): the library, history and author as files, read by Biopython, surviving a hard kill and a relaunch, the previous version in `.bak`, and a damaged library left untouched |
@@ -796,6 +802,34 @@ Both answer `Ok("")` for "nothing kept yet" and `Err` for "couldn't tell", and t
 a file that exists but can't be read (not UTF-8, locked, a folder where the file should be) is
 reported and **never written over**. `drive27.py` damages `library.gb` and checks the bytes are
 still there after an add.
+
+### Opening a file, and where it came from
+
+On the desktop, "Open file…" is `Ori::open_dialog` → `save::pick_file` (rfd, filters per format,
+opens in the last folder used). The point of a native dialog over the browser engine's file
+picker is the **path**: a browser only ever hands over a name. `Ori::source` holds the path of
+the file on screen; `export` then suggests that file's own stem ("my construct v2.gb", not the
+LOCUS name SYNPBR322) and opening a file makes its folder the Save dialog's starting folder.
+`Ori::open` clears `source`, so a drop, a sample, a paste or an assembly forgets it. The welcome
+screen's promise reads "runs on this computer" on the desktop rather than "in your browser".
+
+### Driving real file dialogs leaves traces on C:
+
+**Don't.** Every file that goes through a Windows common dialog — Save *or* Open — gets a
+shortcut in `%APPDATA%\Microsoft\Windows\Recent` and an entry in the registry's dialog MRU, all
+on C:. The pywinauto runs that verified the Save dialog left `my edit.gb.lnk` and a folder
+shortcut there (left in place: the user's rule forbids deleting on C:), and a before/after check
+that only looked at AppData's top level missed them. So the checks now use **scripted answers**
+in place of the dialogs (`ori_core::store`):
+
+- `ORI_SAVE_DIR=<dir>` — save straight into a folder (many files at once);
+- `ORI_SAVE_ANSWER=cancel` — as if Cancel were pressed; `=suggested` — as if Save were pressed
+  on whatever the dialog offered, which is how `drive30` proves the suggestion is right;
+- `ORI_OPEN_ANSWER=cancel` or `=<absolute path>` — as if that file were picked.
+
+The real Save dialog was driven once, on 2026-11-18, and behaved as these do; the technique is
+recorded under "Saving a file you asked for" in case it is ever needed on a machine without the
+rule. The C: check now includes `Recent` and its jump-list folders.
 
 ### Closing over unsaved edits
 

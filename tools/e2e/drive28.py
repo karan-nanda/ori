@@ -9,15 +9,18 @@ Two launches of the real desktop executable, each on a fresh ORI_DATA_DIR:
    (its pixels, not its size: a blank map compresses beautifully), an XML
    parser for the SVG. The folder must hold exactly those files — no .bak,
    no .tmp left beside a person's exports.
-2. **The real dialog**, driven with pywinauto through Windows UI Automation.
-   An edit marks the construct as edited; Save .gb opens the dialog;
-   *Cancel* must leave it marked edited and save nothing. Then the dialog is
-   given a path and Save is pressed: the file appears there, holding the edit
-   (the topology change reads back as linear), the mark clears, and the
-   notice names the path.
+2. **Cancel.** With ORI_SAVE_ANSWER=cancel standing in for the dialog, an
+   edited construct's Save .gb must save nothing and leave it marked edited.
+
+No real Windows file dialog is opened: every file that goes through one is
+recorded in the person's Recent folder and the registry, on C:, which this
+machine's rule forbids. The real dialog was driven once, on 2026-11-18, with
+pywinauto (see NOTES.md, "Saving a file you asked for") and behaved as the
+scripted answers do. Saving and the edited mark after a real save are
+covered by drive30.
 
     cd ori-app && dx build --platform desktop
-    uv run --no-project --with playwright --with biopython --with pillow --with pywinauto python drive28.py <dir>
+    uv run --no-project --with playwright --with biopython --with pillow python drive28.py <dir>
 """
 import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
@@ -36,13 +39,13 @@ def port_taken():
         return s.connect_ex(("localhost", PORT)) == 0
 
 
-async def launch(pw, data, save_dir=None):
+async def launch(pw, data, save_dir=None, **extra):
     """Start the app and hand back (process, browser, page). See drive27 for
     why a port already in use is refused rather than connected to."""
     if port_taken():
         sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=data,
-                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
+                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}", **extra)
     env.pop("ORI_SAVE_DIR", None)
     if save_dir:
         env["ORI_SAVE_DIR"] = save_dir
@@ -110,44 +113,6 @@ def png_ink(path):
     return im.size, sum(1 for p in px if p != bg)
 
 
-def dialog(pid):
-    """The Save dialog Ori opened, as (dialog, its file-name box), or None.
-
-    Found through the Win32 window list, by its class (#32770, every Windows
-    common dialog) and Ori's process ID: UI Automation does not list a modal
-    dialog among the top-level windows, so a search there finds nothing even
-    while the dialog is on screen. The file-name box is the Edit with control
-    ID 1001 — there are others (the address bar, the search box).
-    """
-    from pywinauto import Desktop
-    for _ in range(40):
-        for w in Desktop(backend="win32").windows():
-            try:
-                if w.class_name() == "#32770" and w.process_id() == pid and w.is_visible():
-                    box = [c for c in w.descendants() if c.class_name() == "Edit" and c.control_id() == 1001]
-                    if box:
-                        return w, box[0]
-            except Exception:
-                pass
-        time.sleep(0.25)
-    return None
-
-
-def type_into(box, text):
-    """Type into the dialog's file-name box, as keystrokes.
-
-    Setting the text directly (WM_SETTEXT, or UI Automation's value) changes
-    what the box shows and not what the dialog will save: pressing Save then
-    writes the *suggested* name into the dialog's default folder. That is how
-    an early run of this check left a SYNPBR322.gb in Documents. Keystrokes
-    are what the dialog listens to. They are *posted to the box itself*, not
-    sent through the keyboard, so they cannot land in whatever other window
-    happens to have focus on the machine running the check.
-    """
-    box.set_edit_text("")
-    box.send_keystrokes(text.replace("{", "{{}").replace("}", "{}}"), with_spaces=True)
-
-
 def documents_saves():
     """What this check could wrongly have saved in Documents, by name."""
     docs = os.path.join(os.path.expanduser("~"), "Documents")
@@ -211,49 +176,17 @@ async def main():
         res["svg_paths"] = sum(1 for e in svg.iter() if e.tag.endswith("path"))
         res["png_size"], res["png_ink"] = png_ink(at("SYNPBR322_map.png"))
 
-        # ---- 2. the real dialog -----------------------------------------
-        chosen_dir = tempfile.mkdtemp(prefix="ori-drive28-chosen-")
-        chosen = os.path.join(chosen_dir, "my edit.gb")
-        proc, b, pg = await launch(pw, data)
+        # ---- 2. Cancel ---------------------------------------------------
+        proc, b, pg = await launch(pw, data, ORI_SAVE_ANSWER="cancel")
         await pg.locator(".seqinfo .topology").click()  # an edit: circular -> linear
         await pg.wait_for_timeout(500)
         res["edited_before"] = "●" in await pg.locator(".seqinfo").inner_text()
-
         await pg.get_by_role("button", name="Save .gb").click()
-        found = dialog(proc.pid)
-        res["dialog_opened"] = found is not None
-        if found:
-            dlg, box = found
-            res["dialog_suggests"] = box.window_text()
-            box.send_keystrokes("{ESC}")  # Cancel, posted to the dialog's own box
-            await pg.wait_for_timeout(800)
+        await pg.wait_for_timeout(1000)
         res["after_cancel_edited"] = "●" in await pg.locator(".seqinfo").inner_text()
         res["after_cancel_notice"] = await notice(pg)
-
-        await pg.get_by_role("button", name="Save .gb").click()
-        found = dialog(proc.pid)
-        if found:
-            dlg, box = found
-            type_into(box, chosen)
-            res["typed"] = box.window_text()
-            # Enter only if the box holds exactly the path on D:. Otherwise the
-            # dialog would save its own suggestion into its own default folder
-            # (Documents, on C:) — so cancel instead and let the check fail.
-            if res["typed"] == chosen:
-                box.send_keystrokes("{ENTER}")
-            else:
-                box.send_keystrokes("{ESC}")
-            for _ in range(40):
-                await pg.wait_for_timeout(150)
-                if os.path.exists(chosen):
-                    break
-            await pg.wait_for_timeout(400)
-        res["after_save_edited"] = "●" in await pg.locator(".seqinfo").inner_text()
-        res["after_save_notice"] = await notice(pg)
-        await pg.screenshot(path=f"{OUT}/28-saved.png")
+        await pg.screenshot(path=f"{OUT}/28-cancelled.png")
         await kill(proc, b)
-        res["chosen"] = bio(chosen, "genbank") if os.path.exists(chosen) else None
-        res["chosen_dir"] = sorted(os.listdir(chosen_dir))
 
     res["errors"] = errors
     res["stray_in_documents"] = sorted(documents_saves() - docs_before)
@@ -273,14 +206,8 @@ async def main():
         "team file": res["team_records"] >= 2 and "construct(s)" in res["team_notice"],
         "SVG has the map": res["svg_paths"] > 30,
         "PNG has ink": res["png_size"][0] >= 1500 and res["png_ink"] > 50000,
-        # Windows hides a known extension in the box when the filter names it.
-        "dialog opened, suggesting the name": res["dialog_opened"] and res.get("dialog_suggests") in ("SYNPBR322", "SYNPBR322.gb"),
         "edited before": res["edited_before"],
         "cancel saves nothing and keeps the mark": res["after_cancel_edited"] and not res["after_cancel_notice"].startswith("Saved"),
-        "save writes the edit": bool(res["chosen"]) and res["chosen"][0][3] == "linear",
-        "only that file in the chosen folder": res["chosen_dir"] == ["my edit.gb"],
-        "save clears the mark": not res["after_save_edited"],
-        "notice names the chosen path": res["after_save_notice"] == f"Saved {chosen}",
         "no console errors": not errors,
         "nothing saved anywhere it wasn't asked to be": not res["stray_in_documents"],
     }
@@ -289,7 +216,7 @@ async def main():
     ok = all(checks.values())
     print("PASS" if ok else "FAIL")
     if ok:
-        for d in (data, saves, chosen_dir):
+        for d in (data, saves):
             shutil.rmtree(d, ignore_errors=True)
     sys.exit(0 if ok else 1)
 

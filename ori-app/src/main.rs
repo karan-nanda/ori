@@ -155,6 +155,11 @@ pub struct Ori {
     pub find_mismatches: Signal<usize>,
     /// Primers stored in the file we loaded (SnapGene keeps them there).
     pub saved_primers: Signal<Vec<SavedPrimer>>,
+    /// The file on disk the construct on screen was opened from, when Ori
+    /// knows it — only the desktop Open dialog tells it. Saving then offers
+    /// that file's own name, in that file's folder. Anything else that puts a
+    /// construct on screen (a drop, a sample, a paste, an assembly) clears it.
+    pub source: Signal<Option<std::path::PathBuf>>,
     /// The constructs this browser keeps. Deliberately *not* cleared by
     /// `open` or `close`: a library outlives the file on screen, the way the
     /// staged assembly fragments do.
@@ -272,6 +277,33 @@ impl Ori {
         }
     }
 
+    /// Open a file through the desktop Open dialog. Unlike a drop or the web's
+    /// file picker, this knows where the file lives, so Ori says so and the
+    /// next Save starts there, under the same name.
+    #[cfg(feature = "desktop")]
+    pub fn open_dialog(mut self) {
+        spawn(async move {
+            match save::pick_file().await {
+                Ok(Some(f)) => {
+                    let before = *self.doc.peek();
+                    self.load(&f.bytes, &f.name);
+                    // `load` reports its own failures; only a file that
+                    // actually opened becomes the source.
+                    if *self.doc.peek() != before {
+                        let said = self.notice.peek().clone();
+                        self.notice.set(Some(match said {
+                            Some(n) => format!("{n} · {}", f.path.display()),
+                            None => format!("Opened {}", f.path.display()),
+                        }));
+                        self.source.set(Some(f.path));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => self.error.set(Some(format!("Couldn't open the file ({e})."))),
+            }
+        });
+    }
+
     /// Show a plasmid we built ourselves (an assembly), which has never been
     /// saved, so it starts dirty. Staged assembly fragments are kept: that's
     /// how a fragment from one file gets combined with another.
@@ -284,6 +316,7 @@ impl Ori {
         self.primer_query.set(String::new());
         self.find_query.set(String::new());
         self.saved_primers.set(vec![]);
+        self.source.set(None);
         self.error.set(None);
         self.undo.set(vec![]);
         self.redo.set(vec![]);
@@ -525,7 +558,11 @@ impl Ori {
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub fn export_then(self, format: SaveAs, after: impl FnOnce(Ori) + 'static) {
         let Some(p) = self.plasmid.peek().clone() else { return };
-        let stem = file_stem(&p.name);
+        // A construct opened from a file is saved under that file's own name
+        // by default ("my construct v2.gb", not its LOCUS name); otherwise the
+        // name comes from the sequence.
+        let opened = self.source.peek().as_ref().and_then(|f| f.file_stem()).map(|s| s.to_string_lossy().to_string());
+        let stem = opened.unwrap_or_else(|| file_stem(&p.name));
         let ext = match format {
             SaveAs::GenBank => "gb",
             SaveAs::Fasta => "fasta",
@@ -1078,6 +1115,7 @@ fn App() -> Element {
         find_protein,
         find_mismatches,
         saved_primers: Signal::new(vec![]),
+        source: Signal::new(None),
         library: Signal::new(Library::new()),
         library_ready: Signal::new(false),
         history: Signal::new(History::new()),
@@ -1416,6 +1454,13 @@ fn Header() -> Element {
 #[component]
 fn OpenButton() -> Element {
     let ori = use_ori();
+    // The desktop app asks with a native Open dialog, which knows the file's
+    // path; a browser's file picker only ever hands over the name.
+    #[cfg(feature = "desktop")]
+    return rsx! {
+        button { class: "primary", onclick: move |_| ori.open_dialog(), "Open file…" }
+    };
+    #[cfg(not(feature = "desktop"))]
     rsx! {
         label { class: "button primary",
             "Open file…"
@@ -1439,6 +1484,12 @@ fn OpenButton() -> Element {
     }
 }
 
+/// The welcome screen's promise, in the words that are true where Ori runs.
+#[cfg(not(feature = "desktop"))]
+const WELCOME_LEDE: &str = "Drop a SnapGene (.dna), GenBank or FASTA file anywhere on this page. Everything runs in your browser: your sequences never leave your computer.";
+#[cfg(feature = "desktop")]
+const WELCOME_LEDE: &str = "Open or drop a SnapGene (.dna), GenBank or FASTA file. Everything runs on this computer: your sequences never leave it.";
+
 #[component]
 fn Welcome() -> Element {
     let ori = use_ori();
@@ -1447,7 +1498,7 @@ fn Welcome() -> Element {
         div { class: "welcome",
             h1 { "Plasmid maps, digests and primers." }
             p { class: "lede",
-                "Drop a SnapGene (.dna), GenBank or FASTA file anywhere on this page. Everything runs in your browser: your sequences never leave your computer."
+                "{WELCOME_LEDE}"
             }
             div { class: "welcome-actions",
                 OpenButton {}

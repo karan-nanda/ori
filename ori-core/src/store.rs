@@ -33,6 +33,20 @@ pub const DATA_DIR_VAR: &str = "ORI_DATA_DIR";
 /// in normal use, so a person is always asked where their file goes.
 pub const SAVE_DIR_VAR: &str = "ORI_SAVE_DIR";
 
+/// Scripted answers that stand in for the native dialogs, for the browser
+/// checks only. A real Windows file dialog records what went through it in
+/// the person's Recent folder and the registry, so a check that drives one
+/// leaves traces on the system drive; these let a check say "the person
+/// pressed Cancel" or "the person picked this file" without opening one.
+///
+/// `ORI_SAVE_ANSWER`: `cancel` — as if Cancel were pressed; `suggested` — as
+/// if Save were pressed without changing the folder or name the dialog
+/// offered (which is what shows the suggestion is right).
+pub const SAVE_ANSWER_VAR: &str = "ORI_SAVE_ANSWER";
+/// `ORI_OPEN_ANSWER`: `cancel`, or an absolute path — as if that file were
+/// picked.
+pub const OPEN_ANSWER_VAR: &str = "ORI_OPEN_ANSWER";
+
 /// What a file Ori saves is, for the filter in a Save dialog: a name to show
 /// and the extensions that count as it. Decided by the extension of `name`,
 /// ignoring case; `None` for an extension Ori never writes.

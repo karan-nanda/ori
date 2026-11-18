@@ -52,6 +52,21 @@ pub async fn save(name: String, payload: Payload) -> Result<Option<Saved>, Strin
     imp::save(name, payload).await
 }
 
+/// A file the person picked in the desktop Open dialog.
+#[cfg(feature = "desktop")]
+pub struct Opened {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub path: std::path::PathBuf,
+}
+
+/// Ask which file to open (desktop). `Ok(None)` means the person cancelled.
+/// The folder it came from becomes where the next Save dialog opens.
+#[cfg(feature = "desktop")]
+pub async fn pick_file() -> Result<Option<Opened>, String> {
+    imp::pick_file().await
+}
+
 /// Whether the map export should hand its bytes back rather than download
 /// them itself.
 pub const KEEP_BYTES: bool = cfg!(feature = "desktop");
@@ -99,11 +114,29 @@ mod imp {
     /// same folder three times.
     static LAST_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+    /// Remember `dir` as where the next Save dialog opens. Opening a file
+    /// calls this too, so a construct opened from a folder is saved back
+    /// beside it by default.
+    pub fn remember_folder(dir: &Path) {
+        *LAST_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+    }
+
+    pub fn last_folder() -> Option<PathBuf> {
+        LAST_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|d| d.is_dir())
+    }
+
     pub async fn save(name: String, payload: Payload) -> Result<Option<Saved>, String> {
-        let path = match std::env::var(store::SAVE_DIR_VAR).ok().map(PathBuf::from).filter(|p| p.is_absolute()) {
-            // The browser checks' seam: no dialog, straight into the folder.
-            Some(dir) => dir.join(&name),
-            None => match ask(&name).await {
+        let seam_dir = std::env::var(store::SAVE_DIR_VAR).ok().map(PathBuf::from).filter(|p| p.is_absolute());
+        let answer = std::env::var(store::SAVE_ANSWER_VAR).ok();
+        let path = match (seam_dir, answer.as_deref()) {
+            // The browser checks' seams (see `ori_core::store`): straight
+            // into a folder, or a scripted answer in place of the dialog.
+            (Some(dir), _) => dir.join(&name),
+            (None, Some("cancel")) => return Ok(None),
+            (None, Some("suggested")) => {
+                last_folder().ok_or("no folder to suggest: nothing has been opened or saved yet")?.join(&name)
+            }
+            _ => match ask(&name).await {
                 Some(p) => p,
                 None => return Ok(None),
             },
@@ -114,9 +147,43 @@ mod imp {
         };
         store::write_export(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(dir) = path.parent() {
-            *LAST_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+            remember_folder(dir);
         }
         Ok(Some(Saved::Written(path)))
+    }
+
+    /// Every sequence format Ori reads, as the Open dialog's first filter.
+    const READS: &[&str] = &["dna", "gb", "gbk", "genbank", "gbff", "ape", "fa", "fasta", "fna", "fas", "txt", "seq"];
+
+    pub async fn pick_file() -> Result<Option<super::Opened>, String> {
+        let path = match std::env::var(store::OPEN_ANSWER_VAR).ok() {
+            // The browser checks' scripted answer (see `ori_core::store`).
+            Some(a) if a == "cancel" => return Ok(None),
+            Some(a) if Path::new(&a).is_absolute() => PathBuf::from(a),
+            _ => {
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .add_filter("Sequence files", READS)
+                    .add_filter("SnapGene", &["dna"])
+                    .add_filter("GenBank", &["gb", "gbk", "genbank", "gbff"])
+                    .add_filter("FASTA", &["fa", "fasta", "fna", "fas"])
+                    .add_filter("All files", &["*"]);
+                if let Some(dir) = last_folder() {
+                    dialog = dialog.set_directory(dir);
+                }
+                let window = dioxus::desktop::window();
+                dialog = dialog.set_parent(&*window.window);
+                match dialog.pick_file().await {
+                    Some(h) => h.path().to_path_buf(),
+                    None => return Ok(None),
+                }
+            }
+        };
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(dir) = path.parent() {
+            remember_folder(dir);
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        Ok(Some(super::Opened { name, bytes, path }))
     }
 
     async fn ask(name: &str) -> Option<PathBuf> {
@@ -124,8 +191,7 @@ mod imp {
         if let Some((label, exts)) = store::file_type(name) {
             dialog = dialog.add_filter(label, exts);
         }
-        let last = LAST_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(dir) = last.filter(|d| Path::new(d).is_dir()) {
+        if let Some(dir) = last_folder() {
             dialog = dialog.set_directory(dir);
         }
         // Modal to Ori's window, so it can't open behind it and leave the

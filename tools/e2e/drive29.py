@@ -12,11 +12,13 @@ the keyboard, so nothing can land in another window).
    written anywhere.
 3. **Edited, then Yes.** With ORI_SAVE_DIR set (no Save dialog), the file is
    written — holding the edit — and only then does the process exit.
-4. **Edited, Yes, then the Save dialog is cancelled.** Ori must stay open
-   and stay edited: "save, then close" closes only when a file was written.
+4. **Edited, Yes, then the Save dialog is cancelled** (ORI_SAVE_ANSWER=cancel
+   stands in for the dialog: a real one records itself in Recent on C:).
+   Ori must stay open and stay edited: "save, then close" closes only when a
+   file was written.
 
     cd ori-app && dx build --platform desktop
-    uv run --no-project --with playwright --with biopython --with pywinauto python drive29.py <dir>
+    uv run --no-project --with playwright --with biopython --with pywin32 python drive29.py <dir>
 """
 import ondrive  # noqa: F401  (first: keeps every file this writes on D:, see ondrive.py)
 import asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
@@ -35,11 +37,11 @@ def port_taken():
         return s.connect_ex(("localhost", PORT)) == 0
 
 
-async def launch(pw, save_dir=None):
+async def launch(pw, save_dir=None, **extra):
     if port_taken():
         sys.exit(f"port {PORT} is already in use — an earlier ori-app.exe is still running")
     env = ondrive.desktop_env(ORI_DATA_DIR=tempfile.mkdtemp(prefix="ori-drive29-data-"),
-                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}")
+                              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={PORT}", **extra)
     env.pop("ORI_SAVE_DIR", None)
     if save_dir:
         env["ORI_SAVE_DIR"] = save_dir
@@ -215,17 +217,13 @@ async def main():
         await done(proc, b)
 
         # ---- 4. edited: Yes, then cancel the Save dialog ----------------
-        proc, b, pg = await launch(pw)  # no seam: the real Save dialog
+        proc, b, pg = await launch(pw, ORI_SAVE_ANSWER="cancel")
         await edit(pg)
         ask_close(proc.pid)
         q = dialog_of(proc.pid)
         if q:
             answer(q, IDYES)
-        sd = dialog_of(proc.pid, want_save_dialog=True)
-        res["save_dialog_opened"] = sd is not None
-        if sd:
-            answer(sd, IDCANCEL)
-            time.sleep(1.0)
+        time.sleep(1.5)
         res["save_cancel_alive"] = proc.poll() is None
         res["save_cancel_visible"] = visible(main_window(proc.pid))
         res["save_cancel_still_edited"] = await edited(pg) if proc.poll() is None else None
@@ -238,7 +236,7 @@ async def main():
         "Cancel: still running, visible, edited": res["cancel_alive"] and res["cancel_visible"] and res["cancel_still_edited"],
         "No: exits and writes nothing": res["no_exits"] and res["no_wrote_nothing"],
         "Yes: exits after saving the edit": res["yes_exits"] and bool(res["yes_saved"]) and res["yes_saved"][0][2] == "linear",
-        "Yes then cancel the Save dialog: stays open and edited": res["save_dialog_opened"] and res["save_cancel_alive"]
+        "Yes then cancel the Save dialog: stays open and edited": res["save_cancel_alive"]
             and res["save_cancel_visible"] and res["save_cancel_still_edited"],
     }
     for k, v in checks.items():
