@@ -1,6 +1,6 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-17
+Last updated: 2026-11-18
 
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
@@ -13,13 +13,34 @@ fragment-order idea, and `7fee284` taking a fragment from another file. Then the
 learned the other strand — and the browser check written for it turned up a real bug in the walk
 that was already there: a linear molecule got 64 primers instead of 7, with its coverage reported
 correctly the whole time. Both are in that one commit, since the fix is what makes the feature's
-numbers mean anything. Nothing is half-finished and the tree is clean — start from "Next steps".
+numbers mean anything.
 
 Since then: **who Ori is for was decided — biotech and pharma teams, not universities.** Academic
 labs expect free tools and buy slowly through procurement; industry pays for the same product at
 several times the price, and buys on the things below rather than on features. That decision is
-what orders "Next steps" now. The first of them, SnapGene `.dna` *export*, is done: a team won't
-adopt an editor that can't hand files back to the one everybody else uses.
+what orders "Next steps" now.
+
+**2026-11-17 and 18 went on the team story, and it is now built end to end.** Four features, each
+with its own core module, its own unit tests, and its own browser check:
+
+- `72866da`, `d070e41` — **SnapGene `.dna` export**, binding sites included. A team will not adopt
+  an editor that cannot hand files back to the one everybody else uses.
+- `d0ceda1`, `c27e077` — **the library**: the constructs a browser keeps, shared as one
+  multi-record GenBank file. See "The library".
+- `a5904dd`, `88736db` — **version history**: what changed, when, who says they did it, and
+  Restore. See "Version history".
+- `b09d56f`, `814ae5a` — **two people on one library**: a team file on a shared drive that
+  converges however the two of you interleave. See "Two people, one library".
+
+Nothing is half-finished and the tree is clean. **The next thing worth doing is not a feature** —
+see the top of "Next steps".
+
+Four things those four features turned up, all older than them, and the first is the one that
+would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
+written** (the LOCUS line stopped short of the date columns). Also: a file holding several
+constructs loaded only the first, silently; an empty description grew a "." on every round trip;
+and `Feature::label` is derived from the `/label` qualifier and is silently lost when a feature
+is built in code without it.
 
 ## State right now
 
@@ -113,6 +134,15 @@ Working and tested:
   never uploaded anywhere, which is the thing a hosted editor can't say. Adding never overwrites:
   the same construct twice is recognised, and a *different* one under a name already taken goes
   in under a free name. See "The library" below.
+- **Version history**: what changed in a construct, when, and who says they did it, in the
+  Library tab's second list. Every change to the library leaves a revision holding the whole
+  construct, with the difference written out in English ("made linear", "tet 6 bp shorter"), so
+  a deleted or overwritten construct can be put back with one button. See "Version history".
+- **Two people on one library**: a team file — the library and its history in one GenBank file —
+  that both of you sync with off a shared drive. Converges whatever order you work and sync in:
+  the later edit wins, deletions travel, disagreements keep both copies, and nothing is ever
+  destroyed because the version that lost is still in the history. No server, no account.
+  See "Two people, one library".
 - **A fragment from another file**: the Assembly tab reads a donor file for its parts without
   opening it, so the plasmid on screen stays put. Pick the whole molecule or any feature big
   enough to be a fragment; annotations come along and end up on the product.
@@ -140,18 +170,25 @@ roughly in the order it decides a trial:
 - **Sequences must not leave the machine.** Already true, and the strongest thing Ori has to
   say: everything is WebAssembly in the page. Worth making explicit in the UI rather than
   implicit in the architecture, and worth a self-hostable or fully offline build.
-- **Team features**: the library and the history are **the first two thirds of this** — a set of constructs that is
-  kept, searched, and shared as one file (see "The library" below). Versioning, who-changed-what, and two
-  people on one library now exist (see "Version history" and "Two people, one library"). What is
-  still missing is the ergonomics and the paperwork: syncing is a download and an upload rather
-  than a watched folder, since the File System Access API needs a native directory picker that no
-  automated check can drive — and the things a buyer asks for rather than a user, SSO and an
-  answer to a security questionnaire. The file is a deliberate
-  floor under that, not a placeholder: it means a team can already share through the drive or
-  repo they back up, with no server and no account, and so no sequence leaving the building.
-- **An audit trail**: which construct changed, by whom, when. Regulated teams buy on it.
-- **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, and
-  deals close on it.
+- **Team features** are **done**: a library that is kept, searched and shared as one file; a
+  history saying what changed, when and by whom, with Restore; and two people converging on one
+  team file with no server and no account. See the three sections below. The file-not-a-service
+  shape is the deliberate floor under all of it — a team shares through the drive or repo they
+  already back up, and no sequence leaves the building.
+- **An audit trail** is **done** (see "Version history"), with one honest limit to state to any
+  buyer who asks: "who" is a name the user types and Ori verifies against nothing, because there
+  is no server to verify it against. For a regulated team that is a label, not evidence. Making
+  it evidence means signing revisions, which means keys, which means the first piece of
+  infrastructure Ori has ever needed — think hard before agreeing to it, since it is also the
+  thing that would end "nothing leaves the building".
+- **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
+  to do with the product, and deals close on it. **This is the next thing worth doing**, and
+  resisting the urge to build another feature instead is the whole discipline here.
+- **Syncing could be a watched folder rather than a download and an upload.** Pure ergonomics —
+  the merge underneath is already right — so it is worth less than the paperwork above. The File
+  System Access API (`showDirectoryPicker`, a handle kept in IndexedDB) is the route, and the
+  reason it was not built: a native directory picker cannot be driven by Playwright, so it would
+  be the first thing in Ori shipped without an automated check. Decide that trade deliberately.
 
 The technical follow-ups below are still live, but none of them is what wins a team.
 
@@ -301,6 +338,21 @@ It downloads files SnapGene itself wrote (the fixtures Biopython uses) and asser
 of them. `drive22.py` covers the other direction with `--with biopython`, and
 `cargo run -p ori-core --example todna -- in.gb out.dna` writes one file for checking by hand. The unit tests build their own `.dna` files, so on their own they only prove the reader
 agrees with the writer in its own test module. Nothing is vendored into the repo.
+
+Every file Ori writes gets read back by something that isn't Ori — the rule exists because the
+first time it was applied it found that **no GenBank file Ori had ever written was readable by
+Biopython**. Each is an example that writes the file and a script that reads it:
+
+```sh
+cargo run -p ori-core --example lib  -- out.gb samples/*.gb   # a library (inputs after the output)
+cargo run -p ori-core --example hist -- out.gb   # a history
+cargo run -p ori-core --example team -- out.gb   # a team file, two people, pBR322 and pUC19
+uv run --no-project --with biopython python tools/history_check.py out.gb
+uv run --no-project --with biopython python tools/team_check.py out.gb
+```
+
+`team_check.py` also prints what is no longer in the library but still recoverable from the same
+file, which is the claim the history is there to make.
 `cargo run -p ori-core --example dump -- file.dna` prints one file the same way, for reading by eye.
 
 The codon usage tables have the same kind of check, also network-only:
@@ -338,6 +390,14 @@ number but not a plausible wrong one.
     so the core stays free of the app's colours. The module header documents the packet layout
     and the two awkward parts: qualifier text is HTML inside XML, and a feature through the
     origin is a descending range. See "Writing .dna" below.
+  - `library.rs`: the set of constructs, and the one GenBank file they travel in. `add` never
+    overwrites; names are normalised on the way *in*. See "The library".
+  - `history.rs`: revisions — what changed, when, who says they did it — and `describe`, which
+    turns two versions of a construct into the sentence a person reads. Also a GenBank file,
+    one record per revision, metadata in the DEFINITION line. See "Version history".
+  - `sync.rs`: merging two people's copies so they converge. Depends on both of the above and on
+    nothing in the app. `merge` is pure, which is what lets the tests state convergence
+    directly. See "Two people, one library".
   - `edit.rs`: `replace`, `insert`, `delete` with feature remapping and an `EditReport`, plus
     `substitute` for same-length point changes, which remaps nothing at all
   - `genbank.rs`: export
