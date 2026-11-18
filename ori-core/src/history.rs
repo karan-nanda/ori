@@ -492,6 +492,48 @@ impl History {
         });
     }
 
+    /// Append a revision already made elsewhere — reading a file, mostly.
+    ///
+    /// Unlike [`History::record`] this asks no questions and writes no note:
+    /// the revision is a finished account of something that happened, and
+    /// re-describing it against whatever happens to be here would rewrite
+    /// somebody else's history.
+    pub fn take(&mut self, r: Revision) {
+        self.revisions.push(r);
+    }
+
+    /// When this exact construct was last recorded, if it ever was.
+    ///
+    /// This is what dates a library entry. A library holds no times of its
+    /// own — it is a GenBank file, and GenBank has nowhere to put one — so
+    /// the only way to ask "whose copy is newer?" is to find the revision
+    /// that copy *is*. Everything `library_add`, `library_update` and
+    /// `library_remove` touch gets recorded, so in practice a copy that has
+    /// been through this browser can be dated and one that was imported in
+    /// bulk cannot. [`crate::sync`] treats the undatable case as a tie and
+    /// keeps both rather than guessing.
+    pub fn when(&self, construct: &str, p: &Plasmid) -> Option<&str> {
+        self.revisions
+            .iter()
+            .rev()
+            .find(|r| r.construct == construct && !r.at.is_empty() && !r.verb.is_removal() && &r.snapshot == p)
+            .map(|r| r.at.as_str())
+    }
+
+    /// When this construct was last taken out of a library, if it was.
+    ///
+    /// How a deletion reaches the other person. Without it a removal never
+    /// propagates: their copy still has the construct, the merge sees it as
+    /// something we lack, and puts it straight back — the oldest bug in
+    /// file-based sync.
+    pub fn removed_at(&self, construct: &str) -> Option<&str> {
+        self.revisions
+            .iter()
+            .rev()
+            .find(|r| r.construct == construct && r.verb.is_removal() && !r.at.is_empty())
+            .map(|r| r.at.as_str())
+    }
+
     /// Fill in the time on revisions recorded since `from` that have none.
     ///
     /// The browser's clock is only reachable asynchronously, and waiting for
@@ -620,6 +662,21 @@ impl History {
         self.revisions.sort_by(|a, b| a.at.cmp(&b.at));
         fresh
     }
+}
+
+/// Whether this record is a revision rather than an ordinary construct.
+///
+/// What lets one file hold both: a team file is a pile of GenBank records,
+/// and this is how the history in it is told from the library in it. See
+/// [`crate::sync`].
+pub fn is_revision_record(p: &Plasmid) -> bool {
+    p.description.starts_with(TAG) && p.description[TAG.len()..].starts_with('|')
+}
+
+/// Pull a revision back out of a tagged record, or `None` if it is an
+/// ordinary construct. See [`History::to_genbank`].
+pub fn revision_from(p: Plasmid) -> Option<Revision> {
+    is_revision_record(&p).then(|| untag(p))
 }
 
 /// Pull a revision back out of a tagged record. See [`History::to_genbank`].

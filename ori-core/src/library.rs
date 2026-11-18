@@ -164,6 +164,16 @@ impl Library {
         (2..).map(|k| format!("{base}_{k}")).find(|n| self.position(n).is_none()).unwrap_or_else(|| base.to_string())
     }
 
+    /// Put the entries in name order.
+    ///
+    /// The library is otherwise in the order things were added, which is the
+    /// user's own. A synced library is not: see [`crate::sync::merge`], where
+    /// a shared order is worth more than a personal one because it makes the
+    /// file on the drive the same on everybody's machine.
+    pub fn sort_by_name(&mut self) {
+        self.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
     /// Names too long for the strict GenBank LOCUS field, in library order.
     /// Empty is the normal case. See [`STRICT_LOCUS_NAME`].
     pub fn over_long_names(&self) -> Vec<&str> {

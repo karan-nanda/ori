@@ -21,3 +21,4 @@ pub mod sequencing;
 pub mod silent;
 pub mod snapgene;
 pub mod stats;
+pub mod sync;
