@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 190 pass
+- `cargo test -p ori-core`: 219 pass
 - `cargo test -p ori-app --no-default-features`: 24 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 

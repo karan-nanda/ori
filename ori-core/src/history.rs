@@ -463,24 +463,6 @@ impl History {
         self.push(who, at, Verb::Removed, Vec::new(), p);
     }
 
-    /// Record a rename, where the construct's own history is under the name
-    /// it had before and would otherwise be orphaned.
-    ///
-    /// `before` is the name it is leaving. Without this, [`History::record`]
-    /// compares against nothing — the new name has no history — and the
-    /// revision reads as a brand-new construct appearing from nowhere.
-    pub fn record_rename(&mut self, who: &str, at: &str, before: &str, p: &Plasmid) -> bool {
-        let note = match self.latest(before) {
-            Some(prev) => {
-                let was = Plasmid { name: before.to_string(), ..prev.snapshot.clone() };
-                describe(&was, p)
-            }
-            None => vec![format!("renamed from {before}")],
-        };
-        self.push(who, at, Verb::Edited, note, p);
-        true
-    }
-
     fn push(&mut self, who: &str, at: &str, verb: Verb, note: Vec<String>, p: &Plasmid) {
         self.revisions.push(Revision {
             construct: p.name.clone(),
@@ -854,18 +836,6 @@ mod tests {
         assert!(h.record("kim", "2026-11-17T11:00:00Z", Verb::Restored, &p));
         assert_eq!(h.len(), 3);
         assert_eq!(h.latest("pUC19").unwrap().verb, Verb::Restored);
-    }
-
-    #[test]
-    fn a_rename_keeps_hold_of_the_history_it_came_from() {
-        let mut h = History::new();
-        let a = plasmid("old_name", "ACGTACGT");
-        h.record("kim", "2026-11-17T09:00:00Z", Verb::Added, &a);
-        let b = plasmid("new_name", "ACGTACGTAC");
-        h.record_rename("kim", "2026-11-17T10:00:00Z", "old_name", &b);
-        let last = h.latest("new_name").unwrap();
-        assert!(last.note.contains(&"renamed from old_name".to_string()), "{:?}", last.note);
-        assert!(last.note.iter().any(|s| s.contains("longer")), "{:?}", last.note);
     }
 
     #[test]

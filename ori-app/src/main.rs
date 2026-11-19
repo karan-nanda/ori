@@ -941,17 +941,6 @@ impl Ori {
         });
     }
 
-    /// Save the history as one multi-record GenBank file.
-    pub fn history_export(self) {
-        let h = self.history.peek();
-        if h.is_empty() {
-            return;
-        }
-        let (n, text) = (h.len(), h.to_genbank());
-        drop(h);
-        self.offer("ori-history.gb".into(), save::Payload::Text(text), format!(" · {n} revision(s)"), |_| {});
-    }
-
     /// Merge a team file — somebody else's library *and* their history —
     /// into this browser's.
     ///
