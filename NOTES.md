@@ -1,6 +1,6 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-18
+Last updated: 2026-11-19
 
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
@@ -185,8 +185,8 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 219 pass
-- `cargo test -p ori-app --no-default-features`: 24 pass
+- `cargo test -p ori-core`: 224 pass
+- `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
@@ -279,11 +279,11 @@ Smaller loose ends:
 - **Done since**: "edited" is now a position in the history rather than a latch, so undoing back to
   the loaded state clears it (`clean_at` in `main.rs`); undoing a topology change moves the map
   back with the molecule; and opening a file clears the Primers tab's walk.
-- After a Delete, nothing is selected. It might be nicer to leave a cursor at the deletion point.
+- **Done 2026-11-19** (see "Editing polish" below): a Delete leaves a cursor where the bases
+  were; clicking a residue selects that codon rather than the whole CDS; a notice that is only a
+  receipt goes by itself while one reporting a consequence or a refusal waits.
 - The undo history stores whole plasmid copies. That's fine for plasmids, but would get heavy for 100 kb+ sequences.
-- The notice bar under the map stays until dismissed.
 - The sequence view renders every row (no virtualisation). Fine for plasmids; 100 kb+ would want it.
-- Clicking a translation selects the whole CDS. Selecting the clicked codon would be nicer.
 - `ori-core/Cargo.lock` is a stray; the workspace uses the root `Cargo.lock`.
 - GenBank export used to truncate the LOCUS name to 16 characters (`SYNPBR322_assembly` reopened
   as `SYNPBR322_assemb`). It no longer does, since in a library a renamed construct is a lost
@@ -375,6 +375,9 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive37.py` | **the cursor after a delete**: the cursor at the join, the caret drawn, no wedge, typing into it, Escape, and a delete at the end of a circle |
+| `drive38.py` | **codon clicks**: a residue on a forward CDS and on a reverse one, each checked by translating the three bases that got selected |
+| `drive39.py` | **the notice bar**: a receipt goes by itself; one reporting a removed feature, or a refusal, waits; dismissing by hand |
 | `drive36.py` | **the edited marker**: fresh, edited, saved, undone, a *different* edit at the same history depth, and back at the saved molecule — the third-to-last is the one that used to read as saved and let the work go |
 | `drive35.py` | **turning the molecule**: the gene at the front afterwards, length, GC, features and cut counts unchanged, Biopython reading the saved file, undo, and a flip that keeps every protein |
 | `drive34.py` | **the menu bar**: every item pressed and checked against the molecule afterwards, items dead only when they should be, one open menu swapped for its neighbour, Escape closing, both Help sheets |
@@ -1647,6 +1650,46 @@ in even steps — a teleport shows up as one step far bigger than the rest — s
 distance asked for, and never changes direction while being held against the edge, which is what
 a shudder looks like in the numbers. `drive33.py` asks the same of the desktop app, and also that
 the distance panned matches the pointer rather than some multiple of it.
+
+## Editing polish
+
+Three things a trial user meets in the first ten minutes, done 2026-11-19 (`1214ca6`, `b62a738`,
+`d9023f0`).
+
+**A delete leaves a cursor where the bases were.** `Sel::Cursor(at)` is a point between bases,
+not a selection of zero of them, and keeping those two apart is what makes it safe to have:
+`resolve` gives a cursor no `Region`, so every path that reads a selection as DNA — Copy, Copy ⇄,
+Copy protein, Save FASTA, the composition card, the map's wedge — sees nothing rather than an
+empty range. `region_len` reads `start == end` as *the whole circle*, so a cursor modelled as a
+zero-width region would have been a copy of the entire plasmid waiting to happen. The Edit menu's
+two Copy items are gated on `has_bases`; Clear still takes a cursor, since putting it away is the
+one thing you do to one.
+
+Its details card offers the single thing a point can do — a box to type bases into and insert
+there. No Replace, no Delete, no translation: there is nothing to apply them to.
+
+On a circle, deleting the last bases leaves the cursor at base 1 rather than one past the end
+(`cursor_after_edit`): those are the same place on a ring and only one of them is a position the
+molecule has. A linear molecule does have an end, so there it stays at it. Drawn as a blinking
+caret on a column boundary in the sequence view (`.seq-caret`, which honours
+`prefers-reduced-motion`) and followed on screen like a selection, since it is where the next
+thing typed will land.
+
+**Clicking a residue selects that codon.** It used to select the whole CDS — the answer to a
+question the feature bar directly under it already answers. `Feature::codon_at` lives in
+`plasmid.rs` beside `codon_offset` for the reason that one is there: anything reading a feature's
+codons has to agree where they begin. It returns a *region* of three top-strand bases rather than
+a reading order, because on the reverse strand that is the same three bases read the other way,
+and a region is what the rest of Ori can slice. A trailing partial codon returns `None` — those
+bases are not translated, and numbering them would invent a residue. The label is the residue and
+its number ("M1 of tet"), since three bases on their own look like any other three.
+
+**A notice that is only a receipt goes by itself** after `NOTICE_SECONDS`. Most say what just
+happened and the map already shows it. Two kinds wait to be dismissed, which is `notice_sticks`:
+one reporting annotations **removed or trimmed**, because that is a consequence you cannot see in
+what is left, and one reporting a **refusal**, because nothing happened and the reason is the
+whole message. The timer carries a counter so a notice arriving mid-countdown isn't cleared by
+the previous one's timer.
 
 ## Gotchas
 
