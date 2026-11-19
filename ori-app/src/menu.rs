@@ -42,6 +42,14 @@ pub fn MenuBar() -> Element {
     let circular = ori.plasmid.read().as_ref().is_some_and(|p| p.circular);
     let (can_undo, can_redo) = (!ori.undo.read().is_empty(), !ori.redo.read().is_empty());
     let has_selection = ori.selection.read().is_some();
+    // Where "start the plasmid here" would start it: the selection's first
+    // base. Turning needs somewhere to turn to, and a circle to turn.
+    let turn_to = ori
+        .selection
+        .read()
+        .clone()
+        .and_then(|s| ori.plasmid.peek().as_ref().and_then(|p| resolve(p, &s)))
+        .map(|r| r.start);
     let linear_view = *ori.linear_view.read();
 
     // Escape puts away whatever is open, which is what Escape is for. Its own
@@ -177,6 +185,25 @@ pub fn MenuBar() -> Element {
                                         label: if circular { "Make it linear" } else { "Make it circular" },
                                         disabled: !loaded,
                                         on_pick: move |_| run(&move || ori.set_topology(!circular)),
+                                    }
+                                    MenuItem {
+                                        label: match turn_to {
+                                            Some(at) => format!("Start the plasmid at base {}", at + 1),
+                                            None => "Start the plasmid at the selection".to_string(),
+                                        },
+                                        disabled: !circular || turn_to.is_none(),
+                                        on_pick: move |_| {
+                                            run(&move || {
+                                                if let Some(at) = turn_to {
+                                                    ori.rotate_to(at);
+                                                }
+                                            })
+                                        },
+                                    }
+                                    MenuItem {
+                                        label: "Reverse-complement the whole molecule",
+                                        disabled: !loaded,
+                                        on_pick: move |_| run(&move || ori.flip_strands()),
                                     }
                                 },
                                 Open::View => rsx! {

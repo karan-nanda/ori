@@ -15,6 +15,7 @@ pub mod history;
 pub mod library;
 pub mod optimize;
 pub mod orf;
+pub mod orient;
 pub mod plasmid;
 pub mod primer;
 pub mod privacy;

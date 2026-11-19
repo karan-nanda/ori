@@ -375,6 +375,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive35.py` | **turning the molecule**: the gene at the front afterwards, length, GC, features and cut counts unchanged, Biopython reading the saved file, undo, and a flip that keeps every protein |
 | `drive34.py` | **the menu bar**: every item pressed and checked against the molecule afterwards, items dead only when they should be, one open menu swapped for its neighbour, Escape closing, both Help sheets |
 | `drive33.py` | **dragging in the desktop app** (and the reset button, which every gesture there leans on): a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
 | `drive32.py` | **protein scoring offline**: every outside request refused (release build, then the desktop app); the same catalytic residues come back, every model file from Ori's own origin, nothing outside attempted, nothing cached; and a copy without the model says it isn't installed. Needs the model (`tools/fetch_protein_model.py`) |
@@ -1444,6 +1445,31 @@ is the house style of every generated dashboard, and it is what this was redesig
   The ORF grey-violet is repeated in the panel swatch in `panels.rs` — change both together.
 - `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
   carries a `title`, which is where the full text went; keep that up if you add a name column.
+
+## Turning the molecule round
+
+`ori-core/src/orient.rs`. Two things every cloner needs, neither of which is an edit — the same
+molecule comes out, written down differently:
+
+- **`rotate(p, at)`** makes some other base number 1. A circular plasmid has no real beginning, so
+  two maps of one construct can disagree entirely about coordinates; turning one until a known
+  gene starts at 1 is how they are compared and how a construct is written down for somebody else.
+  Circular only: a linear molecule already has a first base, and moving it would be cutting and
+  rejoining, which *is* an edit.
+- **`flip(p)`** reads the other strand as the top one, for a fragment cloned the wrong way round.
+  Either topology.
+
+Both move every feature with the sequence, and the test for both is the same: read each feature's
+own bases back out of the result. Coordinates are only a claim about those bases, and the awkward
+cases — a feature straddling the origin, a feature straddling the *new* origin — are exactly where
+a coordinate shift goes wrong quietly. Also checked: a round trip is where you started, the enzymes
+cut the same number of times after turning (a site over the old origin is the one that could
+vanish), the strands swap on a flip, and a CDS still translates to the same protein.
+
+In the app they are Edit menu entries (`Ori::rotate_to`, `Ori::flip_strands`), both undoable. The
+selection is dropped afterwards: it was a range of numbers and those numbers now mean other bases.
+`drive35.py` turns pBR322 so that tet starts at 1, saves it, and has Biopython read the file back
+— `CDS 0..1191`, sequence starting `ATG`.
 
 ## The menu bar
 

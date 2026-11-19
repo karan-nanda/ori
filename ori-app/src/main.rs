@@ -560,6 +560,37 @@ impl Ori {
         }
     }
 
+    /// Turn a circular plasmid so that `at` becomes base 1.
+    ///
+    /// Not an edit — the same molecule comes out — but it moves every
+    /// coordinate in it, so it goes through the undo history like one. The
+    /// selection is dropped rather than moved: it was a range of numbers, and
+    /// those numbers now mean other bases.
+    pub fn rotate_to(mut self, at: usize) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        match ori_core::orient::rotate(&old, at) {
+            Ok(p) => {
+                let name = p.name.clone();
+                self.commit(old, p);
+                self.selection.set(None);
+                self.notice.set(Some(format!("{name} now starts at what was base {}", at + 1)));
+            }
+            Err(e) => self.error.set(Some(format!("Couldn't turn it: {e}"))),
+        }
+    }
+
+    /// Read the other strand as the top one.
+    pub fn flip_strands(mut self) {
+        let Some(old) = self.plasmid.peek().clone() else { return };
+        let p = ori_core::orient::flip(&old);
+        let (name, n) = (p.name.clone(), p.len());
+        self.commit(old, p);
+        self.selection.set(None);
+        self.notice.set(Some(format!(
+            "{name} reverse-complemented · {n} bp, features and strands with it"
+        )));
+    }
+
     /// Switch the molecule between circular and linear.
     ///
     /// This is not the map's ◯/— toggle, which only decides how the same
