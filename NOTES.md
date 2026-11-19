@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 255 pass
+- `cargo test -p ori-core`: 270 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -381,6 +381,8 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive43.py` | **the peaks behind a difference**: the letters read back out of the drawing and held against the DNA, forward and reverse |
+| `drive42.py` | **the record**: downloaded and read as a file — the sequence fingerprint, the unread stretches by position, the standard, and the admission that it is not signed |
 | `drive41.py` | **the verdict**: five sets of traces with known faults — partial, clean, a point mutation, a dropped base, a stranger — and the three answers Ori is allowed to give |
 | `drive40.py` | **excision with a spare cut**: every digest offered is loaded into the real gel and the promised band checked against it |
 | `drive37.py` | **the cursor after a delete**: the cursor at the join, the caret drawn, no wedge, typing into it, Escape, and a delete at the end of a circle |
@@ -498,6 +500,7 @@ number but not a plausible wrong one.
   - `align.rs`: putting a sequencing read where it belongs, either strand, through the origin
   - `ab1.rs`: reading Sanger trace files, with the quality scores that make them worth reading
   - `verify.rs`: the verdict — confirmed, differs, or not fully read — and the evidence
+  - `record.rs`: that verdict as a file to keep, for a batch record
   - `sequencing.rs`: a primer set that reads the whole molecule — see "Sequencing"
   - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code,
     `synonyms()`, and the eight `Host` codon usage tables — see "Codon usage")
@@ -1720,10 +1723,44 @@ only just fits seven. `tools/e2e/mkab1.py` writes the .ab1 fixtures (validated b
 `--check`); a real instrument writes the calls twice, under `.1` and `.2`, and a pString's
 element count is its length in bytes.
 
-**Still open here:** no chromatogram is drawn (the traces are read for deciding, not looking at);
-there is no exportable one-page record yet, which is what a regulated team would attach to a
-batch file; and Sanger *assembly* — merging overlapping reads into a contig — is not done, since
-verifying against the design answers the question the assembly was a means to.
+### The record (`record.rs`, `d11b63d`)
+
+The verdict as a file to keep. Three things separate a record from a note, and they are the
+whole design:
+
+- **It names exactly what was checked** — a fingerprint of the sequence itself and of every
+  read, because names get reused and edited. `dna::fingerprint` is shared with `sync`'s
+  conflict naming so the two digests cannot drift apart.
+- **It states the rule it judged by**, in every record, rather than in a manual somebody has to
+  find.
+- **It says what it does not know**: every unread stretch written out by position, never implied
+  by a percentage. A printout that quietly rounds 94% up to "confirmed" is how a wrong plasmid
+  gets into a freezer with paperwork attached.
+
+It also says, in as many words, that it is **not signed** — "checked by" is a typed name — which
+is the same honesty the version history takes about its own "who". Plain text, and the same
+inputs always give the same bytes, so it diffs against last month's; the test that pins that
+also caught trailing spaces on every padded row.
+
+### The peaks (`ab1::Chroma`, `502a0c0`)
+
+Clicking a difference draws the trace around that base from each witnessing read. It decides
+nothing — the traces are kept *beside* the reads in the panel, never inside `verify::Read`, so
+nothing in `verify` can reach them. A picture like this is worse than none if it draws the right
+peaks under the wrong letters, and there are three ways to do that, all closed:
+
+- the dye order comes from **`FWO_`**, never assumed (the fixtures say `GATC`);
+- a **peak list that does not match the calls is refused** rather than drawn out of step;
+- **`verify::base_at`** does the walk from a plasmid position to a peak — a trim, an alignment
+  and, for a reverse read, two reversals — and its test checks the answer *against the DNA*,
+  not against the arithmetic.
+
+`drive43.py` reads the letters back out of the SVG and compares them with the sequence the
+traces were made from, forward and reverse, so a drawing that is merely present cannot pass.
+
+**Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
+since verifying against the design answers the question assembly was a means to; and there is no
+general "align these two sequences" view, which is SnapGene's framing of the same machinery.
 
 ## Editing polish
 
