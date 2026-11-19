@@ -4,12 +4,19 @@
 //! plasmid and you want it on a fragment: which enzymes cut either side of it
 //! and nowhere inside it, and how much extra DNA comes along?
 //!
-//! An [`Excision`] is deliberately a *two-cut* digest: either two enzymes
-//! cutting once each, or one enzyme cutting twice. That is what makes the
-//! answer usable without further thought — the digest gives exactly two
-//! fragments, one of them is the one you want, and the gel tells you which.
-//! An enzyme that would cut a third time somewhere is not offered, because
-//! then "take the big band" stops being instructions.
+//! The test an [`Excision`] has to pass is not "two cuts" but **you can tell
+//! which band is yours**. Two cuts is the easy way to pass it: two fragments,
+//! one of them the one you want, and the bigger or smaller of two bands is
+//! never in doubt. Only offering those, though, threw away digests that are
+//! perfectly usable at the bench — a third cut somewhere in the backbone
+//! leaves the region whole on its own fragment, and that band is as easy to
+//! cut out of the gel as any other *provided nothing else runs beside it*.
+//!
+//! So an extra cut is allowed, and what is checked instead is the gel: every
+//! other fragment in the digest must differ in size by at least
+//! [`GEL_RESOLUTION`]. [`Excision::fragments`] says how many bands there will
+//! be and [`Excision::nearest_other`] what the closest one is, so the caller
+//! can say so rather than implying every answer is equally simple.
 //!
 //! A cut exactly on the region's boundary is allowed, and is the ideal: it
 //! means no extra bases on that side.
@@ -20,6 +27,19 @@ use crate::plasmid::{Plasmid, region_len};
 /// How many to return. Beyond a couple of dozen this is a catalogue, not an
 /// answer.
 pub const MAX_EXCISIONS: usize = 24;
+
+/// How far apart two bands must be to be told apart, as a fraction of the
+/// larger. A 1% agarose gel resolves roughly a tenth over its useful range —
+/// 1000 bp against 1100 is a judgement call, 1000 against 2000 is not.
+///
+/// Deliberately a fraction rather than a number of bases: 50 bp is the
+/// difference between seeing two bands and seeing one at 300 bp, and invisible
+/// at 8 kb.
+pub const GEL_RESOLUTION: f64 = 0.10;
+
+/// Most cuts an enzyme may make and still be offered. Past this the digest is
+/// a smear of backbone fragments even when the arithmetic works.
+const MAX_CUTS_EACH: usize = 3;
 
 /// A digest that releases `[start, end)` on a single fragment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +56,11 @@ pub struct Excision {
     pub left_pad: usize,
     /// ...and after it.
     pub right_pad: usize,
+    /// How many bands this digest gives in total. Two is the simple case.
+    pub fragments: usize,
+    /// The closest other fragment in size: the band yours could be mistaken
+    /// for. `None` only when the digest gives no other fragment at all.
+    pub nearest_other: Option<usize>,
 }
 
 impl Excision {
@@ -49,13 +74,33 @@ impl Excision {
         self.left.name == self.right.name
     }
 
+    /// Two bands, so the one you want is simply the bigger or the smaller.
+    pub fn two_bands(&self) -> bool {
+        self.fragments == 2
+    }
+
+    /// Is the band far enough from its nearest neighbour to cut out?
+    ///
+    /// Always true of a two-fragment digest with sizes this far apart, and
+    /// the whole question for any other.
+    pub fn band_is_clear(&self) -> bool {
+        match self.nearest_other {
+            None => true,
+            Some(other) => {
+                let (a, b) = (self.len as f64, other as f64);
+                (a - b).abs() >= GEL_RESOLUTION * a.max(b)
+            }
+        }
+    }
+
     /// The enzymes to digest with, for a chip or a digest set.
     pub fn enzymes(&self) -> Vec<&'static str> {
         if self.single_enzyme() { vec![self.left.name] } else { vec![self.left.name, self.right.name] }
     }
 }
 
-/// Every two-cut digest that releases `[start, end)` whole, tightest first.
+/// Every digest that releases `[start, end)` whole on a band you can pick
+/// out, tightest first.
 ///
 /// `sites` is the enzyme/cut-site table the caller already has — Ori's app
 /// memoises one — so nothing is searched for twice.
@@ -80,23 +125,28 @@ pub fn excisions(
         off > 0 && off < len
     };
 
-    // Enzymes that can take part: one or two cuts in the whole molecule, none
-    // of them inside the region.
+    // Enzymes that can take part: they cut, not too often, and never inside
+    // the region. A cut in the backbone is fine — the gel decides later.
     let usable: Vec<(&'static Enzyme, Vec<usize>)> = sites
         .iter()
         .filter_map(|(e, cuts)| {
             let mut pos: Vec<usize> = cuts.iter().map(|c| c.cut).collect();
             pos.sort_unstable();
             pos.dedup();
-            (matches!(pos.len(), 1 | 2) && !pos.iter().any(|&c| inside(c))).then_some((*e, pos))
+            let ok = (1..=MAX_CUTS_EACH).contains(&pos.len()) && !pos.iter().any(|&c| inside(c));
+            ok.then_some((*e, pos))
         })
         .collect();
 
     // The released fragment runs from one cut to the other; which way round
     // depends on where the region sits, so both are tried and at most one fits.
     let mut out = Vec::new();
-    let mut consider = |a: (&'static Enzyme, usize), b: (&'static Enzyme, usize)| {
-        for ((le, lc), (re, rc)) in [(a, b), (b, a)] {
+    type End<'a> = (&'a &'static Enzyme, &'a [usize], usize);
+    let mut consider = |a: End, b: End| {
+        // Digesting with an enzyme makes *all* of its cuts, not the one
+        // picked out here, so both ends bring their whole set along.
+        let all = cut_set(a, b);
+        for ((le, _, lc), (re, _, rc)) in [(a, b), (b, a)] {
             if lc == rc {
                 continue;
             }
@@ -114,7 +164,18 @@ pub fn excisions(
             if off + len > frag_len {
                 continue; // the region doesn't fit in this arc
             }
-            out.push(Excision {
+            // What this digest really gives. A further cut of either enzyme
+            // may fall inside the arc just measured, and then the fragment
+            // does not exist: a fragment starting at the same place but
+            // ending short of `rc` is a different fragment, so the length has
+            // to match as well as the start.
+            let lens = fragment_lens(n, p.circular, &all);
+            if !lens.iter().any(|&(s, l)| s == lc && l == frag_len) {
+                continue;
+            }
+            let others: Vec<usize> = lens.iter().filter(|&&(s, _)| s != lc).map(|&(_, l)| l).collect();
+            let nearest_other = others.iter().copied().min_by_key(|&o| o.abs_diff(frag_len));
+            let x = Excision {
                 left: le,
                 right: re,
                 left_cut: lc,
@@ -122,20 +183,29 @@ pub fn excisions(
                 len: frag_len,
                 left_pad: off,
                 right_pad: frag_len - off - len,
-            });
+                fragments: lens.len(),
+                nearest_other,
+            };
+            // A band you cannot tell from the one beside it is not an answer
+            // to "how do I cut this out".
+            if x.band_is_clear() {
+                out.push(x);
+            }
         }
     };
 
     for (i, (e, cuts)) in usable.iter().enumerate() {
-        // One enzyme cutting twice does it on its own.
-        if cuts.len() == 2 {
-            consider((e, cuts[0]), (e, cuts[1]));
+        // One enzyme on its own, between any two of its own cuts.
+        for i in 0..cuts.len() {
+            for j in i + 1..cuts.len() {
+                consider((e, cuts, cuts[i]), (e, cuts, cuts[j]));
+            }
         }
-        // Two single-cutters, one either side.
-        if cuts.len() == 1 {
-            for (f, other) in usable.iter().skip(i + 1) {
-                if other.len() == 1 {
-                    consider((e, cuts[0]), (f, other[0]));
+        // Or two enzymes, a cut of each.
+        for (f, theirs) in usable.iter().skip(i + 1) {
+            for &a in cuts {
+                for &b in theirs {
+                    consider((e, cuts, a), (f, theirs, b));
                 }
             }
         }
@@ -146,10 +216,51 @@ pub fn excisions(
     out.sort_by(|x, y| {
         x.pad()
             .cmp(&y.pad())
+            .then_with(|| x.fragments.cmp(&y.fragments))
             .then_with(|| y.single_enzyme().cmp(&x.single_enzyme()))
             .then_with(|| (x.left.name, x.right.name).cmp(&(y.left.name, y.right.name)))
     });
     out.truncate(MAX_EXCISIONS);
+    out
+}
+
+/// Every cut the two enzymes make between them, in order and deduplicated —
+/// two enzymes cutting at the same base make one cut, as the digest does.
+fn cut_set(a: (&&'static Enzyme, &[usize], usize), b: (&&'static Enzyme, &[usize], usize)) -> Vec<usize> {
+    let mut all: Vec<usize> = a.1.to_vec();
+    if a.0.name != b.0.name {
+        all.extend_from_slice(b.1);
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The fragments a set of cuts gives, as `(start, length)`.
+///
+/// The same arithmetic [`crate::digest::digest`] does, over cut positions the
+/// caller already has rather than over the sequence again: this runs once per
+/// candidate pair, and searching the DNA afresh each time would be the
+/// slowest thing in Ori.
+fn fragment_lens(n: usize, circular: bool, cuts: &[usize]) -> Vec<(usize, usize)> {
+    if circular {
+        if cuts.is_empty() {
+            return vec![(0, n)];
+        }
+        if cuts.len() == 1 {
+            return vec![(cuts[0], n)];
+        }
+        return (0..cuts.len())
+            .map(|i| (cuts[i], region_len(n, true, cuts[i], cuts[(i + 1) % cuts.len()])))
+            .collect();
+    }
+    let mut out = Vec::new();
+    let mut prev = 0;
+    for &c in cuts.iter().filter(|&&c| c > 0 && c < n) {
+        out.push((prev, c - prev));
+        prev = c;
+    }
+    out.push((prev, n - prev));
     out
 }
 
@@ -163,12 +274,22 @@ mod tests {
         Plasmid::parse(data, "x").unwrap()
     }
 
-    /// Every excision really is a two-fragment digest with the region on one
-    /// of them — checked against the digest code, not against this module's
-    /// own arithmetic.
+    /// Every excision really is a digest that puts the region whole on one
+    /// fragment, on a band you can tell from the others — checked against the
+    /// digest code, not against this module's own arithmetic.
     fn check(p: &Plasmid, start: usize, end: usize, x: &Excision) {
         let d = digest::digest(p, &x.enzymes().iter().filter_map(|n| Enzyme::by_name(n)).collect::<Vec<_>>());
-        assert_eq!(d.fragments.len(), 2, "{x:?} gave {:?}", d.fragments);
+        assert_eq!(d.fragments.len(), x.fragments, "{x:?} gave {:?}", d.fragments);
+        // Every other band is far enough away to cut the right one out.
+        for f in d.fragments.iter().filter(|f| f.start != x.left_cut) {
+            let (a, b) = (x.len as f64, f.len as f64);
+            assert!(
+                (a - b).abs() >= GEL_RESOLUTION * a.max(b),
+                "{x:?}: {} bp band sits beside a {} bp one",
+                x.len,
+                f.len
+            );
+        }
         let frag = d
             .fragments
             .iter()
@@ -259,6 +380,75 @@ mod tests {
         // A single enzyme cutting twice is reported as one enzyme, not a pair.
         for x in out.iter().filter(|x| x.single_enzyme()) {
             assert_eq!(x.enzymes().len(), 1);
+        }
+    }
+
+    /// The point of the change: a third cut in the backbone no longer rules
+    /// a digest out. On pUC19's lacZα, EcoRI + PvuII is exactly that — PvuII
+    /// cuts twice — and it is a real answer, which the two-cut rule refused.
+    #[test]
+    fn a_digest_with_a_spare_cut_in_the_backbone_is_offered() {
+        let p = load(include_bytes!("../../samples/pUC19.gb"));
+        let sites = enzymes::find_all(&p.seq, p.circular);
+        // A stretch of the MCS. (This sample carries no annotations, which is
+        // why the region is given as numbers.)
+        let (start, end) = (400, 450);
+        let out = excisions(&p, &sites, start, end);
+        let extra: Vec<&Excision> = out.iter().filter(|x| x.fragments > 2).collect();
+        assert!(!extra.is_empty(), "no three-band digests offered at all");
+        // Each is a genuine digest with the region whole on one band.
+        for x in &extra {
+            check(&p, start, end, x);
+        }
+        // And the simple ones are still there and still preferred at equal
+        // padding: the extra cut is a concession, not the new default.
+        assert!(out.iter().any(|x| x.two_bands()));
+        for w in out.windows(2) {
+            if w[0].pad() == w[1].pad() {
+                assert!(w[0].fragments <= w[1].fragments, "{:?} before {:?}", w[0], w[1]);
+            }
+        }
+    }
+
+    /// The rule that replaced "exactly two cuts": you have to be able to tell
+    /// which band is yours. A fragment that would run beside another of
+    /// nearly the same size is not offered however neat its arithmetic.
+    #[test]
+    fn a_band_that_would_run_beside_another_is_not_offered() {
+        let p = load(include_bytes!("../../samples/pBR322.gb"));
+        let sites = enzymes::find_all(&p.seq, p.circular);
+        for (s, e) in [(100usize, 900usize), (1500, 2600), (3000, 3400)] {
+            for x in excisions(&p, &sites, s, e) {
+                let other = x.nearest_other.unwrap_or(0);
+                assert!(
+                    x.band_is_clear(),
+                    "{s}..{e}: offered a {} bp band next to a {other} bp one",
+                    x.len
+                );
+                // Said from the outside too, by the digest itself.
+                check(&p, s, e, &x);
+            }
+        }
+    }
+
+    /// A cut of a chosen enzyme landing inside the arc means the fragment
+    /// being described does not exist. Starting in the right place is not
+    /// enough — it has to end in the right place as well.
+    #[test]
+    fn a_fragment_cut_short_by_a_third_site_is_not_reported_at_its_full_length() {
+        let p = load(include_bytes!("../../samples/pBR322.gb"));
+        let sites = enzymes::find_all(&p.seq, p.circular);
+        for (s, e) in [(100usize, 900usize), (2000, 2400), (3900, 200)] {
+            for x in excisions(&p, &sites, s, e) {
+                let names: Vec<&'static Enzyme> = x.enzymes().iter().filter_map(|n| Enzyme::by_name(n)).collect();
+                let d = digest::digest(&p, &names);
+                let f = d
+                    .fragments
+                    .iter()
+                    .find(|f| f.start == x.left_cut)
+                    .unwrap_or_else(|| panic!("{x:?} claims a fragment the digest doesn't make"));
+                assert_eq!((f.len, f.end), (x.len, x.right_cut), "{x:?} is not the fragment at {}", x.left_cut);
+            }
         }
     }
 

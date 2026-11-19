@@ -317,11 +317,11 @@ fn Excisions() -> Element {
     rsx! {
         h3 { "Cut out the selection" }
         p { class: "muted small-text",
-            "Digests that release {label} ({region_len} bp) on one fragment: two cuts, nothing inside the region, so the gel has two bands and one of them is what you want."
+            "Digests that release {label} ({region_len} bp) on one fragment, with nothing cutting inside it. Where a digest gives more than two bands, the one you want is still far enough from the rest to cut out of the gel."
         }
         if found.is_empty() {
             p { class: "muted small-text",
-                "No two-cut digest releases this region — every candidate enzyme either cuts inside it or cuts the plasmid more than twice. A silent site can be added to a gene from its details card."
+                "No digest releases this region on a band you could pick out — every candidate enzyme either cuts inside it, cuts the plasmid too often, or would leave your fragment running beside another of nearly the same size. A silent site can be added to a gene from its details card."
             }
         } else {
             table { class: "list",
@@ -343,10 +343,28 @@ fn Excisions() -> Element {
                             let (lp, rp) = (x.left_pad, x.right_pad);
                             let cuts = format!("{} / {}", x.left_cut + 1, x.right_cut + 1);
                             let (len, single) = (x.len, x.single_enzyme());
+                            // How crowded the gel is, and what the band is
+                            // nearest to — the thing that decides whether
+                            // "take that band" is really instructions.
+                            let bands = x.fragments;
+                            let band_note = match x.nearest_other {
+                                Some(o) if bands > 2 => format!("{bands} bands; the nearest other is {o} bp"),
+                                Some(o) => format!("Two bands: {len} bp and {o} bp"),
+                                None => "One band".to_string(),
+                            };
                             rsx! {
                                 tr {
                                     td { class: "name", title: if single { "One enzyme, cutting twice" } else { "Double digest" }, "{title}" }
-                                    td { class: "num", "{len} bp" }
+                                    // The band count rides in this cell when
+                                    // it is worth saying. A column of its own
+                                    // pushed the table past the side pane,
+                                    // which clips rather than scrolls.
+                                    td { class: "num", title: "{band_note}",
+                                        "{len} bp"
+                                        if bands > 2 {
+                                            span { class: "muted", " · {bands} bands" }
+                                        }
+                                    }
                                     td {
                                         class: if lp + rp == 0 { "num unique" } else { "num muted" },
                                         title: "Bases carried along either side of the selection",
