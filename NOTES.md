@@ -375,7 +375,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
-| `drive33.py` | **dragging in the desktop app**: a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
+| `drive33.py` | **dragging in the desktop app** (and the reset button, which every gesture there leans on): a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
 | `drive32.py` | **protein scoring offline**: every outside request refused (release build, then the desktop app); the same catalytic residues come back, every model file from Ori's own origin, nothing outside attempted, nothing cached; and a copy without the model says it isn't installed. Needs the model (`tools/fetch_protein_model.py`) |
 | `drive31.py` | **unsaved edits are never replaced without asking**: a sample, the Open button, the library, Restore and Home each asked while edited — refused keeps the construct, its edit and the library; accepted proceeds; an unreadable file never asks; nothing edited never asks |
 | `drive30.py` | **desktop Open**: open a file by scripted answer, the notice names its path, Save goes back to that file under its own name (holding the edit), `.dna` lands beside it, a sample forgets the source, Cancel and a non-sequence file are handled |
@@ -1491,6 +1491,16 @@ visible box, since a demand that cannot be met is a correction every frame by an
 view is held at an edge: the overshoot keeps accumulating, so dragging back does nothing until all
 of it has been retraced. It now carries the previous position and moves by each step's delta, so
 reversing answers on the first step.
+
+### One button puts the plasmid back
+
+The zoom percentage has always been a reset for the zoom and the pan. It now also puts the
+**shape** back: a circular molecule drawn as a line is an override of what the molecule is, and
+leaving it cut open on screen is not "back to normal". So the button restores everything done to
+the view, and is dim only when there is nothing left to undo — including when the shape has been
+overridden at 100%, which is a view that needs resetting even though the zoom says otherwise. Its
+tooltip says which case it is ("drawn as it really is"), and the hint under the map now ends with
+"click % to reset".
 
 ### The desktop app's mouse events are not the browser's
 

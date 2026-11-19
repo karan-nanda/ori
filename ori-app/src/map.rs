@@ -1020,6 +1020,13 @@ pub fn PlasmidMap() -> Element {
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
     let linear = *ori.linear_view.read();
+    // A circular molecule's normal look is the ring, a linear one's is the
+    // line. The toggle is an override on top of that, so a reset has to undo
+    // it as well as the zoom — otherwise "back to normal" leaves the plasmid
+    // cut open on screen.
+    let circular = ori.plasmid.read().as_ref().is_some_and(|p| p.circular);
+    let shape_overridden = linear == circular;
+    let untouched = (k - 1.0).abs() < 1e-6 && tx == 0.0 && ty == 0.0 && !shape_overridden;
     let (vb_y, vb_h) = geo.read().as_ref().map(|g| g.vb).unwrap_or((0.0, H));
     // Centre of the visible box, for the zoom buttons.
     let mid_y = vb_y + vb_h / 2.0;
@@ -1188,7 +1195,7 @@ pub fn PlasmidMap() -> Element {
             // buttons (each used to be pinned to the corner on its own).
             div { class: "map-foot",
                 p { class: "map-hint muted",
-                    "Drag the DNA to select, click to clear · drag elsewhere — or Alt-drag, or middle-drag — to pan · scroll to zoom · double-click to zoom in"
+                    "Drag the DNA to select, click to clear · drag elsewhere, Alt-drag or middle-drag to pan · scroll to zoom · click % to reset"
                 }
                 div { class: "map-export",
                     span { class: "export-label", "Image" }
@@ -1258,12 +1265,19 @@ pub fn PlasmidMap() -> Element {
                     "−"
                 }
                 button {
-                    title: "Reset view (or double-click to zoom in)",
-                    class: if (k - 1.0).abs() < 1e-6 && tx == 0.0 && ty == 0.0 { "dim" } else { "" },
+                    title: if shape_overridden {
+                        "Back to the whole plasmid, drawn as it really is (or double-click to zoom in)"
+                    } else {
+                        "Back to the whole plasmid (or double-click to zoom in)"
+                    },
+                    class: if untouched { "dim" } else { "" },
                     onclick: move |_| {
                         view.k.set(1.0);
                         view.tx.set(0.0);
                         view.ty.set(0.0);
+                        // The shape goes back to the molecule's own, so one
+                        // button undoes everything done to the view.
+                        ori.linear_view.set(!circular);
                     },
                     "{zoom_pct}%"
                 }

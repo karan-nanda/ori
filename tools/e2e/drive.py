@@ -180,6 +180,38 @@ async def main():
         await pg.screenshot(path=f"{OUT}/8-dragged-to-edge.png")
         deep_zoom["drag"] = drag_checks
 
+        # One button puts the plasmid back the way it opened: the zoom, the
+        # position, and the shape. A circular molecule shown as a line is an
+        # override, so "back to normal" has to undo that too, or the plasmid
+        # stays cut open on screen.
+        async def view_state():
+            return await pg.evaluate("""() => {
+                const btn = document.querySelector('.zoom-controls button:last-child');
+                return {shape: document.querySelector('.map-frame').className.includes('line') ? 'line' : 'ring',
+                        zoom: btn.innerText.trim(), dim: btn.className.includes('dim')}; }""")
+
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(300)
+        reset_checks = {"opened": await view_state()}
+        await pg.locator(".zoom-controls button.view-toggle").click()   # ring -> line
+        await pg.wait_for_timeout(600)
+        reset_checks["after_toggle"] = await view_state()
+        bx = await pg.locator("svg.map").bounding_box()
+        await pg.mouse.move(bx["x"] + bx["width"] / 2, bx["y"] + bx["height"] / 2)
+        for _ in range(3):
+            await pg.mouse.wheel(0, -200)
+            await pg.wait_for_timeout(150)
+        reset_checks["zoomed"] = await view_state()
+        await pg.locator(".zoom-controls button").last.click()
+        await pg.wait_for_timeout(600)
+        reset_checks["after_reset"] = await view_state()
+        reset_checks["restores_everything"] = (
+            reset_checks["after_reset"] == reset_checks["opened"]
+            and reset_checks["opened"]["dim"]
+            and not reset_checks["after_toggle"]["dim"]
+        )
+        deep_zoom["reset"] = reset_checks
+
         # And panning far away can't throw the molecule off either.
         box = await pg.locator("svg.map").bounding_box()
         await pg.mouse.move(box["x"] + 30, box["y"] + 30)
