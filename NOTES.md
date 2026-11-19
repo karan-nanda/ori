@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 270 pass
+- `cargo test -p ori-core`: 287 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -381,6 +381,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive44.py` | **restriction cloning**: the donor block opened by hand, a piece chosen, a digest built, and the product checked rather than the row that offered it |
 | `drive43.py` | **the peaks behind a difference**: the letters read back out of the drawing and held against the DNA, forward and reverse |
 | `drive42.py` | **the record**: downloaded and read as a file — the sequence fingerprint, the unread stretches by position, the standard, and the admission that it is not signed |
 | `drive41.py` | **the verdict**: five sets of traces with known faults — partial, clean, a point mutation, a dropped base, a stranger — and the three answers Ori is allowed to give |
@@ -501,6 +502,7 @@ number but not a plausible wrong one.
   - `ab1.rs`: reading Sanger trace files, with the quality scores that make them worth reading
   - `verify.rs`: the verdict — confirmed, differs, or not fully read — and the evidence
   - `record.rs`: that verdict as a file to keep, for a batch record
+  - `ligate.rs`: restriction cloning — which ends join, which way round, and which digest to use
   - `sequencing.rs`: a primer set that reads the whole molecule — see "Sequencing"
   - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code,
     `synonyms()`, and the eight `Host` codon usage tables — see "Codon usage")
@@ -1665,6 +1667,41 @@ distance asked for, and never changes direction while being held against the edg
 a shudder looks like in the numbers. `drive33.py` asks the same of the desktop app, and also that
 the distance panned matches the pointer rather than some multiple of it.
 
+## Restriction cloning
+
+Built 2026-11-19 (`41c0f63` the biology, `05a9ce7` the planner and the panel). The oldest way of
+putting a gene into a plasmid and still the commonest, and the one method Ori had no answer for —
+Gibson and Golden Gate were built first because they are newer, not because they are used more.
+
+**The rule for joining.** Two cut ends anneal when they expose the same overhang *in the same
+direction*. The direction is half the rule and the half that gets forgotten: KpnI leaves a 3′
+`GTAC` and Acc65I a 5′ `GTAC` — the same four letters at opposite ends of the strands — and they
+will not ligate however alike they read. Acc65I was added to the catalogue so that pair can be
+stated rather than described.
+
+**Nothing is special-cased per enzyme.** A junction is built by joining two top strands, and
+whether a site survives is answered by looking for it in the product. BamHI into BglII gives
+`GGATCT`, which neither cuts, and that falls out of the arithmetic instead of sitting in a table
+of compatible pairs somebody has to keep up to date.
+
+**A piece carries both strands**, because they are not the same length: a 5′ overhang at one end
+and a 3′ at the other leaves one strand longer by both overhangs. That is what the molecule
+really looks like, and a test asserting otherwise first called it a bug.
+
+**Two ends can be compatible one way round and not the other** — a 3-base overhang meeting a
+4-base one. So `Plan::product` is the donor's own orientation where that ligation exists and the
+other one where it does not, and says which it is rather than claiming a plasmid nobody can
+build. `insert_len` is measured from the product for the same reason.
+
+`plans` searches for one enzyme cutting the vector twice or two cutting once each, which also cut
+the donor either side of the piece and nowhere inside it, and ranks cloning that can only go in
+one way and cannot leave an empty vector first. **The larger of the two vector pieces is taken as
+the backbone** — nearly always right, and better written down than silently assumed.
+
+In the panel it is its own section under the donor picker in the Assembly tab, not a third
+method beside Gibson and Golden Gate: those stage several fragments and design primers, this
+takes one piece and asks which digest carries it.
+
 ## Is my construct right?
 
 Built 2026-11-19 (`12c3b24` align, `af7aa08` ab1, `057af78` verify, `ba74867` the UI), after
@@ -1804,6 +1841,16 @@ the previous one's timer.
 
 ## Gotchas
 
+- **A closed `<details>` only hides its contents if its `display` is the browser's own.**
+  `.file-fragment` and `.paste-fragment` are grids, so a closed one laid its contents out and
+  painted them over whatever followed — the donor picker sat on top of the Method controls.
+  `details:not([open]) > *:not(summary) { display: none }` puts the behaviour back. The bug hid
+  for as long as it did because the browser checks reached past the summary to the hidden file
+  input instead of clicking it open, which is what `drive44.py` now does.
+- **Killing `dx serve` mid-build corrupts the wasm incremental cache.** The next build fails with
+  `rust-lld: undefined symbol: anon.…llvm.…` while a plain `cargo build` succeeds. Delete
+  `target/wasm32-unknown-unknown/wasm-dev/incremental` and serve again. Happened twice in one
+  session; it is the restart, not the code.
 - **Nothing is ever written to C:.** The user's rule, recorded in `D:\RUST BIO\CLAUDE.md`
   (outside the repo, loaded every session): no prototyping, temp files, test data, saves or
   deletions on C:, only under `D:\RUST BIO`. Run commands with `TEMP`, `TMP`, `TMPDIR` set to
