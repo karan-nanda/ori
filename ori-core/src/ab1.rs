@@ -262,8 +262,16 @@ mod tests {
     /// whatever the reader happens to expect. Written from the format's own
     /// rules — a header, a directory, and data after it — which is the only
     /// way to check a reader when no real instrument file is to hand.
+    struct Item {
+        tag: [u8; 4],
+        number: i32,
+        kind: u16,
+        count: i32,
+        data: Vec<u8>,
+    }
+
     struct Abif {
-        entries: Vec<(([u8; 4], i32), u16, i32, Vec<u8>)>,
+        entries: Vec<Item>,
     }
 
     impl Abif {
@@ -273,8 +281,8 @@ mod tests {
 
         /// `kind` is the ABIF element type: 2 = byte, 2 = char for our
         /// purposes, 18 = pString, 10 = date, 11 = time.
-        fn add(mut self, tag: &[u8; 4], num: i32, kind: u16, count: i32, data: &[u8]) -> Abif {
-            self.entries.push(((*tag, num), kind, count, data.to_vec()));
+        fn add(mut self, tag: &[u8; 4], number: i32, kind: u16, count: i32, data: &[u8]) -> Abif {
+            self.entries.push(Item { tag: *tag, number, kind, count, data: data.to_vec() });
             self
         }
 
@@ -287,7 +295,7 @@ mod tests {
             out[4..6].copy_from_slice(&101i16.to_be_bytes());
 
             let mut blocks = Vec::new();
-            for (_, _, _, data) in &self.entries {
+            for Item { data, .. } in &self.entries {
                 if data.len() <= 4 {
                     blocks.push(None); // held inline, in the entry itself
                 } else {
@@ -296,10 +304,10 @@ mod tests {
                 }
             }
             let dir_at = out.len() as i32;
-            for (i, ((tag, num), kind, count, data)) in self.entries.iter().enumerate() {
+            for (i, Item { tag, number, kind, count, data }) in self.entries.iter().enumerate() {
                 let mut e = Vec::with_capacity(ENTRY_LEN);
                 e.extend_from_slice(tag);
-                e.extend_from_slice(&num.to_be_bytes());
+                e.extend_from_slice(&number.to_be_bytes());
                 e.extend_from_slice(&kind.to_be_bytes());
                 e.extend_from_slice(&1u16.to_be_bytes()); // element size
                 e.extend_from_slice(&count.to_be_bytes());

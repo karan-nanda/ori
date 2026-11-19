@@ -27,3 +27,4 @@ pub mod snapgene;
 pub mod stats;
 pub mod store;
 pub mod sync;
+pub mod verify;

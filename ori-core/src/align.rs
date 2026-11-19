@@ -106,6 +106,22 @@ impl Aligned {
     pub fn clipped(&self, read_len: usize) -> (usize, usize) {
         (self.read_from, read_len - self.read_to)
     }
+
+    /// Where the aligned stretch sits in the read **as the aligner turned it
+    /// round** — the reverse complement, for a reverse-strand hit.
+    ///
+    /// [`Aligned::read_from`] and `read_to` name bases of the read as the
+    /// caller gave it, which is what a person wants to be told. Anything
+    /// walking the steps alongside the read's own bases or scores needs the
+    /// other one, and getting them mixed up reads a trace's quality
+    /// backwards — which looks like it works, because a wrongly scored
+    /// difference is still a difference.
+    pub fn oriented_span(&self, read_len: usize) -> (usize, usize) {
+        match self.strand {
+            Strand::Reverse => (read_len - self.read_to, read_len - self.read_from),
+            _ => (self.read_from, self.read_to),
+        }
+    }
 }
 
 /// Align `read` to `template`, trying both strands.
@@ -445,6 +461,27 @@ mod tests {
         let b = align(&p.seq, p.circular, &dna::revcomp(&read)).unwrap();
         assert_eq!((b.strand, b.start, b.end), (Strand::Reverse, from, from + len));
         assert_eq!(b.mismatches, 5);
+    }
+
+    /// Walking the steps means indexing the read the aligner actually used,
+    /// which for a reverse hit is the reverse complement. The span has to
+    /// point at the same bases from either end.
+    #[test]
+    fn the_oriented_span_names_the_same_bases_from_either_end() {
+        let t = tmpl();
+        let mut read = b"TTTTTTTTTTTTTTTTTTTT".to_vec();
+        read.extend_from_slice(&t[80..180]);
+        let rc = dna::revcomp(&read);
+        let a = align(&t, true, &rc).unwrap();
+        assert_eq!(a.strand, Strand::Reverse);
+        let (o_from, o_to) = a.oriented_span(rc.len());
+        // The oriented read is the reverse complement of what we handed over,
+        // and its aligned stretch is the template's own bases.
+        let oriented = dna::revcomp(&rc);
+        assert_eq!(&oriented[o_from..o_to], &t[a.start..a.end]);
+        // A forward hit's two spans are the same thing.
+        let f = align(&t, true, &read).unwrap();
+        assert_eq!(f.oriented_span(read.len()), (f.read_from, f.read_to));
     }
 
     /// A read from another tube belongs to no part of this molecule, and
