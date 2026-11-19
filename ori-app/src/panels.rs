@@ -488,10 +488,26 @@ fn EnzymesPanel() -> Element {
     }
 }
 
+/// The two halves of the Primers tab: designing what to sequence, and
+/// reading back what came of it. A view switch rather than an eighth tab —
+/// the bar only just fits seven, and these are two ends of one job anyway.
+#[derive(Clone, Copy, PartialEq)]
+enum PrimerView {
+    Design,
+    Verify,
+}
+
 #[component]
 fn PrimersPanel() -> Element {
     let mut ori = use_ori();
     let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let view = use_signal(|| PrimerView::Design);
+    if *view.read() == PrimerView::Verify {
+        return rsx! {
+            PrimerViewSwitch { view }
+            crate::verify_panel::VerifyView {}
+        };
+    }
     let cond = TmConditions::default();
 
     // Seed the PCR region from the current selection when the panel opens.
@@ -537,6 +553,7 @@ fn PrimersPanel() -> Element {
     let saved = ori.saved_primers.read().clone();
 
     rsx! {
+        PrimerViewSwitch { view }
         if !saved.is_empty() {
             h3 { "Primers in this file" }
             p { class: "muted small-text", "Saved with the file. Click one to see where it binds." }
@@ -961,6 +978,28 @@ fn DigestPanel() -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Design, or check what came back. Deliberately two words each: the switch
+/// sits in a pane that clips rather than scrolls.
+#[component]
+fn PrimerViewSwitch(view: Signal<PrimerView>) -> Element {
+    let mut view = view;
+    rsx! {
+        div { class: "view-switch",
+            button {
+                class: if *view.read() == PrimerView::Design { "active" } else { "" },
+                onclick: move |_| view.set(PrimerView::Design),
+                "Design"
+            }
+            button {
+                class: if *view.read() == PrimerView::Verify { "active" } else { "" },
+                title: "Check this construct against its sequencing traces",
+                onclick: move |_| view.set(PrimerView::Verify),
+                "Verify"
             }
         }
     }

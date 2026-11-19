@@ -215,20 +215,20 @@ impl Verdict {
     }
 
     /// One line, the way somebody would say it out loud.
-    pub fn summary(&self, p: &Plasmid) -> String {
-        let n = p.len().max(1);
+    pub fn summary(&self, name: &str, len: usize) -> String {
+        let n = len.max(1);
         let pct = |x: usize| (x as f64 * 100.0 / n as f64).round() as usize;
         match self.outcome {
             Outcome::NothingPlaced => "No read matches this construct at all.".to_string(),
             Outcome::Confirmed => format!(
                 "{} is confirmed: every base read, {}% of it on both strands.",
-                p.name,
+                name,
                 pct(self.confirmed_both_ways())
             ),
             Outcome::Incomplete => format!(
                 "Nothing disagrees, but {}% of {} was read — {} stretch(es) unread.",
                 pct(self.covered()),
-                p.name,
+                name,
                 self.unread.len()
             ),
             Outcome::Differs => {
@@ -236,7 +236,7 @@ impl Verdict {
                 let broken = self.confident().filter(|d| d.effect.breaks_protein()).count();
                 format!(
                     "{} differs from its design: {c} confirmed difference(s){}.",
-                    p.name,
+                    name,
                     if broken > 0 { format!(", {broken} of them changing a protein") } else { String::new() }
                 )
             }
@@ -570,7 +570,7 @@ mod tests {
         assert!(v.unread.is_empty());
         assert!(v.differences.is_empty(), "{:?}", v.differences);
         assert!(v.confirmed_both_ways() > p.len() / 2);
-        assert!(v.summary(&p).contains("confirmed"));
+        assert!(v.summary(&p.name, p.len()).contains("confirmed"));
     }
 
     /// The answer that gets skipped, and the one that lets a wrong plasmid
@@ -584,7 +584,7 @@ mod tests {
         assert!(v.differences.is_empty());
         assert!(v.covered() < p.len());
         assert!(!v.unread.is_empty());
-        assert!(v.summary(&p).contains("unread"), "{}", v.summary(&p));
+        assert!(v.summary(&p.name, p.len()).contains("unread"), "{}", v.summary(&p.name, p.len()));
     }
 
     /// A point mutation in a gene, found and named: which residue, what it
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(v.reads.len(), 1);
         assert!(v.reads[0].placed.is_none());
         assert!(v.differences.is_empty(), "a stranger must not generate differences");
-        assert!(v.summary(&p).contains("No read matches"));
+        assert!(v.summary(&p.name, p.len()).contains("No read matches"));
     }
 
     /// A read across the origin is ordinary on a plasmid, and the coverage

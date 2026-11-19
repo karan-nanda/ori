@@ -33,6 +33,7 @@ mod map;
 mod panels;
 mod protein;
 mod seqview;
+mod verify_panel;
 
 const CSS: Asset = asset!("/assets/main.css");
 const PUC19: &[u8] = include_bytes!("../../samples/pUC19.gb");
