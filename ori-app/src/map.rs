@@ -927,12 +927,30 @@ pub fn PlasmidMap() -> Element {
         view.ty.set(0.0);
     }));
 
+    // Measure the map on screen. This asks the page, rather than the mounted
+    // element's own `get_client_rect`: that call never answers in the desktop
+    // build, so the cached rect stayed at its 1x1 starting value and every
+    // pixel of a drag was read as a thousand map units — the map slammed into
+    // its edge the instant you touched it. Nothing said so; it simply never
+    // resolved.
     let refresh_rect = move || {
         spawn(async move {
-            if let Some(el) = svg_el.peek().clone()
-                && let Ok(r) = el.get_client_rect().await {
-                    rect.set((r.origin.x, r.origin.y, r.size.width.max(1.0), r.size.height.max(1.0)));
-                }
+            let got = document::eval(
+                r#"
+                const el = document.querySelector("svg.map");
+                if (!el) { return null; }
+                const r = el.getBoundingClientRect();
+                return [r.left, r.top, r.width, r.height];
+                "#,
+            )
+            .join::<Option<[f64; 4]>>()
+            .await;
+            if let Ok(Some([x, y, w, h])) = got
+                && w > 1.0
+                && h > 1.0
+            {
+                rect.set((x, y, w, h));
+            }
         });
     };
 
@@ -1006,6 +1024,40 @@ pub fn PlasmidMap() -> Element {
     // Centre of the visible box, for the zoom buttons.
     let mid_y = vb_y + vb_h / 2.0;
 
+    // What a press on the map does. It lives here, rather than only on the
+    // `<svg>`, because a press that lands on a shape never reaches the svg in
+    // the desktop build: there, an event stops at the nearest element that has
+    // any listener of its own, and every arc and label has one for its tooltip.
+    // In a browser it bubbles and the svg alone would do — which is exactly why
+    // this looked fine in every browser check while the desktop app could not
+    // be dragged by the molecule at all.
+    let press = move |e: Event<MouseData>| {
+        let (mut view, mut drag) = (view, drag);
+        refresh_rect();
+        let c = e.client_coordinates();
+        view.panned.set(false);
+        view.live.set(None);
+        // Press on the DNA => select; anywhere else => pan. Holding
+        // Alt, or using the middle button, pans wherever you grab:
+        // zoomed in, the molecule fills the card and there is no
+        // empty space left to take hold of.
+        let force_pan = e.modifiers().alt()
+            || e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary);
+        if force_pan {
+            e.prevent_default(); // the middle button's autoscroll
+        }
+        let (mx, my) = to_map(c.x, c.y);
+        let on_dna = !force_pan && geo.peek().as_ref().is_some_and(|g| g.on_dna(mx, my));
+        let frame = geo.peek().as_ref().map(|g| g.frame).unwrap_or(Frame::Circular);
+        let n = ori.plasmid.peek().as_ref().map(|p| p.len()).unwrap_or(0);
+        if on_dna && n > 0 {
+            let anchor = pos_at(frame, mx, my, n);
+            drag.set(Some(Drag::Select { x0: c.x, y0: c.y, anchor, last: anchor, delta: 0 }));
+        } else {
+            drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, moved: 0.0 }));
+        }
+    };
+
     rsx! {
         div {
             class: "{frame_class}",
@@ -1025,36 +1077,14 @@ pub fn PlasmidMap() -> Element {
                 },
                 onmouseenter: move |_| refresh_rect(),
                 onwheel: move |e| {
+                    refresh_rect();
                     e.prevent_default();
                     let c = e.client_coordinates();
                     let (vx, vy) = to_view(c.x, c.y);
                     let dy = e.delta().strip_units().y;
                     zoom_at(vx, vy, (-dy * 0.0015).exp().clamp(0.5, 2.0));
                 },
-                onmousedown: move |e| {
-                    let c = e.client_coordinates();
-                    view.panned.set(false);
-                    view.live.set(None);
-                    // Press on the DNA => select; anywhere else => pan. Holding
-                    // Alt, or using the middle button, pans wherever you grab:
-                    // zoomed in, the molecule fills the card and there is no
-                    // empty space left to take hold of.
-                    let force_pan = e.modifiers().alt()
-                        || e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary);
-                    if force_pan {
-                        e.prevent_default(); // the middle button's autoscroll
-                    }
-                    let (mx, my) = to_map(c.x, c.y);
-                    let on_dna = !force_pan && geo.peek().as_ref().is_some_and(|g| g.on_dna(mx, my));
-                    let frame = geo.peek().as_ref().map(|g| g.frame).unwrap_or(Frame::Circular);
-                    let n = ori.plasmid.peek().as_ref().map(|p| p.len()).unwrap_or(0);
-                    if on_dna && n > 0 {
-                        let anchor = pos_at(frame, mx, my, n);
-                        drag.set(Some(Drag::Select { x0: c.x, y0: c.y, anchor, last: anchor, delta: 0 }));
-                    } else {
-                        drag.set(Some(Drag::Pan { x0: c.x, y0: c.y, moved: 0.0 }));
-                    }
-                },
+                onmousedown: press,
                 onmousemove: move |e| {
                     let c = e.client_coordinates();
                     let current = *drag.peek();
@@ -1122,7 +1152,21 @@ pub fn PlasmidMap() -> Element {
                     }
                 },
                 onmouseup: move |_| finish_drag(true),
-                onmouseleave: move |_| finish_drag(false),
+                onmouseleave: move |e: Event<MouseData>| {
+                    // The desktop build reports a leave the moment the pointer
+                    // is over one of the map's own children — an arc, a label —
+                    // so a drag that crossed the molecule was abandoned where it
+                    // started. A browser never does this, which is why every
+                    // browser check passed while the desktop app could not be
+                    // dragged by the plasmid at all. A leave whose position is
+                    // still inside the map's box is that, and not an exit.
+                    let c = e.client_coordinates();
+                    let (rx, ry, rw, rh) = *rect.peek();
+                    let inside = c.x >= rx && c.x <= rx + rw && c.y >= ry && c.y <= ry + rh;
+                    if !inside {
+                        finish_drag(false);
+                    }
+                },
                 ondoubleclick: move |e| {
                     let c = e.client_coordinates();
                     let (vx, vy) = to_view(c.x, c.y);

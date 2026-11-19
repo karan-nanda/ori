@@ -375,6 +375,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive33.py` | **dragging in the desktop app**: a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
 | `drive32.py` | **protein scoring offline**: every outside request refused (release build, then the desktop app); the same catalytic residues come back, every model file from Ori's own origin, nothing outside attempted, nothing cached; and a copy without the model says it isn't installed. Needs the model (`tools/fetch_protein_model.py`) |
 | `drive31.py` | **unsaved edits are never replaced without asking**: a sample, the Open button, the library, Restore and Home each asked while edited — refused keeps the construct, its edit and the library; accepted proceeds; an unreadable file never asks; nothing edited never asks |
 | `drive30.py` | **desktop Open**: open a file by scripted answer, the notice names its path, Save goes back to that file under its own name (holding the edit), `.dna` lands beside it, a sample forgets the source, Cancel and a non-sequence file are handled |
@@ -1491,6 +1492,28 @@ view is held at an edge: the overshoot keeps accumulating, so dragging back does
 of it has been retraced. It now carries the previous position and moves by each step's delta, so
 reversing answers on the first step.
 
+### The desktop app's mouse events are not the browser's
+
+Every drag fix above passed in a browser while the desktop app could not be dragged by the
+molecule at all, and dragging anywhere sent the map flying. Two desktop-only faults, neither of
+which any browser check could have seen — the lesson is in `drive33.py`, which drives the real
+executable:
+
+- **A leave is reported when the pointer moves onto the map's own children.** `onmouseleave` on the
+  `<svg>` fires in the desktop build the moment the pointer is over an arc or a label, and that
+  handler ends the drag — so a drag that began on the plasmid was cancelled before it moved. A
+  browser only fires leave when the pointer really exits. The handler now compares the event's
+  position with the map's box and ignores a "leave" that is still inside it.
+- **`get_client_rect` on the mounted element never answers there.** Nothing errors; the future
+  simply never resolves, so the cached rect kept its 1x1 starting value, the scale came out at
+  0.001, and every pointer pixel was read as a thousand map units — the view slammed into its edge
+  the instant it moved. The map is now measured with `document::eval` and `getBoundingClientRect`,
+  which the app already relies on elsewhere, and it is re-measured on every press and wheel as well
+  as on mount and entry, since the layout settles late and panes open and close.
+
+Events do bubble in the desktop build: a press on a shape reaches the `<svg>` on its own, as a
+version of this that put a handler on every arc proved by firing twice.
+
 The ring/line toggle is a **drawing** rather than a glyph: `—` for "show as a straight line" read
 as a window's minimise button sitting in the corner of a card. It is now a strand with two blunt
 end caps (kept short, or it reads as a capital H) and a circle for the way back.
@@ -1501,7 +1524,8 @@ map — a blank map is perfectly valid markup, so counting elements proves nothi
 the molecule by a feature arc three ways (plain, Alt, middle), and checks that a long drag moves
 in even steps — a teleport shows up as one step far bigger than the rest — stops short of the
 distance asked for, and never changes direction while being held against the edge, which is what
-a shudder looks like in the numbers.
+a shudder looks like in the numbers. `drive33.py` asks the same of the desktop app, and also that
+the distance panned matches the pointer rather than some multiple of it.
 
 ## Gotchas
 
