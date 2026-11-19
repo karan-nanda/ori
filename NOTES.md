@@ -375,6 +375,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive36.py` | **the edited marker**: fresh, edited, saved, undone, a *different* edit at the same history depth, and back at the saved molecule — the third-to-last is the one that used to read as saved and let the work go |
 | `drive35.py` | **turning the molecule**: the gene at the front afterwards, length, GC, features and cut counts unchanged, Biopython reading the saved file, undo, and a flip that keeps every protein |
 | `drive34.py` | **the menu bar**: every item pressed and checked against the molecule afterwards, items dead only when they should be, one open menu swapped for its neighbour, Escape closing, both Help sheets |
 | `drive33.py` | **dragging in the desktop app** (and the reset button, which every gesture there leans on): a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
@@ -1446,6 +1447,26 @@ is the house style of every generated dashboard, and it is what this was redesig
 - `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
   carries a `title`, which is where the full text went; keep that up if you add a name column.
 
+## "Edited" means the molecule differs from the saved one
+
+It used to mean *the undo history is at a different depth than when it was saved*, which is the
+same thing right up until it isn't: undo once, make some other edit, and the depth matches again
+while the molecule does not. Ori then called it saved — the mark cleared, the close guard let the
+window go, and the work went with it. Found by `drive35.py` doing exactly that by accident while
+checking something else.
+
+`Ori::clean_mark` is now a fingerprint of the molecule that was last loaded or saved (name,
+description, topology, sequence, and every feature's kind, label, span, strand and qualifiers —
+everything a file carries, and nothing a file doesn't, so the selection and the view are left out).
+`refresh_dirty` hashes what is on screen and compares. It cannot drift, it still clears when you
+undo back to the loaded state, and it now also clears when you arrive back at the saved molecule by
+some *other* route — which the depth version could never do.
+
+The cost is hashing the sequence on every edit, which at plasmid sizes is nothing.
+
+`drive36.py` walks the whole sequence: fresh, edited, saved, undone, a different edit at the same
+depth (the step that used to read as saved), and back to the saved molecule again.
+
 ## Turning the molecule round
 
 `ori-core/src/orient.rs`. Two things every cloner needs, neither of which is an edit — the same
@@ -1710,8 +1731,8 @@ the distance panned matches the pointer rather than some multiple of it.
   moves the view with an undo, but *only* when that step changed the topology, since the map's ◯/—
   toggle is a deliberate override that an unrelated undo must not tidy away. If you add another
   signal that an `edit`/`mutate`/`annotate` caller sets alongside the plasmid, it needs the same
-  treatment or it will have the same bug. (`ori.dirty` is the deliberate exception: undoing back to
-  the loaded state still says "edited", which errs towards warning before the tab closes.)
+  treatment or it will have the same bug. (`ori.dirty` is no longer an exception: it is recomputed from the
+  molecule itself — see the section on what "edited" means.)
 - **An rsx format string can't hold an expression.** `"{if x { \"a\" } else { \"b\" }}"` is a parse
   error from the macro, not a type error, and the message points at the whole string. Compute the
   value into a binding above the `rsx!` and interpolate that.

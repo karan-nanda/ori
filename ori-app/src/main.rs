@@ -263,12 +263,17 @@ pub struct Ori {
     pub redo: Signal<Vec<Rc<Plasmid>>>,
     /// Edited since load/export.
     pub dirty: Signal<bool>,
-    /// Where the file on disk sits in the history: the undo depth at the last
-    /// load or export. `None` means nothing on disk matches this at all (an
-    /// assembly we built). Since a new edit clears the redo stack, the undo
-    /// depth is a unique position in a linear history, which is what lets
-    /// undoing back to the loaded state stop calling itself edited.
-    pub clean_at: Signal<Option<usize>>,
+    /// What the molecule looked like when it was last loaded or saved, as a
+    /// fingerprint. `None` means nothing on disk matches it at all (an
+    /// assembly we built).
+    ///
+    /// This used to be the undo *depth*, which is wrong in a way that loses
+    /// work: undo once and make some different edit, and the depth matches
+    /// again while the molecule does not, so Ori calls it saved and the close
+    /// guard lets it go without a word. Comparing the molecule itself cannot
+    /// drift like that, and still lets undoing back to the loaded state stop
+    /// calling itself edited.
+    pub clean_mark: Signal<Option<u64>>,
     /// One-line message after an edit ("Inserted 6 bp · trimmed: tet").
     pub notice: Signal<Option<String>>,
     pub sites: Memo<Rc<SiteTable>>,
@@ -408,9 +413,9 @@ impl Ori {
         self.undo.set(vec![]);
         self.redo.set(vec![]);
         self.notice.set(notice);
-        // A file we parsed is on disk as it stands; one we built never was, so
-        // there is no history position that counts as saved.
-        self.clean_at.set((!dirty).then_some(0));
+        // A file we parsed is on disk as it stands; one we built never was.
+        let mark = (!dirty).then(|| fingerprint(self.plasmid.peek().as_deref().unwrap()));
+        self.clean_mark.set(mark);
         self.set_dirty(dirty);
         let d = *self.doc.peek();
         self.doc.set(d + 1);
@@ -484,7 +489,7 @@ impl Ori {
         self.notice.set(None);
         self.undo.set(vec![]);
         self.redo.set(vec![]);
-        self.clean_at.set(Some(0));
+        self.clean_mark.set(None);
         // Clears the beforeunload guard too: there is nothing left to lose.
         self.set_dirty(false);
         let d = *self.doc.peek();
@@ -500,13 +505,20 @@ impl Ori {
         self.selection.set(None);
     }
 
-    /// Recompute "edited" from *where we are in the history*, rather than from
-    /// the fact that something happened. Undoing back to the state that was
-    /// loaded leaves nothing to save, and saying "edited" there means the tab
-    /// warns about work that doesn't exist.
+    /// Recompute "edited" by comparing the molecule with the one that was
+    /// loaded or saved, rather than from the fact that something happened.
+    /// Undoing back to that molecule leaves nothing to save, and saying
+    /// "edited" there means warning about work that doesn't exist.
     fn refresh_dirty(self) {
-        let at = self.undo.peek().len();
-        self.set_dirty(*self.clean_at.peek() != Some(at));
+        let now = self.plasmid.peek().as_deref().map(fingerprint);
+        let clean = *self.clean_mark.peek();
+        self.set_dirty(match (now, clean) {
+            (Some(now), Some(clean)) => now != clean,
+            // Nothing open is nothing to lose; a molecule with no saved
+            // counterpart always counts as unsaved.
+            (None, _) => false,
+            (Some(_), None) => true,
+        });
     }
 
     fn set_dirty(mut self, d: bool) {
@@ -730,10 +742,10 @@ impl Ori {
                 &|kind: &str| feature_color(kind).to_string(),
             )),
         };
-        // The file holds the molecule as it was at the click, so that is the
-        // history position it marks as saved — even if the person goes on
-        // editing while a Save dialog is open.
-        let depth = self.undo.peek().len();
+        // The file holds the molecule as it was at the click, so that is what
+        // counts as saved — even if the person goes on editing while a Save
+        // dialog is open, in which case the edits made meanwhile stay unsaved.
+        let saved_mark = fingerprint(&p);
         self.offer(file, payload, String::new(), move |mut ori| {
             if format != SaveAs::Fasta {
                 // This history position is now the one on disk, so undoing
@@ -742,7 +754,7 @@ impl Ori {
                 // saving one doesn't mean the edits are safe. GenBank and
                 // SnapGene both carry them. A cancelled dialog never gets
                 // here, so the edits are never marked safe without a file.
-                ori.clean_at.set(Some(depth));
+                ori.clean_mark.set(Some(saved_mark));
                 ori.refresh_dirty();
             }
             after(ori);
@@ -1089,6 +1101,32 @@ pub enum SaveAs {
     SnapGene,
 }
 
+/// A molecule's identity, for telling "this is what was saved" from "this is
+/// something else". Everything a file would carry goes in; the selection and
+/// the view do not, because saving and reopening would not bring them back.
+fn fingerprint(p: &Plasmid) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p.name.hash(&mut h);
+    p.description.hash(&mut h);
+    p.circular.hash(&mut h);
+    p.seq.hash(&mut h);
+    for f in &p.features {
+        f.kind.hash(&mut h);
+        f.label.hash(&mut h);
+        f.start.hash(&mut h);
+        f.end.hash(&mut h);
+        match f.strand {
+            Strand::Forward => 0u8,
+            Strand::Reverse => 1,
+            Strand::None => 2,
+        }
+        .hash(&mut h);
+        f.qualifiers.hash(&mut h);
+    }
+    h.finish()
+}
+
 pub fn use_ori() -> Ori {
     use_context::<Ori>()
 }
@@ -1290,7 +1328,7 @@ fn App() -> Element {
         undo: Signal::new(vec![]),
         redo: Signal::new(vec![]),
         dirty: Signal::new(false),
-        clean_at: Signal::new(Some(0)),
+        clean_mark: Signal::new(None),
         notice: Signal::new(None),
         sites,
         orfs,
