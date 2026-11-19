@@ -376,7 +376,11 @@ button, .button, .chip, .tab { transition: background-color 110ms ease, border-c
 .find-mark { fill: var(--accent); opacity: 0.62; cursor: pointer; }
 .find-mark:hover { opacity: 0.9; }
 .map-hint { margin: 0; min-width: 0; font-size: 11.5px; line-height: 1.35;
-  pointer-events: none !important; color: var(--muted); }
+  pointer-events: none !important; color: var(--muted); transition: opacity 500ms ease; }
+/* Kept in the layout rather than removed: the row it shares with the export
+   controls would re-flow around it, and the controls would jump sideways. */
+.map-hint.gone { opacity: 0; }
+.zoom-controls button.reset-view { display: flex; align-items: center; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

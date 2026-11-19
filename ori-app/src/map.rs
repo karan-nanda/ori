@@ -1020,6 +1020,20 @@ pub fn PlasmidMap() -> Element {
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
     let linear = *ori.linear_view.read();
+    // The hint under the map is for the first few seconds of a molecule's
+    // life. It goes after five of them, or the moment the pointer moves over
+    // the map — by then it is being read by nobody and is only in the way.
+    let mut hint = use_signal(|| true);
+    use_effect(move || {
+        let _ = ori.doc.read(); // a newly opened molecule gets it again
+        hint.set(true);
+        spawn(async move {
+            let _ = document::eval("await new Promise(r => setTimeout(r, 5000)); return 1;")
+                .join::<i32>()
+                .await;
+            hint.set(false);
+        });
+    });
     // A circular molecule's normal look is the ring, a linear one's is the
     // line. The toggle is an override on top of that, so a reset has to undo
     // it as well as the zoom — otherwise "back to normal" leaves the plasmid
@@ -1093,6 +1107,9 @@ pub fn PlasmidMap() -> Element {
                 },
                 onmousedown: press,
                 onmousemove: move |e| {
+                    if *hint.peek() {
+                        hint.set(false);
+                    }
                     let c = e.client_coordinates();
                     let current = *drag.peek();
                     match current {
@@ -1194,8 +1211,9 @@ pub fn PlasmidMap() -> Element {
             // so a narrow map wraps the hint instead of running it under the
             // buttons (each used to be pinned to the corner on its own).
             div { class: "map-foot",
-                p { class: "map-hint muted",
-                    "Drag the DNA to select, click to clear · drag elsewhere, Alt-drag or middle-drag to pan · scroll to zoom · click % to reset"
+                p {
+                    class: if hint() { "map-hint muted" } else { "map-hint muted gone" },
+                    "Drag the DNA to select, click to clear · drag elsewhere, Alt-drag or middle-drag to pan · scroll to zoom"
                 }
                 div { class: "map-export",
                     span { class: "export-label", "Image" }
@@ -1251,6 +1269,32 @@ pub fn PlasmidMap() -> Element {
                                 stroke_width: "1.6",
                                 stroke_linecap: "round",
                             }
+                        }
+                    }
+                }
+                button {
+                    class: if untouched { "reset-view dim" } else { "reset-view" },
+                    title: if shape_overridden {
+                        "Back to the whole plasmid, drawn as it really is"
+                    } else {
+                        "Back to the whole plasmid"
+                    },
+                    "aria-label": "Reset the view",
+                    onclick: move |_| {
+                        view.k.set(1.0);
+                        view.tx.set(0.0);
+                        view.ty.set(0.0);
+                        ori.linear_view.set(!circular);
+                    },
+                    // Corner brackets: the whole thing, back inside the frame.
+                    svg { class: "shape-icon", view_box: "0 0 16 16", "aria-hidden": "true",
+                        path {
+                            d: "M2.6 6V2.6H6M10 2.6h3.4V6M13.4 10v3.4H10M6 13.4H2.6V10",
+                            fill: "none",
+                            stroke: "currentColor",
+                            stroke_width: "1.6",
+                            stroke_linecap: "round",
+                            stroke_linejoin: "round",
                         }
                     }
                 }

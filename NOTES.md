@@ -1494,13 +1494,20 @@ reversing answers on the first step.
 
 ### One button puts the plasmid back
 
-The zoom percentage has always been a reset for the zoom and the pan. It now also puts the
-**shape** back: a circular molecule drawn as a line is an override of what the molecule is, and
-leaving it cut open on screen is not "back to normal". So the button restores everything done to
-the view, and is dim only when there is nothing left to undo — including when the shape has been
-overridden at 100%, which is a view that needs resetting even though the zoom says otherwise. Its
-tooltip says which case it is ("drawn as it really is"), and the hint under the map now ends with
-"click % to reset".
+**A button of its own** (corner brackets, between the shape toggle and the zoom controls) puts
+everything back: the zoom, the position, and the **shape**. A circular molecule drawn as a line is
+an override of what the molecule is, and leaving it cut open on screen is not "back to normal", so
+a reset has to undo that too. It is dim only when there is nothing left to undo — which includes a
+shape override at 100%, a view that wants resetting though the zoom reads normal — and its tooltip
+says which case it is ("drawn as it really is"). The zoom percentage still does the same thing when
+clicked, and stays the last button in the group because the browser checks read the zoom from it.
+
+**The hint goes away.** It is for the first few seconds of a molecule's life: it fades after five
+of them, or the moment the pointer moves over the map, and comes back for the next molecule
+opened. It stays in the layout at `opacity: 0` rather than being removed, or the row it shares with
+the export controls re-flows and the controls jump sideways. The timer is a `setTimeout` awaited
+through `document::eval`, which is the one way to sleep that works in both the browser and the
+desktop app.
 
 ### The desktop app's mouse events are not the browser's
 
