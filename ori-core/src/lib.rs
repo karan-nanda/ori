@@ -3,6 +3,7 @@
 //! reusable from the web app, the desktop app, or a CLI.
 
 pub mod align;
+pub mod ab1;
 pub mod assembly;
 pub mod digest;
 pub mod dna;
