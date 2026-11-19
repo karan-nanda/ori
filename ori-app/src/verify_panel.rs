@@ -13,6 +13,7 @@
 use dioxus::prelude::*;
 use ori_core::ab1;
 use ori_core::plasmid::Strand;
+use ori_core::record;
 use ori_core::verify::{self, Difference, Effect, Outcome, Read, Verdict};
 
 use crate::{Sel, use_ori};
@@ -88,7 +89,8 @@ pub fn VerifyView() -> Element {
         }
 
         if let Some(v) = verdict {
-            VerdictBlock { verdict: v, name: p.name.clone(), len: p.len() }
+            VerdictBlock { verdict: v.clone(), name: p.name.clone(), len: p.len() }
+            SaveRecord { verdict: v, reads: held.reads.clone() }
         }
     }
 }
@@ -113,6 +115,45 @@ fn read_one(bytes: &[u8], name: &str) -> Result<Read, String> {
         return Err("no sequence in this file".into());
     }
     Ok(read)
+}
+
+/// The verdict as a file to keep.
+///
+/// A verdict on a screen settles an argument today; a team that has to show
+/// an auditor needs it in something they can attach to a batch record. The
+/// date is read from the browser's clock at the moment it is written rather
+/// than when the traces were loaded, and the name is the one already used
+/// for the version history: a record saying who checked it is worth having
+/// even though — and the record says this itself — nobody verifies it.
+#[component]
+fn SaveRecord(verdict: Verdict, reads: Vec<Read>) -> Element {
+    let ori = use_ori();
+    rsx! {
+        div { class: "record-save",
+            button {
+                class: "ghost",
+                title: "A plain-text record of this check: what was read, what differed, and the standard it was judged by",
+                onclick: move |_| {
+                    let (verdict, reads) = (verdict.clone(), reads.clone());
+                    spawn(async move {
+                        let Some(p) = ori.plasmid.peek().clone() else { return };
+                        let when = document::eval("return new Date().toISOString().replace('T', ' ').slice(0, 16)")
+                            .join::<String>()
+                            .await
+                            .unwrap_or_default();
+                        let who = ori.author.peek().clone();
+                        let text = record::report(&p, &reads, &verdict, &when, &who);
+                        let name = record::file_name(&p);
+                        ori.offer(name, crate::save::Payload::Text(text), String::new(), |_| {});
+                    });
+                },
+                "{crate::save::VERB} the record…"
+            }
+            span { class: "muted small-text",
+                "Plain text: what was read, what differed, and the standard it was judged by."
+            }
+        }
+    }
 }
 
 #[component]

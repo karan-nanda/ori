@@ -510,6 +510,8 @@ button.link:hover { background: none; color: var(--accent-hover); }
 .verdict.unsure { border-left-color: var(--amber); }
 .verdict.unsure strong { color: var(--amber); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
+.record-save { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 4px; }
+.record-save button { align-self: flex-start; }
 
 .cut-line { position: absolute; top: 0; height: 50%; border-left: 1.5px solid var(--unique); opacity: .7; }
 /* The insertion point a Delete leaves behind: a boundary between two bases,

@@ -243,17 +243,13 @@ pub fn merge(library: &mut Library, our_history: &mut History, theirs: TeamFile)
 /// the hash for exactly that reason: renaming the copy must not change the
 /// name it would be renamed to, or the second sync renames it again.
 fn conflict_name(base: &str, p: &Plasmid) -> String {
-    // FNV-1a over the record with its LOCUS line dropped. Not a security
-    // hash and not trying to be — it only has to be stable across machines
-    // and versions, and 32 bits is plenty when the things being told apart
-    // are two people's versions of one plasmid.
+    // Over the record with its LOCUS line dropped, so the name a copy is
+    // given depends on the molecule and not on what it is currently called.
+    // `dna::fingerprint` is the shared one, so the digest written into a
+    // verification record and the digest naming a conflict cannot drift
+    // apart into two slightly different hashes.
     let body = genbank::to_genbank(&Plasmid { name: String::new(), ..p.clone() });
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in body.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x1000_0000_01b3);
-    }
-    format!("{base}_{:08x}", h as u32)
+    format!("{base}_{:08x}", crate::dna::fingerprint(body.as_bytes()))
 }
 
 /// Which copy of one construct survives. See the module docs for the rules.

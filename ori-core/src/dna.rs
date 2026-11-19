@@ -59,6 +59,22 @@ pub fn clean(seq: &[u8]) -> Vec<u8> {
     seq.iter().filter(|b| b.is_ascii_alphabetic()).map(|b| b.to_ascii_uppercase()).collect()
 }
 
+/// A short, stable digest of some bytes: FNV-1a, taken down to 32 bits.
+///
+/// Not a security hash and not trying to be. It has one job — being the same
+/// number on every machine, in every version, for the same input — so that
+/// two copies of a thing can be told apart, and so a written record can name
+/// the exact sequence it was about. Anything that has to survive being
+/// written down and compared later uses this.
+pub fn fingerprint(bytes: &[u8]) -> u32 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h as u32
+}
+
 pub fn gc_fraction(seq: &[u8]) -> f64 {
     if seq.is_empty() {
         return 0.0;
