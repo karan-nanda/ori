@@ -1020,6 +1020,15 @@ pub fn PlasmidMap() -> Element {
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
     let linear = *ori.linear_view.read();
+    // Someone asked for the whole molecule back (the View menu, the button in
+    // the corner): the map owns the zoom and pan, so it answers that here.
+    use_effect(move || {
+        let _ = ori.reset_view.read();
+        view.k.clone().set(1.0);
+        view.tx.clone().set(0.0);
+        view.ty.clone().set(0.0);
+    });
+
     // Clicking a gene while zoomed in used to highlight it somewhere off the
     // edge of the card: the wedge was drawn, correctly, where nobody could see
     // it. If what has just been selected is not on screen, bring it there.

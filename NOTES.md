@@ -375,6 +375,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive34.py` | **the menu bar**: every item pressed and checked against the molecule afterwards, items dead only when they should be, one open menu swapped for its neighbour, Escape closing, both Help sheets |
 | `drive33.py` | **dragging in the desktop app** (and the reset button, which every gesture there leans on): a plain drag on the DNA still selects, Alt-drag and middle-drag pan from the molecule itself, the distance matches the pointer, and a long drag into the edge keeps even steps, never reverses and comes to rest. Needs `dx build --platform desktop` |
 | `drive32.py` | **protein scoring offline**: every outside request refused (release build, then the desktop app); the same catalytic residues come back, every model file from Ori's own origin, nothing outside attempted, nothing cached; and a copy without the model says it isn't installed. Needs the model (`tools/fetch_protein_model.py`) |
 | `drive31.py` | **unsaved edits are never replaced without asking**: a sample, the Open button, the library, Restore and Home each asked while edited — refused keeps the construct, its edit and the library; accepted proceeds; an unreadable file never asks; nothing edited never asks |
@@ -1443,6 +1444,38 @@ is the house style of every generated dashboard, and it is what this was redesig
   The ORF grey-violet is repeated in the panel swatch in `panels.rs` — change both together.
 - `td.name` is one line with an ellipsis, so list rows are a uniform height. Every long name cell
   carries a `title`, which is where the full text went; keep that up if you add a name column.
+
+## The menu bar
+
+`ori-app/src/menu.rs`: File, Edit, View, Help, written in the page rather than as the operating
+system's own menu, so the web version and the desktop app have the same one. (Dioxus's built-in
+desktop menu was the opposite — macOS-shaped, and its Edit → Undo undid inside a text field rather
+than undoing an edit to the molecule. It is still switched off.)
+
+Every item does something Ori could already do, and an item is disabled only when it genuinely
+cannot run: with nothing open, only "Open file…" and the two Help sheets are live, and the rest say
+so rather than failing when pressed. The shortcuts printed beside the items are ones that work —
+Ctrl+O was added for this, beside the Ctrl+S, Ctrl+Z, Ctrl+Shift+Z and Esc that already existed.
+Edit carries undo/redo, copying the selection either way round, selecting the whole molecule,
+clearing the selection and flipping the topology; View carries the shape, the reset and the seven
+side-pane tabs; Help has the shortcut list and an About that states the version, the licence and
+where the data goes.
+
+Three things this turned up, all of them in the writing:
+
+- **A bar of menus has to let one be swapped for its neighbour.** A pointer enters a button before
+  it clicks it, so "open on hover when something is already open" and "close on click when this one
+  is open" fought: clicking straight from File to Edit opened Edit on the way in and shut it on the
+  click. Half the menus looked empty. The two rules now know about each other through `by_hover`.
+- **The shade that catches the click-outside must sit below the bar**, or it swallows the click on
+  the next title.
+- **`ori.reset_view.set(*ori.reset_view.peek() + 1)` aborts the process.** The peek's borrow lives
+  to the end of the statement, so the set finds the signal already borrowed — the same trap as the
+  `match` on `self.x.write()` in "Gotchas", and it is a hard abort rather than a caught panic. Bind
+  the value first.
+
+Asking the map to go back to the whole molecule from outside it is a counter (`Ori::reset_view`)
+that the map watches, rather than anything reaching into its zoom and pan.
 
 ## Zoom keeps the molecule on screen
 

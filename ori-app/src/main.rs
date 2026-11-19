@@ -26,6 +26,7 @@ mod gel;
 #[cfg(feature = "desktop")]
 mod closing;
 mod kept;
+mod menu;
 mod save;
 mod library_panel;
 mod map;
@@ -254,6 +255,10 @@ pub struct Ori {
     pub error: Signal<Option<String>>,
     /// Bumped on every load (not on edits): keys the map so edits keep zoom.
     pub doc: Signal<u64>,
+    /// Bumped to ask the map to go back to the whole molecule. A counter
+    /// rather than a flag: two resets in a row are two events, and the map
+    /// clears nothing afterwards.
+    pub reset_view: Signal<u64>,
     pub undo: Signal<Vec<Rc<Plasmid>>>,
     pub redo: Signal<Vec<Rc<Plasmid>>>,
     /// Edited since load/export.
@@ -1250,6 +1255,7 @@ fn App() -> Element {
         linear_view: Signal::new(false),
         error: Signal::new(None),
         doc: Signal::new(0),
+        reset_view: Signal::new(0),
         undo: Signal::new(vec![]),
         redo: Signal::new(vec![]),
         dirty: Signal::new(false),
@@ -1396,6 +1402,7 @@ fn App() -> Element {
                 if (k === "z" && !e.shiftKey) { e.preventDefault(); dioxus.send("undo"); }
                 else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); dioxus.send("redo"); }
                 else if (k === "s") { e.preventDefault(); dioxus.send("save"); }
+                else if (k === "o") { e.preventDefault(); dioxus.send("open"); }
             });
             await new Promise(() => {});
             "#,
@@ -1405,6 +1412,7 @@ fn App() -> Element {
                 "undo" => ori.undo(),
                 "redo" => ori.redo(),
                 "save" => ori.export(SaveAs::GenBank),
+                "open" => pick_a_file(ori),
                 "clear" => ori.clear_selection(),
                 _ => {}
             }
@@ -1444,6 +1452,7 @@ fn App() -> Element {
                 });
             },
             Header {}
+            menu::MenuBar {}
             CloseGuardIfDesktop {}
             if let Some(msg) = ori.error.read().clone() {
                 div { class: "error", "{msg}" }
@@ -1579,6 +1588,41 @@ fn Header() -> Element {
     }
 }
 
+/// Ask for a file to open, from wherever the asking happened.
+///
+/// The desktop app has a dialog of its own (`open_dialog`, which learns the
+/// file's path). A browser can only open its picker in answer to a click on an
+/// `<input type=file>`, so the one the Open button already carries is clicked
+/// for it — a second, hidden input would be a second thing to keep in step.
+pub fn pick_a_file(ori: Ori) {
+    #[cfg(feature = "desktop")]
+    {
+        let _ = &ori;
+        ori.open_dialog();
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = &ori;
+        document::eval(
+            r#"
+            const el = document.querySelector(".open-file input[type=file]");
+            if (el) { el.click(); }
+            "#,
+        );
+    }
+}
+
+/// Put the map back to the whole molecule, drawn as it really is. The map owns
+/// the zoom and pan, so it listens for this rather than being reached into.
+pub fn reset_the_view(ori: Ori) {
+    let circular = ori.plasmid.peek().as_ref().is_some_and(|p| p.circular);
+    ori.linear_view.clone().set(!circular);
+    // Bound first: the peek's borrow lives to the end of the statement, so
+    // reading and writing one signal in a single line aborts the process.
+    let next = *ori.reset_view.peek() + 1;
+    ori.reset_view.clone().set(next);
+}
+
 #[component]
 fn OpenButton() -> Element {
     let ori = use_ori();
@@ -1590,7 +1634,7 @@ fn OpenButton() -> Element {
     };
     #[cfg(not(feature = "desktop"))]
     rsx! {
-        label { class: "button primary",
+        label { class: "button primary open-file",
             "Open file…"
             input {
                 r#type: "file",
