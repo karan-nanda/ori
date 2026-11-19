@@ -47,6 +47,10 @@ const fn e(name: &'static str, site: &'static str, cut_top: i32, cut_bottom: i32
 /// Commonly used commercial enzymes (NEB catalogue staples).
 pub static ENZYMES: &[Enzyme] = &[
     e("AatII", "GACGTC", 5, 1),
+    // The 5' half of the GTAC pair: Acc65I and KpnI read the same site and
+    // leave the same four letters at opposite ends of the strands, so their
+    // fragments look compatible on paper and will not ligate.
+    e("Acc65I", "GGTACC", 1, 5),
     e("AgeI", "ACCGGT", 1, 5),
     e("ApaI", "GGGCCC", 5, 1),
     e("AscI", "GGCGCGCC", 2, 6),

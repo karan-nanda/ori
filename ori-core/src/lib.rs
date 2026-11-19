@@ -15,6 +15,7 @@ pub mod find;
 pub mod genbank;
 pub mod history;
 pub mod library;
+pub mod ligate;
 pub mod optimize;
 pub mod orf;
 pub mod orient;
