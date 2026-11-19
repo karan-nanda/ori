@@ -40,6 +40,41 @@ impl Feature {
             .map(|v| v.saturating_sub(1).min(2))
             .unwrap_or(0)
     }
+
+    /// The codon of this feature holding top-strand base `pos`: its number
+    /// counting from 1, and the `[start, end)` it covers on the top strand.
+    ///
+    /// On the reverse strand the codon is still a run of three *top-strand*
+    /// bases — the same three, read the other way — so what comes back is a
+    /// region any part of Ori can select or slice, not a reading order.
+    ///
+    /// `None` outside the feature, and `None` in a trailing partial codon:
+    /// those bases are not translated, so there is no codon there to mean.
+    pub fn codon_at(&self, pos: usize, n: usize, circular: bool) -> Option<(usize, (usize, usize))> {
+        if n == 0 {
+            return None;
+        }
+        let len = region_len(n, circular, self.start, self.end);
+        // How far into the coding sequence, counting from its own 5' end.
+        let i = match self.strand {
+            Strand::Reverse => (self.end + n - 1 - pos % n) % n,
+            _ => (pos % n + n - self.start) % n,
+        };
+        if i >= len {
+            return None;
+        }
+        let offset = self.codon_offset();
+        let r = i.checked_sub(offset)?;
+        let k = r / 3;
+        if k >= (len - offset) / 3 {
+            return None;
+        }
+        let start = match self.strand {
+            Strand::Reverse => (self.end + n - 3 - offset - 3 * k) % n,
+            _ => (self.start + offset + 3 * k) % n,
+        };
+        Some((k + 1, (start, (start + 3) % n)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -370,6 +405,92 @@ ORIGIN
         1 aaatgaaata gcccgggaat
 //
 ";
+
+    fn cds(start: usize, end: usize, strand: Strand, codon_start: Option<&str>) -> Feature {
+        Feature {
+            kind: "CDS".into(),
+            label: "g".into(),
+            start,
+            end,
+            strand,
+            qualifiers: codon_start.map(|v| vec![("codon_start".to_string(), v.to_string())]).unwrap_or_default(),
+        }
+    }
+
+    /// The claim is "this codon holds that base", so the test checks exactly
+    /// that for every base of the feature rather than checking the arithmetic
+    /// at a couple of points: each base must come back in a codon that
+    /// contains it, and consecutive triples must number 1, 2, 3, …
+    #[test]
+    fn every_base_of_a_cds_lands_in_a_codon_that_holds_it() {
+        for strand in [Strand::Forward, Strand::Reverse] {
+            let f = cds(3, 12, strand, None); // 9 bases = 3 whole codons
+            for pos in 3..12 {
+                let (k, (s, e)) = f.codon_at(pos, 20, true).expect("inside the CDS");
+                assert!((1..=3).contains(&k), "{strand:?} {pos}: codon {k}");
+                assert_eq!(e, (s + 3) % 20, "a codon is three bases");
+                assert!(pos >= s && pos < s + 3, "{strand:?} {pos} not in codon {k} at {s}..{e}");
+            }
+            // The numbering runs the way the protein does, which on the
+            // reverse strand is right to left along the top strand.
+            let first = f.codon_at(if strand == Strand::Reverse { 11 } else { 3 }, 20, true).unwrap();
+            assert_eq!(first.0, 1, "{strand:?}");
+            let last = f.codon_at(if strand == Strand::Reverse { 3 } else { 11 }, 20, true).unwrap();
+            assert_eq!(last.0, 3, "{strand:?}");
+        }
+    }
+
+    /// A trailing base or two that no codon translates has no codon to point
+    /// at, and saying "codon 4" there would be inventing a residue.
+    #[test]
+    fn a_partial_codon_at_the_end_is_not_a_codon() {
+        let f = cds(0, 11, Strand::Forward, None); // 11 bases: 3 codons + 2 over
+        assert_eq!(f.codon_at(8, 20, true).unwrap().0, 3);
+        assert_eq!(f.codon_at(9, 20, true), None);
+        assert_eq!(f.codon_at(10, 20, true), None);
+        // Outside the feature entirely.
+        assert_eq!(f.codon_at(11, 20, true), None);
+        assert_eq!(f.codon_at(19, 20, true), None);
+    }
+
+    /// `/codon_start=2` means the first base is not part of a codon. Anything
+    /// reading codons has to agree about that, which is why `codon_offset`
+    /// exists; this is the same rule applied to picking one.
+    #[test]
+    fn codon_start_moves_the_first_codon_along() {
+        let f = cds(0, 10, Strand::Forward, Some("2"));
+        assert_eq!(f.codon_at(0, 20, true), None, "the skipped base is in no codon");
+        assert_eq!(f.codon_at(1, 20, true).unwrap(), (1, (1, 4)));
+        assert_eq!(f.codon_at(4, 20, true).unwrap(), (2, (4, 7)));
+    }
+
+    /// A CDS through the origin numbers its codons straight past it, and the
+    /// region that comes back wraps rather than running off the end.
+    #[test]
+    fn a_codon_can_sit_across_the_origin() {
+        let f = cds(18, 6, Strand::Forward, None); // 18,19,0,1,2,3,4,5 -> 8 bases
+        assert_eq!(f.codon_at(18, 20, true).unwrap(), (1, (18, 1)));
+        assert_eq!(f.codon_at(0, 20, true).unwrap(), (1, (18, 1)));
+        assert_eq!(f.codon_at(1, 20, true).unwrap(), (2, (1, 4)));
+        // 8 bases is two whole codons and two spare.
+        assert_eq!(f.codon_at(4, 20, true), None);
+    }
+
+    /// The codon a base lands in must be the one whose bases translate to the
+    /// residue at that position — the arithmetic above is only worth anything
+    /// if it agrees with the protein the rest of Ori shows.
+    #[test]
+    fn the_codon_picked_translates_to_the_residue_at_that_number() {
+        let p = Plasmid::parse(GB.as_bytes(), "x").unwrap();
+        let f = p.features.iter().find(|f| f.kind == "CDS").unwrap().clone();
+        let protein = crate::dna::translate(&p.subseq(f.start, f.end));
+        for pos in [f.start, f.start + 4, f.start + 8] {
+            let (k, (s, e)) = f.codon_at(pos, p.len(), p.circular).unwrap();
+            let codon = p.subseq(s, e);
+            let aa = crate::dna::translate(&codon);
+            assert_eq!(aa, protein[k - 1..k].to_string(), "codon {k} at {s}..{e}");
+        }
+    }
 
     #[test]
     fn genbank_features_and_strands() {

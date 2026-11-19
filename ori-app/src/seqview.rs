@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use ori_core::domesticate;
 use ori_core::dna;
 use ori_core::orf::Orf;
-use ori_core::plasmid::{Plasmid, Strand};
+use ori_core::plasmid::{Feature, Plasmid, Strand};
 
 use crate::protein::{MODEL_MB, ScoreMap, Scores, Status, constraint_color, constraint_word, use_protein};
 use crate::{Sel, SiteTable, feature_color, fmt_range, resolve, sel_key, use_ori, visible_features};
@@ -39,9 +39,13 @@ pub struct Bar {
 pub struct AaLine {
     /// One char per column: amino acid under the middle base of its codon, else space.
     pub text: String,
-    /// What clicking the line selects: the annotated CDS, or the open reading
-    /// frame it was read from when nothing was annotated.
+    /// What clicking a blank part of the line selects: the annotated CDS, or
+    /// the open reading frame it was read from when nothing was annotated.
     pub sel: Sel,
+    /// The frame itself, so a click on a residue can work out which codon it
+    /// was. Carried rather than recomputed: the row knows the column, and
+    /// only the frame knows where its codons begin.
+    pub frame: Feature,
     pub color: &'static str,
     /// Per-codon constraint blocks, when the protein model has scored this CDS.
     pub strip: Vec<StripCell>,
@@ -167,6 +171,7 @@ const ORF_COLOR: &str = "#8b8fb0";
 /// One frame being translated under the bases, whether annotated or inferred.
 struct Frame<'a> {
     sel: Sel,
+    feature: Feature,
     /// Amino acids, stop included — indexed by codon number.
     prot: Vec<u8>,
     scores: Option<&'a Scores>,
@@ -210,6 +215,7 @@ pub fn layout(
         .chain(inferred.iter().map(|f| (frame_sel(p, f), f, ORF_COLOR)))
         .map(|(sel, f, color)| Frame {
             sel,
+            feature: f.clone(),
             prot: dna::translate(&p.feature_seq(f)).into_bytes(),
             scores: scores.get(&protein_key(p, f)),
             color,
@@ -324,6 +330,7 @@ pub fn layout(
                     aa.push(AaLine {
                         text: String::from_utf8(buf).unwrap_or_default(),
                         sel: fr.sel.clone(),
+                        frame: fr.feature.clone(),
                         color: fr.color,
                         strip,
                     });
@@ -555,6 +562,25 @@ fn ProteinToggle() -> Element {
     }
 }
 
+/// The codon of `frame` holding top-strand base `pos`, as something to
+/// select: `None` when there is no codon there.
+///
+/// Clicking a translation used to select the whole CDS, which is the answer
+/// to a question nobody asked twice — the bar under it already does that,
+/// and what a reader points at a residue to ask is "which bases are *this*
+/// one?". The label carries the residue and its number so the card says
+/// which one it is, since three bases on their own look like any other three.
+fn codon_sel(ori: crate::Ori, frame: &Feature, pos: usize) -> Option<Sel> {
+    let p = ori.plasmid.peek().clone()?;
+    let (k, (start, end)) = frame.codon_at(pos, p.len(), p.circular)?;
+    let aa = dna::translate(&p.feature_seq(&Feature { start, end, ..frame.clone() }));
+    let label = match frame.label.trim() {
+        "" => format!("{aa}{k}"),
+        name => format!("{aa}{k} of {name}"),
+    };
+    Some(Sel::Region { start, end, label })
+}
+
 /// Which column of this row the caret sits before, if any.
 ///
 /// A caret is a boundary, not a base, so the one past the last base of the
@@ -671,8 +697,15 @@ fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>, caret: Option<usiz
                         "data-key": sel_key(&line.sel),
                         style: "color: {line.color}",
                         onclick: {
-                            let sel = line.sel.clone();
-                            move |_| pick(sel.clone())
+                            let (sel, frame) = (line.sel.clone(), line.frame.clone());
+                            move |e: MouseEvent| {
+                                // The codon under the pointer, or the whole
+                                // frame when the click was on blank line —
+                                // between two pieces, or past the last codon.
+                                let cw = ctx.cw.peek().max(1.0);
+                                let col = (e.element_coordinates().x / cw).floor().max(0.0) as usize;
+                                pick(codon_sel(ori, &frame, r0 + col).unwrap_or_else(|| sel.clone()));
+                            }
                         },
                         "{line.text}"
                     }
@@ -718,7 +751,6 @@ fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>, caret: Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ori_core::plasmid::Feature;
 
     fn plasmid(seq: &str, circular: bool, features: Vec<Feature>) -> Plasmid {
         Plasmid {
