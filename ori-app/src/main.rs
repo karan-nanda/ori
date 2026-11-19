@@ -175,6 +175,26 @@ pub enum Sel {
     Orf(Orf),
     Site { enzyme: &'static str, site_start: usize },
     Region { start: usize, end: usize, label: String },
+    /// A point between bases: just before base `at` (0-based), so `at == len`
+    /// is the end of a linear molecule. It covers no bases, so it resolves to
+    /// no [`Region`] and there is nothing to copy; it is somewhere to insert.
+    Cursor(usize),
+}
+
+impl Sel {
+    /// The insertion point, if this is a cursor.
+    pub fn cursor(&self) -> Option<usize> {
+        match self {
+            Sel::Cursor(at) => Some(*at),
+            _ => None,
+        }
+    }
+}
+
+/// Where a cursor sits once an edit has left it at `at`. On a circle the
+/// end and the start are one place, and base 1 is the one to name.
+pub fn cursor_after_edit(at: usize, len: usize, circular: bool) -> usize {
+    if circular && at >= len { 0 } else { at.min(len) }
 }
 
 pub type SiteTable = Vec<(&'static Enzyme, Vec<CutSite>)>;
@@ -195,6 +215,7 @@ pub fn sel_key(s: &Sel) -> String {
         Sel::Orf(o) => format!("o{}-{}-{}", o.start, o.end, if o.strand == Strand::Reverse { "r" } else { "f" }),
         Sel::Site { enzyme, site_start } => format!("s{enzyme}-{site_start}"),
         Sel::Region { start, end, .. } => format!("r{start}-{end}"),
+        Sel::Cursor(at) => format!("c{at}"),
     }
 }
 
@@ -545,9 +566,16 @@ impl Ori {
                 if !r.trimmed.is_empty() {
                     msg += &format!(" · trimmed: {}", r.trimmed.join(", "));
                 }
+                let (len, circular) = (p.len(), p.circular);
                 self.commit(old, p);
                 let (s, e) = r.inserted;
-                self.selection.set((e > s).then(|| Sel::Region { start: s, end: e, label: "Inserted".into() }));
+                // Inserted bases stay selected; a deletion leaves a cursor
+                // where the bases were, so the next insert goes there.
+                self.selection.set(Some(if e > s {
+                    Sel::Region { start: s, end: e, label: "Inserted".into() }
+                } else {
+                    Sel::Cursor(cursor_after_edit(s, len, circular))
+                }));
                 self.notice.set(Some(msg));
             }
             Err(e) => self.notice.set(Some(format!("Couldn't edit: {e}"))),
@@ -1168,6 +1196,8 @@ pub fn resolve(p: &Plasmid, sel: &Sel) -> Option<Region> {
             kind: "region".into(),
             coding: false,
         }),
+        // No bases. `region_len` would read start == end as the whole circle.
+        Sel::Cursor(_) => None,
     }
 }
 
@@ -1793,3 +1823,55 @@ fn Notice() -> Element {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deleting the tail of a circle leaves the cursor at base 1, not at a
+    /// position one past the end: on a circle those are the same place, and
+    /// only one of them is a position the molecule has.
+    #[test]
+    fn a_cursor_past_the_end_of_a_circle_comes_round_to_the_start() {
+        assert_eq!(cursor_after_edit(100, 100, true), 0);
+        assert_eq!(cursor_after_edit(250, 100, true), 0);
+        // Not past the end: left where it is, on either topology.
+        assert_eq!(cursor_after_edit(40, 100, true), 40);
+        assert_eq!(cursor_after_edit(40, 100, false), 40);
+    }
+
+    /// A linear molecule genuinely has an end, and deleting its last bases
+    /// leaves the cursor there — clamped to the length, which is "after the
+    /// last base", never beyond it.
+    #[test]
+    fn a_cursor_at_the_end_of_a_linear_molecule_stays_at_the_end() {
+        assert_eq!(cursor_after_edit(100, 100, false), 100);
+        assert_eq!(cursor_after_edit(250, 100, false), 100);
+    }
+
+    /// A cursor covers no bases, so it has no region. Everything that reads a
+    /// selection as DNA — copy, translate, compose, the map's wedge — goes
+    /// through `resolve`, and this is the one place that has to say no.
+    #[test]
+    fn a_cursor_resolves_to_no_region_at_all() {
+        let p = Plasmid {
+            name: "t".into(),
+            description: String::new(),
+            seq: b"ACGTACGTAC".to_vec(),
+            circular: true,
+            features: vec![],
+        };
+        assert!(resolve(&p, &Sel::Cursor(4)).is_none());
+        assert!(resolve(&p, &Sel::Cursor(0)).is_none());
+        // A region of the same width as a cursor would be nothing too, but a
+        // real one still resolves, which is what keeps the two apart.
+        assert!(resolve(&p, &Sel::Region { start: 2, end: 5, label: "r".into() }).is_some());
+    }
+
+    #[test]
+    fn a_cursor_knows_it_is_one_and_nothing_else_does() {
+        assert_eq!(Sel::Cursor(7).cursor(), Some(7));
+        assert_eq!(Sel::Feature(0).cursor(), None);
+        assert_eq!(Sel::Region { start: 0, end: 3, label: "r".into() }.cursor(), None);
+    }
+}

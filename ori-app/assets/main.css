@@ -494,6 +494,13 @@ button.link:hover { background: none; color: var(--accent-hover); }
 .seq-sel { position: absolute; top: 0; bottom: 0; background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent); border-radius: 1px; }
 .cut-line { position: absolute; top: 0; height: 50%; border-left: 1.5px solid var(--unique); opacity: .7; }
+/* The insertion point a Delete leaves behind: a boundary between two bases,
+   so it sits on the edge of a column rather than over one. It blinks because
+   that is what tells a reader it is a cursor and not another cut line. */
+.seq-caret { position: absolute; top: 0; bottom: 0; width: 0; margin-left: -1px;
+  border-left: 2px solid var(--accent); animation: caret 1.1s steps(1) infinite; }
+@keyframes caret { 0%, 55% { opacity: 1; } 56%, 100% { opacity: .15; } }
+@media (prefers-reduced-motion: reduce) { .seq-caret { animation: none; } }
 .aa { white-space: pre; font-weight: 600; cursor: pointer; border-radius: 1px; }
 /* --- protein tolerance strip --- */
 /* A block per codon under the translation: the more the model expects the

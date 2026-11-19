@@ -409,12 +409,23 @@ pub fn SeqView() -> Element {
             return;
         }
         let Some(p) = ori.plasmid.peek().clone() else { return };
-        let Some(r) = sel.as_ref().and_then(|s| resolve(&p, s)) else { return };
-        ctx.anchor.set(Some(r.start));
+        // A cursor is followed like a selection: it is where the next thing
+        // typed will land, so it has to be on screen to be any use.
+        let start = match sel.as_ref() {
+            Some(s) => match s.cursor() {
+                Some(at) => at.min(p.len().saturating_sub(1)),
+                None => match resolve(&p, s) {
+                    Some(r) => r.start,
+                    None => return,
+                },
+            },
+            None => return,
+        };
+        ctx.anchor.set(Some(start));
         if w == 0 {
             return;
         }
-        let row = r.start / w;
+        let row = start / w;
         document::eval(&format!(
             "const c = document.querySelector('.seq-scroll'), r = document.getElementById('seq-row-{row}');
              if (c && r) {{
@@ -432,9 +443,14 @@ pub fn SeqView() -> Element {
         .and_then(|s| resolve(&p, s))
         .map(|r| pieces(r.start, r.end, p.len(), p.circular))
         .unwrap_or_default();
-    let sel_info = ori.selection.read().as_ref().and_then(|s| resolve(&p, s)).map(|r| {
-        format!("{} · {} bp", fmt_range(r.start, r.end), p.region_len(r.start, r.end))
-    });
+    let caret_at = ori.selection.read().as_ref().and_then(|s| s.cursor());
+    let sel_info = match caret_at {
+        Some(at) if at >= p.len() && !p.circular => Some(format!("cursor after base {}", p.len())),
+        Some(at) => Some(format!("cursor before base {}", at + 1)),
+        None => ori.selection.read().as_ref().and_then(|s| resolve(&p, s)).map(|r| {
+            format!("{} · {} bp", fmt_range(r.start, r.end), p.region_len(r.start, r.end))
+        }),
+    };
     let ready = cw() > 0.0 && width_px() > 0.0;
     // Frames Ori read for itself, which only happens when nothing is annotated.
     let inferred = inferred_frames(&p);
@@ -494,6 +510,7 @@ pub fn SeqView() -> Element {
                             idx: i,
                             row: row.clone(),
                             sel: row_sel(&sel_pieces, row.start, row.top.len()),
+                            caret: row_caret(caret_at, row.start, row.top.len(), p.len()),
                         }
                     }
                 }
@@ -538,6 +555,22 @@ fn ProteinToggle() -> Element {
     }
 }
 
+/// Which column of this row the caret sits before, if any.
+///
+/// A caret is a boundary, not a base, so the one past the last base of the
+/// molecule belongs at the right-hand edge of the final row rather than at
+/// column 0 of a row that doesn't exist.
+fn row_caret(at: Option<usize>, r0: usize, len: usize, n: usize) -> Option<usize> {
+    let at = at?;
+    if at >= r0 && at < r0 + len {
+        Some(at - r0)
+    } else if at >= n && r0 + len == n {
+        Some(len)
+    } else {
+        None
+    }
+}
+
 /// The selected columns within one row.
 fn row_sel(pieces: &[(usize, usize)], r0: usize, len: usize) -> Vec<(usize, usize)> {
     pieces
@@ -549,7 +582,7 @@ fn row_sel(pieces: &[(usize, usize)], r0: usize, len: usize) -> Vec<(usize, usiz
 }
 
 #[component]
-fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>) -> Element {
+fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>, caret: Option<usize>) -> Element {
     let ori = use_ori();
     let mut ctx = use_context::<SeqCtx>();
     let r0 = row.start;
@@ -622,6 +655,9 @@ fn SeqRow(row: Rc<Row>, idx: usize, sel: Vec<(usize, usize)>) -> Element {
                     },
                     for (a , b) in sel {
                         div { class: "seq-sel", style: "left: calc(var(--cw) * {a}); width: calc(var(--cw) * {b - a})" }
+                    }
+                    if let Some(col) = caret {
+                        div { class: "seq-caret", style: "left: calc(var(--cw) * {col})" }
                     }
                     for c in row.cuts.iter() {
                         div { class: "cut-line", style: "left: calc(var(--cw) * {c.col})" }
@@ -696,6 +732,26 @@ mod tests {
 
     fn feat(kind: &str, start: usize, end: usize, strand: Strand) -> Feature {
         Feature { kind: kind.into(), label: kind.into(), start, end, strand, qualifiers: vec![] }
+    }
+
+    /// The caret belongs to the row holding the base it sits before. The one
+    /// place that is not true is a caret past the last base of a linear
+    /// molecule: it has no base to sit before, and belongs at the right-hand
+    /// edge of the last row rather than vanishing.
+    #[test]
+    fn the_caret_lands_on_one_row_and_the_end_lands_on_the_last() {
+        // 25 bases in rows of 10: rows start at 0, 10, 20 (the last is 5 long).
+        assert_eq!(row_caret(Some(4), 0, 10, 25), Some(4));
+        assert_eq!(row_caret(Some(4), 10, 10, 25), None);
+        assert_eq!(row_caret(Some(12), 10, 10, 25), Some(2));
+        // Exactly on a row boundary: the row that owns base 10, not the one
+        // that ends before it — or the caret would draw twice.
+        assert_eq!(row_caret(Some(10), 0, 10, 25), None);
+        assert_eq!(row_caret(Some(10), 10, 10, 25), Some(0));
+        // Past the end: the last row's far edge, and only the last row's.
+        assert_eq!(row_caret(Some(25), 20, 5, 25), Some(5));
+        assert_eq!(row_caret(Some(25), 0, 10, 25), None);
+        assert_eq!(row_caret(None, 0, 10, 25), None);
     }
 
     #[test]

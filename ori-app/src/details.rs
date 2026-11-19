@@ -416,6 +416,11 @@ pub fn Details() -> Element {
             }
         };
     };
+    if let Some(at) = sel.cursor() {
+        return rsx! {
+            CursorBox { key: "{at}", at, len: p.len(), circular: p.circular }
+        };
+    }
     let Some(r) = resolve(&p, &sel) else { return rsx! {} };
 
     // Sequence as read on the feature's own strand.
@@ -569,6 +574,82 @@ pub fn Details() -> Element {
                     span { class: "muted", "… {len - MAX_SHOWN_BP} more bp (use Copy DNA for the full sequence)" }
                 }
             }
+        }
+    }
+}
+
+/// The card for a cursor: a place to type bases into, and nothing else.
+///
+/// A cursor covers no bases, so every action the selection card offers —
+/// copy, translate, compose, replace, delete — has no subject. What is left
+/// is the one thing a point *can* do, which is take an insertion.
+#[component]
+fn CursorBox(at: usize, len: usize, circular: bool) -> Element {
+    let mut ori = use_ori();
+    let mut bases = use_signal(String::new);
+    let typed = dna::clean(bases.read().as_bytes());
+    let n = typed.len();
+    let bad: Vec<char> = typed.iter().filter(|b| !b"ACGTURYSWKMBDHVN".contains(b)).map(|&b| b as char).collect();
+    let can_insert = n > 0 && bad.is_empty();
+    // "Before base 1" on a circle is also after the last base, and on a
+    // linear molecule the end is past the last base, not before anything.
+    let where_it_is = if at >= len && !circular {
+        format!("after base {len}, at the end")
+    } else {
+        format!("before base {}", at + 1)
+    };
+
+    rsx! {
+        div { class: "details",
+            div { class: "details-head",
+                div {
+                    h2 { "Cursor" }
+                    div { class: "muted", "{where_it_is} · nothing selected" }
+                }
+                div { class: "details-actions",
+                    button {
+                        class: "ghost",
+                        title: "Put the cursor away",
+                        onclick: move |_| ori.selection.set(None),
+                        "✕"
+                    }
+                }
+            }
+            div { class: "editbox",
+                div { class: "edit-row",
+                    textarea {
+                        class: "bases",
+                        rows: "2",
+                        placeholder: "Bases to insert here (top strand, 5'→3')",
+                        spellcheck: "false",
+                        value: "{bases}",
+                        oninput: move |e| bases.set(e.value()),
+                    }
+                    div { class: "muted small-text",
+                        if !bad.is_empty() {
+                            span { class: "warn", "Not DNA: {bad.iter().collect::<String>()}" }
+                        } else if n > 0 {
+                            "{n} bp"
+                        } else {
+                            "Insertion point"
+                        }
+                    }
+                }
+                div { class: "edit-buttons",
+                    button {
+                        disabled: !can_insert,
+                        onclick: move |_| {
+                            let b = dna::clean(bases.peek().as_bytes());
+                            ori.edit(&format!("Inserted {n} bp {where_it_is}"), move |p| p.insert(at, &b));
+                        },
+                        "Insert {n} bp here"
+                    }
+                }
+            }
+            p { class: "muted small-text",
+                "Click a base, or drag along the DNA, to select bases instead."
+            }
+            MoleculeStats {}
         }
     }
 }

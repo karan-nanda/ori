@@ -42,6 +42,13 @@ pub fn MenuBar() -> Element {
     let circular = ori.plasmid.read().as_ref().is_some_and(|p| p.circular);
     let (can_undo, can_redo) = (!ori.undo.read().is_empty(), !ori.redo.read().is_empty());
     let has_selection = ori.selection.read().is_some();
+    // Copying needs bases. A cursor is a selection for the purpose of
+    // clearing it and nothing else: there is no DNA at a point.
+    let has_bases = ori
+        .selection
+        .read()
+        .as_ref()
+        .is_some_and(|s| s.cursor().is_none() && ori.plasmid.peek().as_ref().is_some_and(|p| resolve(p, s).is_some()));
     // Where "start the plasmid here" would start it: the selection's first
     // base. Turning needs somewhere to turn to, and a circle to turn.
     let turn_to = ori
@@ -161,12 +168,12 @@ pub fn MenuBar() -> Element {
                                     MenuSep {}
                                     MenuItem {
                                         label: "Copy the selected bases",
-                                        disabled: !has_selection,
+                                        disabled: !has_bases,
                                         on_pick: move |_| run(&move || copy_selection(ori, false)),
                                     }
                                     MenuItem {
                                         label: "Copy them reverse-complemented",
-                                        disabled: !has_selection,
+                                        disabled: !has_bases,
                                         on_pick: move |_| run(&move || copy_selection(ori, true)),
                                     }
                                     MenuItem {
