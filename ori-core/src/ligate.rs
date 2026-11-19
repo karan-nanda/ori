@@ -312,6 +312,169 @@ fn sites_at_junctions(
     (kept, lost)
 }
 
+/// How many ways of doing one cloning are worth listing. Past a dozen this
+/// is a catalogue rather than an answer.
+pub const MAX_PLANS: usize = 12;
+
+/// A way of doing this cloning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// One enzyme cutting twice, or two cutting once each.
+    pub enzymes: Vec<&'static str>,
+    /// The product. The insert is the way round the donor had it where that
+    /// ligation works at all; where only the other way round joins, this is
+    /// that one and says so in its own `orientation`. Two ends can be
+    /// compatible in one direction and not the other — a 3-base overhang
+    /// meeting a 4-base one — and claiming the donor's orientation when it
+    /// cannot happen would be describing a plasmid nobody can build.
+    pub product: Ligation,
+    /// The insert goes in either way round, so half the colonies will be
+    /// backwards. False is the thing to aim for.
+    pub both_ways: bool,
+    /// The cut vector will re-ligate with no insert in it. Not fatal —
+    /// phosphatase is the usual answer — but it decides what the plate
+    /// looks like, so it is said rather than left to be discovered.
+    pub self_closes: bool,
+    pub insert_len: usize,
+    /// Bases of the donor carried along either side of what was asked for.
+    pub extra: usize,
+}
+
+impl Plan {
+    /// Cloning that can only go one way and cannot give an empty vector:
+    /// the reason for reaching for two different enzymes.
+    pub fn clean(&self) -> bool {
+        !self.both_ways && !self.self_closes
+    }
+}
+
+/// Which digests would put `want` from the donor into this vector.
+///
+/// Both molecules' site tables are passed in because the caller already has
+/// them — Ori's app memoises one per molecule — and searching every enzyme
+/// against both sequences again for each candidate pair would be the
+/// slowest thing in the program.
+///
+/// **The larger of the two vector pieces is taken as the backbone.** A
+/// vector is cut in its cloning site and the piece worth keeping is the
+/// other one, which is nearly always true and is better stated than
+/// silently assumed.
+pub fn plans(
+    vector: &Plasmid,
+    v_sites: &[(&'static Enzyme, Vec<CutSite>)],
+    donor: &Plasmid,
+    d_sites: &[(&'static Enzyme, Vec<CutSite>)],
+    want: (usize, usize),
+) -> Vec<Plan> {
+    let (vn, dn) = (vector.len(), donor.len());
+    let want_len = donor.region_len(want.0, want.1);
+    if vn == 0 || dn == 0 || want_len == 0 || want_len >= dn {
+        return vec![];
+    }
+    // A cut inside what we want to keep would cut the insert in half.
+    let inside = |cut: usize| {
+        let off = (cut + dn - want.0 % dn.max(1)) % dn.max(1);
+        off > 0 && off < want_len
+    };
+    let cuts_of = |table: &[(&'static Enzyme, Vec<CutSite>)], e: &Enzyme| -> Vec<usize> {
+        table
+            .iter()
+            .find(|(x, _)| x.name == e.name)
+            .map(|(_, c)| {
+                let mut v: Vec<usize> = c.iter().map(|s| s.cut).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            })
+            .unwrap_or_default()
+    };
+
+    // Enzymes that could take part at all: they cut the vector, not too
+    // often, and they do not cut through the fragment being moved.
+    let usable: Vec<(&'static Enzyme, Vec<usize>, Vec<usize>)> = v_sites
+        .iter()
+        .filter_map(|(e, _)| {
+            let v = cuts_of(v_sites, e);
+            let d = cuts_of(d_sites, e);
+            if v.is_empty() || v.len() > 2 || d.is_empty() || d.iter().any(|&c| inside(c)) {
+                return None;
+            }
+            Some((*e, v, d))
+        })
+        .collect();
+
+    let mut out: Vec<Plan> = Vec::new();
+    let mut consider = |es: Vec<&'static Enzyme>| {
+        let refs: Vec<&'static Enzyme> = es.clone();
+        let v_pieces = cut(vector, &refs);
+        let d_pieces = cut(donor, &refs);
+        if v_pieces.len() != 2 || d_pieces.len() < 2 {
+            return;
+        }
+        // The backbone is the larger piece; the insert is the donor piece
+        // that holds all of what was asked for.
+        let backbone = if v_pieces[0].top.len() >= v_pieces[1].top.len() { &v_pieces[0] } else { &v_pieces[1] };
+        let Some(insert) = d_pieces.iter().find(|piece| holds(donor, piece, want, want_len)) else { return };
+        let made = insert_into(backbone, insert);
+        let Some(forward) = made.iter().find(|l| l.orientation == Orientation::Forward).or(made.first()) else {
+            return;
+        };
+        let mut names: Vec<&'static str> = es.iter().map(|e| e.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        // Measured from the product rather than from the piece: the two
+        // strands of a piece differ in length when its ends are different
+        // kinds, so "how long is the insert" only has one answer once it is
+        // in and the way round it went in is known.
+        let in_len = forward.insert_at.1.saturating_sub(forward.insert_at.0);
+        out.push(Plan {
+            enzymes: names,
+            both_ways: made.len() > 1,
+            self_closes: backbone.self_closes(),
+            insert_len: in_len,
+            extra: in_len.saturating_sub(want_len),
+            product: forward.clone(),
+        });
+    };
+
+    for (i, (e, ev, ed)) in usable.iter().enumerate() {
+        // One enzyme doing the whole job: twice in the vector, twice in the
+        // donor either side of what we want.
+        if ev.len() == 2 && ed.len() >= 2 {
+            consider(vec![*e]);
+        }
+        for (f, fv, fd) in usable.iter().skip(i + 1) {
+            if ev.len() == 1 && fv.len() == 1 && !ed.is_empty() && !fd.is_empty() {
+                consider(vec![*e, *f]);
+            }
+        }
+    }
+
+    // What to do first: cloning that can only go one way and cannot give an
+    // empty vector, then the one carrying least spare DNA, then by name so
+    // the same question always gets the same answer in the same order.
+    out.sort_by(|a, b| {
+        b.clean()
+            .cmp(&a.clean())
+            .then_with(|| a.extra.cmp(&b.extra))
+            .then_with(|| a.enzymes.len().cmp(&b.enzymes.len()))
+            .then_with(|| a.enzymes.cmp(&b.enzymes))
+    });
+    out.dedup_by(|a, b| a.enzymes == b.enzymes);
+    out.truncate(MAX_PLANS);
+    out
+}
+
+/// Does this piece carry the whole of the region asked for?
+fn holds(donor: &Plasmid, piece: &Piece, want: (usize, usize), want_len: usize) -> bool {
+    let n = donor.len();
+    if piece.top.len() < want_len {
+        return false;
+    }
+    let off = (want.0 + n - piece.from % n.max(1)) % n.max(1);
+    off + want_len <= piece.top.len()
+}
+
 /// Turn a ligation into a plasmid, named and annotated with the insert.
 pub fn to_plasmid(l: &Ligation, name: &str, insert_label: &str) -> Plasmid {
     use crate::plasmid::{Feature, Strand};
@@ -533,6 +696,112 @@ mod tests {
         // And neither site is rebuilt by a blunt join of two different
         // enzymes, which the product says for itself.
         assert!(out[0].sites_kept.is_empty(), "{:?}", out[0].sites_kept);
+    }
+
+    /// The planner's whole job: say which enzymes to use. For a fragment of
+    /// pUC19 going into pBR322, the answers must be real digests that give
+    /// a real product, which is checked by rebuilding each one.
+    #[test]
+    fn the_planner_offers_digests_that_really_work() {
+        let vector = pbr322();
+        let donor = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "d").unwrap();
+        let v_sites = enzymes::find_all(&vector.seq, vector.circular);
+        let d_sites = enzymes::find_all(&donor.seq, donor.circular);
+        let want = (400usize, 450usize);
+        let out = plans(&vector, &v_sites, &donor, &d_sites, want);
+        assert!(!out.is_empty(), "no way of cloning a 50 bp piece of pUC19 into pBR322");
+        for plan in &out {
+            // Every plan is a digest that gives the product it claims.
+            let es: Vec<&'static Enzyme> = plan.enzymes.iter().filter_map(|n| Enzyme::by_name(n)).collect();
+            assert_eq!(es.len(), plan.enzymes.len());
+            let v_pieces = cut(&vector, &es);
+            let d_pieces = cut(&donor, &es);
+            assert_eq!(v_pieces.len(), 2, "{:?} should cut the vector twice", plan.enzymes);
+            let backbone = if v_pieces[0].top.len() >= v_pieces[1].top.len() { &v_pieces[0] } else { &v_pieces[1] };
+            let insert = d_pieces
+                .iter()
+                .find(|p| !insert_into(backbone, p).is_empty() && p.top.len().abs_diff(plan.insert_len) <= 8)
+                .unwrap_or_else(|| panic!("{:?}: no donor piece ligates", plan.enzymes));
+            let made = insert_into(backbone, insert);
+            assert!(!made.is_empty(), "{:?} claims a product that does not ligate", plan.enzymes);
+            assert_eq!(made.len() > 1, plan.both_ways, "{:?}", plan.enzymes);
+            // The product is the backbone plus the insert as it went in.
+            assert_eq!(
+                plan.product.seq.len(),
+                backbone.top.len() + plan.insert_len,
+                "{:?} ({:?})",
+                plan.enzymes,
+                plan.product.orientation
+            );
+            // And the product really carries what was asked for.
+            let region = donor.subseq(want.0, want.1);
+            let made_str = String::from_utf8_lossy(&plan.product.seq).to_string();
+            let want_str = String::from_utf8_lossy(&region).to_string();
+            let flipped = String::from_utf8_lossy(&dna::revcomp(&region)).to_string();
+            assert!(
+                made_str.contains(&want_str) || made_str.contains(&flipped),
+                "{:?}: the product does not carry the fragment",
+                plan.enzymes
+            );
+        }
+    }
+
+    /// A plan that can only go in one way and cannot give an empty vector is
+    /// the one to reach for, so it is the one listed first.
+    #[test]
+    fn directional_plans_come_before_the_ones_that_need_watching() {
+        let vector = pbr322();
+        let donor = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "d").unwrap();
+        let v_sites = enzymes::find_all(&vector.seq, vector.circular);
+        let d_sites = enzymes::find_all(&donor.seq, donor.circular);
+        let out = plans(&vector, &v_sites, &donor, &d_sites, (400, 450));
+        let mut seen_messy = false;
+        for plan in &out {
+            if plan.clean() {
+                assert!(!seen_messy, "a clean plan listed after a messy one: {:?}", plan.enzymes);
+            } else {
+                seen_messy = true;
+            }
+            // A plan using one enzyme can always go in both ways and can
+            // always re-close; two different ones is how that is avoided.
+            if plan.enzymes.len() == 1 {
+                assert!(plan.both_ways && plan.self_closes, "{:?}", plan.enzymes);
+            }
+        }
+    }
+
+    /// An enzyme that cuts through the fragment would cut the insert in
+    /// half, so it must never be offered however well it cuts the vector.
+    #[test]
+    fn an_enzyme_that_cuts_the_fragment_is_never_offered() {
+        let vector = pbr322();
+        let donor = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "d").unwrap();
+        let v_sites = enzymes::find_all(&vector.seq, vector.circular);
+        let d_sites = enzymes::find_all(&donor.seq, donor.circular);
+        // A big region, so plenty of enzymes cut inside it.
+        let want = (200usize, 2000usize);
+        let want_len = donor.region_len(want.0, want.1);
+        for plan in plans(&vector, &v_sites, &donor, &d_sites, want) {
+            for name in &plan.enzymes {
+                let e = Enzyme::by_name(name).unwrap();
+                for s in enzymes::find_sites(&donor.seq, donor.circular, e) {
+                    let off = (s.cut + donor.len() - want.0) % donor.len();
+                    assert!(off == 0 || off >= want_len, "{name} cuts inside the fragment at {}", s.cut);
+                }
+            }
+        }
+    }
+
+    /// Nothing sensible comes of asking for nothing, or for the whole
+    /// molecule, and the planner says so rather than offering something.
+    #[test]
+    fn asking_for_nothing_gets_nothing() {
+        let vector = pbr322();
+        let donor = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "d").unwrap();
+        let v_sites = enzymes::find_all(&vector.seq, vector.circular);
+        let d_sites = enzymes::find_all(&donor.seq, donor.circular);
+        assert!(plans(&vector, &v_sites, &donor, &d_sites, (10, 10)).is_empty());
+        assert!(plans(&vector, &v_sites, &donor, &d_sites, (0, donor.len())).is_empty());
     }
 
     /// A real plasmid, cut for real: every piece must account for every base

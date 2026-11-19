@@ -10,6 +10,7 @@ use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANG
 use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
+use ori_core::ligate;
 use ori_core::plasmid::Plasmid;
 use ori_core::primer::TmConditions;
 
@@ -278,6 +279,14 @@ pub fn AssemblyPanel() -> Element {
                     }
                 }
             }
+        }
+
+        // Its own section, not a child of the donor block above. Nested
+        // inside that `details` — a grid — it sized itself from too little
+        // and overlapped the method controls underneath; and it is a
+        // different job anyway, so it reads better standing on its own.
+        if let Some(d) = donor.read().clone() {
+            RestrictionPlans { donor: d, pick: donor_pick.read().clone() }
         }
 
         details { class: "paste-fragment",
@@ -1010,4 +1019,121 @@ fn PrimerCard(primer: AssemblyPrimer) -> Element {
             }
         }
     }
+}
+
+/// Putting one fragment into the plasmid on screen with restriction enzymes.
+///
+/// It lives under the donor picker rather than beside Gibson and Golden Gate
+/// because it is a different shape of job: those stage several fragments and
+/// design primers, this takes one piece and asks which digest would carry
+/// it. The donor file and the chosen feature are the ones already picked
+/// above, so nothing is chosen twice.
+#[component]
+fn RestrictionPlans(donor: Rc<Plasmid>, pick: String) -> Element {
+    let ori = use_ori();
+    let Some(vector) = ori.plasmid.read().clone() else { return rsx! {} };
+    let v_sites = ori.sites.read().clone();
+    // The donor's own sites. Worked out here rather than memoised because
+    // this component only re-renders when the donor or the chosen piece
+    // changes, which is exactly when they would have to be worked out again.
+    let d_sites = ori_core::enzymes::find_all(&donor.seq, donor.circular);
+
+    // Restriction cloning moves a *piece*, so it needs one named: the whole
+    // molecule is not a piece, it is the thing a piece is cut out of.
+    let Some(region) = pick.parse::<usize>().ok().and_then(|i| donor.features.get(i)).map(|f| {
+        (f.start, f.end, f.label.clone(), donor.region_len(f.start, f.end))
+    }) else {
+        return rsx! {
+            h3 { "Cut and paste with enzymes" }
+            p { class: "muted small-text",
+                "Pick a feature above to move it into {vector.name} with restriction enzymes. The whole molecule is not a piece — it is what a piece is cut out of."
+            }
+        };
+    };
+    let (start, end, label, want_len) = region;
+    let found = ligate::plans(&vector, &v_sites, &donor, &d_sites, (start, end));
+
+    rsx! {
+        h3 { "Cut and paste with enzymes" }
+        p { class: "muted small-text",
+            "Digests that would move {label} ({want_len} bp) into {vector.name}: each cuts the vector twice, cuts {donor.name} either side of the piece, and nowhere inside it."
+        }
+        if found.is_empty() {
+            p { class: "muted small-text",
+                "No digest does it with one or two enzymes from the catalogue — every candidate either cuts inside the piece, cuts the vector too often, or leaves ends that will not join. Gibson or Golden Gate above do not need matching sites."
+            }
+        } else {
+            table { class: "list",
+                thead {
+                    tr {
+                        th { "Digest" }
+                        th { class: "num", "Insert" }
+                        th { "What to expect" }
+                        th { "" }
+                    }
+                }
+                tbody {
+                    for plan in found.iter().take(6).cloned() {
+                        {
+                            let names = plan.enzymes.join(" + ");
+                            let note = expectation(&plan);
+                            let clean = plan.clean();
+                            let extra = plan.extra;
+                            let in_len = plan.insert_len;
+                            let product_name = format!("{}_{}", crate::file_stem(&vector.name), crate::file_stem(&label));
+                            let made = plan.product.clone();
+                            let insert_label = label.clone();
+                            rsx! {
+                                tr {
+                                    td { class: "name", title: "{plan.enzymes.join(\" and \")}", "{names}" }
+                                    td {
+                                        class: "num",
+                                        title: "{extra} bp of {donor.name} comes along either side",
+                                        "{in_len} bp"
+                                    }
+                                    td { class: if clean { "small-text" } else { "small-text warn" }, "{note}" }
+                                    td {
+                                        button {
+                                            class: "chip",
+                                            title: "Build it and open the product",
+                                            onclick: move |_| {
+                                                let p = ligate::to_plasmid(&made, &product_name, &insert_label);
+                                                let n = p.len();
+                                                let msg = format!("{} · {n} bp · from a {names} digest", p.name);
+                                                ori.replace_then(&p.name.clone(), move |ori| {
+                                                    ori.open(p, true, Some(msg));
+                                                });
+                                            },
+                                            "Build"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the plate will look like, in the words somebody would use.
+///
+/// The two things worth being told before the ligation rather than after the
+/// sequencing: whether the insert can go in backwards, and whether the
+/// vector can close with nothing in it.
+fn expectation(plan: &ligate::Plan) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if plan.both_ways {
+        parts.push("goes in either way round");
+    } else {
+        parts.push("one way round only");
+    }
+    if plan.self_closes {
+        parts.push("vector can re-close empty — use phosphatase");
+    }
+    if !plan.product.sites_lost.is_empty() {
+        return format!("{} · loses the {} site(s)", parts.join(" · "), plan.product.sites_lost.join(" and "));
+    }
+    parts.join(" · ")
 }

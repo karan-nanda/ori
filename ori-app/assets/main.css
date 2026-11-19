@@ -554,6 +554,13 @@ tr.peek > td { background: var(--surface-2); }
 .row-actions { display: flex; gap: 1px; align-items: center; justify-content: flex-end; }
 .row-actions button { padding: 1px 5px; font-size: 12px; }
 .paste-fragment, .file-fragment { margin: 12px 0; display: grid; gap: 7px; }
+/* A closed <details> hides everything but its summary — unless `display` is
+   changed from the browser's own, which a grid does. Then the contents are
+   laid out and painted on top of whatever follows, which is how a file
+   picker came to sit over the Method controls. Hiding them is the browser's
+   behaviour, put back by hand. */
+.paste-fragment:not([open]) > *:not(summary),
+.file-fragment:not([open]) > *:not(summary) { display: none; }
 .paste-fragment summary, .file-fragment summary { cursor: pointer; }
 .paste-fragment summary:hover, .file-fragment summary:hover { color: var(--accent); }
 .paste-fragment[open] summary, .file-fragment[open] summary { margin-bottom: 4px; }
