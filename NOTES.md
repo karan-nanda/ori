@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 224 pass
+- `cargo test -p ori-core`: 255 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -226,6 +226,12 @@ roughly in the order it decides a trial:
   it evidence means signing revisions, which means keys, which means the first piece of
   infrastructure Ori has ever needed — think hard before agreeing to it, since it is also the
   thing that would end "nothing leaves the building".
+- **Reading the sequencing back is done** (2026-11-19, see "Is my construct right?"). This was
+  the one thing SnapGene does that Ori could not do at all — and it is built as a *verdict with
+  evidence* rather than an alignment to squint at, which is the thing Ori can say and SnapGene
+  cannot. What is still missing against SnapGene's own list: alignment of arbitrary sequences to
+  each other, and Sanger assembly into contigs. Both are means to the question Ori now answers
+  directly, so neither is urgent.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
   to do with the product, and deals close on it. **This is the next thing worth doing**, and
   resisting the urge to build another feature instead is the whole discipline here.
@@ -261,8 +267,8 @@ The technical follow-ups below are still live, but none of them is what wins a t
    screen beside the textarea, not as a dialog after loading.
 4. **New-tool follow-ups**. The sequencing walk is **done** — both strands, and the file's saved
    primers counted as free coverage. What's left:
-   - `excisions` requires a two-cut digest. Three-cut sets where the region is still cleanly on one
-     fragment are usable and not offered.
+   - ~~`excisions` requires a two-cut digest~~ — **done 2026-11-19** (`4a8f3ca`): the test is now
+     whether you can tell which band is yours, not how many cuts there are.
    - The map export's plain figure is **done** (the Plain toggle).
 5. **Rescue follow-ups**, none of them urgent:
    - A rescue inside a *frozen* stretch is never offered, because frozen bases are skipped before
@@ -375,6 +381,8 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive41.py` | **the verdict**: five sets of traces with known faults — partial, clean, a point mutation, a dropped base, a stranger — and the three answers Ori is allowed to give |
+| `drive40.py` | **excision with a spare cut**: every digest offered is loaded into the real gel and the promised band checked against it |
 | `drive37.py` | **the cursor after a delete**: the cursor at the join, the caret drawn, no wedge, typing into it, Escape, and a delete at the end of a circle |
 | `drive38.py` | **codon clicks**: a residue on a forward CDS and on a reverse one, each checked by translating the three bases that got selected |
 | `drive39.py` | **the notice bar**: a receipt goes by itself; one reporting a removed feature, or a refusal, waits; dismissing by hand |
@@ -486,7 +494,10 @@ number but not a plausible wrong one.
   - `stats.rs`: base counts, molecular weight, and the GC extremes over a rolling window
   - `optimize.rs`: codon optimisation and the codon adaptation index — see "Codon usage"
   - `silent.rs`: writing an enzyme site *into* a gene silently — see "Silent sites"
-  - `excise.rs`: the two-cut digests that release a region whole
+  - `excise.rs`: the digests that release a region whole on a band you can pick out
+  - `align.rs`: putting a sequencing read where it belongs, either strand, through the origin
+  - `ab1.rs`: reading Sanger trace files, with the quality scores that make them worth reading
+  - `verify.rs`: the verdict — confirmed, differs, or not fully read — and the evidence
   - `sequencing.rs`: a primer set that reads the whole molecule — see "Sequencing"
   - also `enzymes`, `orf`, `primer`, `digest`, and `dna` (which holds the genetic code,
     `synonyms()`, and the eight `Host` codon usage tables — see "Codon usage")
@@ -1650,6 +1661,69 @@ in even steps — a teleport shows up as one step far bigger than the rest — s
 distance asked for, and never changes direction while being held against the edge, which is what
 a shudder looks like in the numbers. `drive33.py` asks the same of the desktop app, and also that
 the distance panned matches the pointer rather than some multiple of it.
+
+## Is my construct right?
+
+Built 2026-11-19 (`12c3b24` align, `af7aa08` ab1, `057af78` verify, `ba74867` the UI), after
+listing SnapGene's features against Ori's. The gaps were alignment, "validate constructs with
+alignments" and Sanger assembly — which are one gap: **Ori could plan a sequencing walk but
+never read the traces back.** The edge chosen over merely matching SnapGene: *every editor shows
+you an alignment and leaves the judgement to you; Ori gives the answer and the evidence for it.*
+
+**`align.rs`** puts a read where it belongs. Three ordinary things make that harder than
+comparing strings, and all three have a test: a read may be of **either strand** and nothing in
+the file says which; a plasmid is **circular**, so the template is indexed written twice and a
+read through the origin is one stretch rather than two poor halves; and a trace is **dirty at
+both ends**, so the alignment is local and those bases are clipped and reported rather than
+counted — the difference between "your plasmid is perfect" and "your plasmid has sixty errors".
+Seeded on exact 12-mers voting on a diagonal (a seed occurring more than four times votes for
+nothing: a plasmid is repeats), then Smith-Waterman over the window. Gaps cost more than
+mismatches because in Sanger a substitution is the common fault.
+
+**`ab1.rs`** reads the trace files. The quality scores are the whole point of reading the file:
+`good_range` is Mott's trimming, so one bad base inside a good stretch does not cut a read in
+two while a run of them does. **Two things only real files could have shown**, both found by
+`tools/trace_check.py` comparing against Biopython:
+
+- The **root directory entry is at byte 6, not 26**. Ori's own unit tests passed throughout
+  because the test writer and the reader were wrong together. Every real instrument file was
+  refused as "damaged" until that script was first run. This is the case for cross-checking
+  against a reader that is not ours, in one line.
+- **`310.ab1` is 868 real bases with a quality block of nothing but zeros** — an older
+  instrument writing the field without filling it in. Believed, that trims the read to nothing
+  and calls a good read unusable. An all-zero block is now no scores at all, and `Trace::usable`
+  hands back the whole read with `scored()` false.
+
+**`verify.rs`** is the verdict, and it is only ever one of three things:
+
+- **Confirmed** — every base read, nothing disagreeing.
+- **Differs** — something disagrees, well enough supported, each difference classified: silent,
+  missense (which residue, what to what), nonsense, in-frame indel, or **frameshift**, which is
+  the worst at any size and the easiest to miss by eye since everything after it still looks
+  like DNA.
+- **Incomplete** — nothing disagreed, but not all of it was read. **This is the answer that gets
+  skipped and the one that lets a wrong plasmid through.** Silence over a stretch nobody read is
+  not agreement, and `drive41.py`'s first case exists to keep Ori from ever calling it confirmed.
+
+**What makes a difference believable** is the care worth having: a single poor base disagreeing
+is a miscall far more often than a mutation. Confident means two reads independently say it, or
+one says it at `CONFIDENT_Q` (30). Everything else is still shown — hiding it would be worse —
+but cannot turn the verdict. Tested both ways: a Q9 disagreement leaves a construct confirmed,
+and two reads at Q22 are believed where one would not be.
+
+A reverse read's scores must be walked in the same direction as its bases
+(`Aligned::oriented_span`). Getting that wrong reads the quality backwards and still produces
+differences, so it would have looked like it worked.
+
+In the app: a **Design / Verify switch inside the Primers tab**, not an eighth tab — the bar
+only just fits seven. `tools/e2e/mkab1.py` writes the .ab1 fixtures (validated by Biopython with
+`--check`); a real instrument writes the calls twice, under `.1` and `.2`, and a pString's
+element count is its length in bytes.
+
+**Still open here:** no chromatogram is drawn (the traces are read for deciding, not looking at);
+there is no exportable one-page record yet, which is what a regulated team would attach to a
+batch file; and Sanger *assembly* — merging overlapping reads into a contig — is not done, since
+verifying against the design answers the question the assembly was a means to.
 
 ## Editing polish
 
