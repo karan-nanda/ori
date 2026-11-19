@@ -247,7 +247,11 @@ The technical follow-ups below are still live, but none of them is what wins a t
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
    2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
    decision to take is a licensing one, not a technical one.
-2. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
+2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below). It was the
+   last everyday method missing against SnapGene's "cloning and related methods". Gateway, TA
+   and In-Fusion are not built, and each is a day's work on the same `ligate.rs` foundation if
+   a buyer ever asks for one.
+3. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
    being opened. The one judgement left is that the donor is forgotten on a tab switch, since it
    lives in the panel rather than in `AssemblyState` — fine for pick-file-pick-part-add, worth
    moving if the flow ever grows.
