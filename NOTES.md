@@ -1502,6 +1502,30 @@ shape override at 100%, a view that wants resetting though the zoom reads normal
 says which case it is ("drawn as it really is"). The zoom percentage still does the same thing when
 clicked, and stays the last button in the group because the browser checks read the zoom from it.
 
+**A selection you cannot see is not a selection.** Clicking a gene while zoomed in highlighted it
+off the edge of the card: the wedge was drawn, correctly, where nobody could look at it. An effect
+on `ori.selection` now brings the middle of what was selected into the view when it is not already
+there, keeping the zoom as it is. It moves the view *only* when the selection is outside the middle
+four-fifths of the card, which is what keeps a drag-selection on the map from yanking the view out
+from under the pointer: what you just dragged over is on screen by definition.
+
+Measured as the share of the wedge's own path that falls inside the map, sampled along it — a
+bounding box keeps overlapping the view long after the ink has left it, which is how this looked
+fine at first. At 448% on pBR322: tet 0.48, bla 0.72, ROP protein 1.0, and a map drag-selection
+moves the view by nothing at all.
+
+**The drag starts sooner.** The travel before a press counts as a pan rather than a click was four
+map units, about three pixels; it is two now, about one and a half, which is still more than a
+shaky hand and no longer a hesitation at the start of every drag. Nothing is lost either way, since
+the whole delta is applied once it counts.
+
+**What was measured and found already well:** the frames during a drag in the desktop app (16.7 ms
+median, 16.8 ms worst, none over 33 ms, at 448% with a selection on screen), the steps while
+panning at 448% along and across the ring (even, no resistance from the clamp), and whether any
+pointer movement is dropped under a fast mouse (none: 201 of 201 seen, and the map ended exactly
+where the pointer went). The 220 ms transition on `.zoom-layer` is already turned off while
+panning, which is what would otherwise make the map chase the pointer.
+
 **The hint goes away.** It is for the first few seconds of a molecule's life: it fades after five
 of them, or the moment the pointer moves over the map, and comes back for the next molecule
 opened. It stays in the layout at `opacity: 0` rather than being removed, or the row it shares with

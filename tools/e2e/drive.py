@@ -212,6 +212,55 @@ async def main():
         )
         deep_zoom["reset"] = reset_checks
 
+        # Clicking a gene while zoomed in used to highlight it off the edge of
+        # the card: the wedge was drawn, correctly, where nobody could see it.
+        # Measured as the share of the wedge's own path that lies inside the
+        # map — a bounding box overlaps the view long after the ink has gone.
+        WEDGE_SEEN = """() => {
+          const svg = document.querySelector('svg.map');
+          const r = svg.getBoundingClientRect();
+          const w = svg.querySelector('.wedge');
+          if (!w) return 0;
+          const L = w.getTotalLength(), m = w.getScreenCTM();
+          let seen = 0;
+          for (let i = 0; i < 60; i++) {
+            const p = w.getPointAtLength(L * i / 60);
+            const x = p.x * m.a + p.y * m.c + m.e, y = p.x * m.b + p.y * m.d + m.f;
+            if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) seen++;
+          }
+          return +(seen / 60).toFixed(2); }"""
+        await pg.locator(".zoom-controls button.reset-view").click()
+        await pg.wait_for_timeout(300)
+        mb = await pg.locator("svg.map").bounding_box()
+        await pg.mouse.move(mb["x"] + mb["width"] / 2, mb["y"] + mb["height"] / 2 - 120)
+        for _ in range(5):
+            await pg.mouse.wheel(0, -200)
+            await pg.wait_for_timeout(150)
+        await pg.get_by_role("button", name="Features", exact=True).click()
+        await pg.wait_for_timeout(300)
+        seen = {}
+        for gene in ("tet", "bla", "ROP protein"):
+            await pg.locator("tr", has_text=gene).first.click()
+            await pg.wait_for_timeout(600)
+            seen[gene] = await pg.evaluate(WEDGE_SEEN)
+        # And a selection made by dragging on the map leaves the view alone:
+        # it is already under the pointer.
+        await pg.locator(".zoom-controls button.reset-view").click()
+        await pg.wait_for_timeout(300)
+        fpt = await pg.locator("svg.map path.feature").first.evaluate(ON_PATH)
+        was = await pan_now()
+        await pg.mouse.move(fpt["x"], fpt["y"])
+        await pg.mouse.down()
+        for i in range(1, 7):
+            await pg.mouse.move(fpt["x"] + i * 9, fpt["y"] + i * 4)
+            await pg.wait_for_timeout(30)
+        await pg.mouse.up()
+        await pg.wait_for_timeout(600)
+        now = await pan_now()
+        seen["drag_select_kept_the_view"] = abs(now[0] - was[0]) < 1 and abs(now[1] - was[1]) < 1
+        seen["every_gene_visible"] = all(v > 0.25 for k, v in seen.items() if isinstance(v, float))
+        deep_zoom["selection"] = seen
+
         # And panning far away can't throw the molecule off either.
         box = await pg.locator("svg.map").bounding_box()
         await pg.mouse.move(box["x"] + 30, box["y"] + 30)

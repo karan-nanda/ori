@@ -1020,6 +1020,47 @@ pub fn PlasmidMap() -> Element {
     let zoom_pct = (k * 100.0).round();
     let inv = 1.0 / k;
     let linear = *ori.linear_view.read();
+    // Clicking a gene while zoomed in used to highlight it somewhere off the
+    // edge of the card: the wedge was drawn, correctly, where nobody could see
+    // it. If what has just been selected is not on screen, bring it there.
+    // Only when it isn't: a selection made by dragging on the map is already
+    // under the pointer, and the view must not jump out from under it.
+    use_effect(move || {
+        let sel = ori.selection.read().clone();
+        let Some(sel) = sel else { return };
+        let Some(p) = ori.plasmid.peek().clone() else { return };
+        let Some(g) = geo.peek().clone() else { return };
+        let Some(r) = resolve(&p, &sel) else { return };
+        let n = p.len();
+        if n == 0 {
+            return;
+        }
+        // The middle of what was selected, in map units.
+        let mid_bp = (r.start + p.region_len(r.start, r.end).max(1) / 2) % n;
+        let (mx, my) = match g.frame {
+            Frame::Circular => {
+                let a = ang(mid_bp as f64, n as f64);
+                let rad = (g.rev_edge + g.fwd_edge) / 2.0;
+                (CX + rad * a.cos(), CY + rad * a.sin())
+            }
+            Frame::Linear => (x_of(mid_bp as f64, n as f64), (g.fwd_edge + g.rev_edge) / 2.0),
+        };
+        let (k, tx, ty) = (*view.k.peek(), *view.tx.peek(), *view.ty.peek());
+        let (vb_y, vb_h) = g.vb;
+        let (x0, x1) = (-tx / k, (W - tx) / k);
+        let (y0, y1) = ((vb_y - ty) / k, (vb_y + vb_h - ty) / k);
+        // A tenth of the view in from each edge, so something selected right
+        // at the rim is still brought properly into sight.
+        let (ix, iy) = ((x1 - x0) * 0.1, (y1 - y0) * 0.1);
+        if mx >= x0 + ix && mx <= x1 - ix && my >= y0 + iy && my <= y1 - iy {
+            return;
+        }
+        let (tx, ty) = (W / 2.0 - mx * k, vb_y + vb_h / 2.0 - my * k);
+        let (tx, ty) = g.keep_dna_visible(k, tx, ty, Keep::Edge);
+        view.tx.clone().set(tx);
+        view.ty.clone().set(ty);
+    });
+
     // The hint under the map is for the first few seconds of a molecule's
     // life. It goes after five of them, or the moment the pointer moves over
     // the map — by then it is being read by nobody and is only in the way.
@@ -1117,10 +1158,12 @@ pub fn PlasmidMap() -> Element {
                             let s = 1.0 / fit().2;
                             let (dx, dy) = ((c.x - x0) * s, (c.y - y0) * s);
                             let moved = moved + dx.abs() + dy.abs();
-                            // A few pixels of travel before this counts as a
-                            // pan, so a click with a shaky hand is still a
-                            // click; the whole of it is applied either way.
-                            if moved > 4.0 {
+                            // Barely any travel before this counts as a pan —
+                            // about a pixel and a half on screen. Enough that a
+                            // click with a shaky hand is still a click, little
+                            // enough that the map starts moving when the hand
+                            // does. None of it is lost either way.
+                            if moved > 2.0 {
                                 view.panned.set(true);
                                 ori_hover.set(None);
                             }
