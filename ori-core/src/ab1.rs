@@ -45,6 +45,45 @@ pub struct Trace {
     pub quality: Vec<u8>,
     /// When the run happened, if the file says.
     pub run: Option<String>,
+    /// The four dye channels of the processed trace, and which base each one
+    /// belongs to. Empty when the file carries no trace data — Ori never
+    /// needs it to reach a verdict, and says so by treating it as optional.
+    pub chroma: Option<Chroma>,
+}
+
+/// The picture under the base calls.
+///
+/// Ori decides nothing from this: the verdict rests on the calls and their
+/// quality scores. It is here because a person looking at a reported
+/// difference wants to see the peaks at that base — a clean single peak
+/// under a disagreement means something different from two peaks on top of
+/// each other, and no number says which it was. Evidence you can look at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chroma {
+    /// Which base each of the four channels belongs to, from `FWO_`.
+    pub order: [u8; 4],
+    /// The four channels, all the same length.
+    pub channels: [Vec<i16>; 4],
+    /// Which sample each called base sits at.
+    pub peaks: Vec<u32>,
+}
+
+/// A slice of the trace around one base, ready to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    /// Sample index the window starts at, in the trace.
+    pub from: usize,
+    /// The four channels over the window, in `order`.
+    pub channels: [Vec<i16>; 4],
+    pub order: [u8; 4],
+    /// The called bases in view: their index in the read, their sample
+    /// offset *within this window*, the letter, and the score if there is
+    /// one.
+    pub bases: Vec<(usize, usize, u8, Option<u8>)>,
+    /// Tallest sample in view, so a drawing can scale to what is on screen
+    /// rather than to the whole run — a weak stretch should fill its own
+    /// picture, not be a flat line under a peak from somewhere else.
+    pub max: i16,
 }
 
 impl Trace {
@@ -69,6 +108,41 @@ impl Trace {
     /// same thing.
     pub fn scored(&self) -> bool {
         !self.quality.is_empty()
+    }
+
+    /// The trace around base `at`, `span` called bases either side.
+    ///
+    /// `None` when the file has no trace data, or when that base is not in
+    /// it — which happens, because the calls and the peak list can disagree
+    /// in length in a damaged file and guessing would draw the wrong base.
+    pub fn window(&self, at: usize, span: usize) -> Option<Window> {
+        let c = self.chroma.as_ref()?;
+        let n = c.channels[0].len();
+        if n == 0 || at >= c.peaks.len() {
+            return None;
+        }
+        let first = at.saturating_sub(span);
+        let last = (at + span).min(c.peaks.len() - 1);
+        // Half a base either side, so the edge bases are whole.
+        let step = if c.peaks.len() > 1 { (n / c.peaks.len()).max(1) } else { 1 };
+        let from = (c.peaks[first] as usize).saturating_sub(step / 2 + 1).min(n);
+        let to = ((c.peaks[last] as usize) + step / 2 + 1).min(n);
+        if to <= from {
+            return None;
+        }
+        let channels = std::array::from_fn(|i| c.channels[i][from..to].to_vec());
+        let bases = (first..=last)
+            .map(|i| {
+                (
+                    i,
+                    (c.peaks[i] as usize).saturating_sub(from),
+                    self.bases.get(i).copied().unwrap_or(b'N'),
+                    self.quality.get(i).copied(),
+                )
+            })
+            .collect();
+        let max = channels.iter().flatten().copied().max().unwrap_or(1).max(1);
+        Some(Window { from, channels, order: c.order, bases, max })
     }
 
     /// Mean quality over the stretch worth believing.
@@ -183,7 +257,51 @@ pub fn parse(data: &[u8], filename: &str) -> Result<Trace, TraceError> {
         (d, t) => d.or(t),
     };
 
-    Ok(Trace { name, bases, quality, run })
+    // The picture, if the file carries one. Its absence is never an error:
+    // the verdict does not depend on it.
+    let chroma = read_chroma(data, &dir, bases.len());
+
+    Ok(Trace { name, bases, quality, run, chroma })
+}
+
+/// The four processed channels and where each called base sits in them.
+///
+/// `DATA9`–`DATA12` are the *processed* traces; `DATA1`–`DATA8` are the raw
+/// ones and the instrument's own analysis is the thing worth showing. `FWO_`
+/// says which base each channel belongs to, and it is not always the same
+/// order between instruments — assuming G, A, T, C would draw the right
+/// peaks under the wrong letters, which is worse than drawing nothing.
+fn read_chroma(data: &[u8], dir: &[Entry], bases: usize) -> Option<Chroma> {
+    let find = |tag: &[u8; 4], num: i32| dir.iter().find(|e| &e.name == tag && e.number == num);
+    let order_bytes = find(b"FWO_", 1).and_then(|e| e.bytes(data))?;
+    if order_bytes.len() < 4 {
+        return None;
+    }
+    let order: [u8; 4] = std::array::from_fn(|i| order_bytes[i].to_ascii_uppercase());
+    if !order.iter().all(|b| b"ACGT".contains(b)) {
+        return None;
+    }
+    let mut channels: [Vec<i16>; 4] = Default::default();
+    for (i, ch) in channels.iter_mut().enumerate() {
+        *ch = find(b"DATA", 9 + i as i32).and_then(|e| e.shorts(data))?;
+    }
+    // Channels of different lengths cannot be drawn against one another.
+    if channels.iter().any(|c| c.len() != channels[0].len()) || channels[0].is_empty() {
+        return None;
+    }
+    // PLOC.2 is the edited peak list, PLOC.1 the original. Either will do:
+    // both say where a called base sits, and a file may carry only one.
+    let peaks: Vec<u32> = find(b"PLOC", 2)
+        .or_else(|| find(b"PLOC", 1))
+        .and_then(|e| e.shorts(data))
+        .map(|v| v.into_iter().map(|x| x as u16 as u32).collect())?;
+    // A peak list that does not match the calls would put letters under the
+    // wrong peaks, which is the one way this could mislead rather than
+    // merely be missing.
+    if peaks.len() != bases {
+        return None;
+    }
+    Some(Chroma { order, channels, peaks })
 }
 
 const ENTRY_LEN: usize = 28;
@@ -230,6 +348,12 @@ impl Entry {
         }
         let at = usize::try_from(self.offset).ok()?;
         data.get(at..at + size)
+    }
+
+    /// The entry read as an array of big-endian shorts.
+    fn shorts(&self, data: &[u8]) -> Option<Vec<i16>> {
+        let b = self.bytes(data)?;
+        Some(b.chunks_exact(2).map(|c| i16::from_be_bytes([c[0], c[1]])).collect())
     }
 
     fn pascal_string(&self, data: &[u8]) -> Option<String> {
@@ -339,6 +463,37 @@ mod tests {
         }
     }
 
+    /// A file with a picture in it: four channels and a peak per base.
+    fn a_file_with_traces(bases: &[u8], quality: &[u8], order: &[u8; 4]) -> Vec<u8> {
+        let per_base = 10usize;
+        let n = bases.len() * per_base;
+        let mut channels: [Vec<i16>; 4] = std::array::from_fn(|_| vec![0i16; n]);
+        let mut peaks: Vec<i16> = Vec::new();
+        for (i, b) in bases.iter().enumerate() {
+            let at = i * per_base + per_base / 2;
+            peaks.push(at as i16);
+            let ch = order.iter().position(|o| o == b).unwrap_or(0);
+            // A peak with shoulders, so a window has something with a shape.
+            for (d, v) in [(-2i32, 300i16), (-1, 700), (0, 1000), (1, 700), (2, 300)] {
+                let x = at as i32 + d;
+                if x >= 0 && (x as usize) < n {
+                    channels[ch][x as usize] = v;
+                }
+            }
+        }
+        let shorts = |v: &[i16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        Abif::new()
+            .add(b"PBAS", 1, 2, bases.len() as i32, bases)
+            .add(b"PCON", 1, 2, quality.len() as i32, quality)
+            .add(b"FWO_", 1, 2, 4, order)
+            .add(b"DATA", 9, 4, n as i32, &shorts(&channels[0]))
+            .add(b"DATA", 10, 4, n as i32, &shorts(&channels[1]))
+            .add(b"DATA", 11, 4, n as i32, &shorts(&channels[2]))
+            .add(b"DATA", 12, 4, n as i32, &shorts(&channels[3]))
+            .add(b"PLOC", 2, 4, peaks.len() as i32, &shorts(&peaks))
+            .build()
+    }
+
     fn a_file(bases: &[u8], quality: &[u8]) -> Vec<u8> {
         Abif::new()
             .add(b"PBAS", 1, 2, bases.len() as i32, bases)
@@ -386,6 +541,94 @@ mod tests {
         let t = parse(&f, "x.ab1").unwrap();
         assert_eq!(t.bases.len(), 8);
         assert!(t.quality.is_empty());
+    }
+
+    /// The channels come back under the right letters. `FWO_` is read
+    /// rather than assumed, because the order differs between instruments
+    /// and guessing would draw the right peaks under the wrong bases —
+    /// worse than drawing nothing at all.
+    #[test]
+    fn the_peaks_come_back_under_the_letters_they_belong_to() {
+        let bases = b"ACGTTGCA";
+        let q = vec![40u8; bases.len()];
+        // Deliberately not alphabetical, and not the order of the bases.
+        let order = *b"GATC";
+        let t = parse(&a_file_with_traces(bases, &q, &order), "c.ab1").unwrap();
+        let c = t.chroma.as_ref().expect("the file has a picture in it");
+        assert_eq!(c.order, order);
+        assert_eq!(c.peaks.len(), bases.len());
+        for (i, b) in bases.iter().enumerate() {
+            let ch = order.iter().position(|o| o == b).unwrap();
+            let at = c.peaks[i] as usize;
+            assert_eq!(c.channels[ch][at], 1000, "base {i} ({}) peaks on its own channel", *b as char);
+            // And the other three are quiet there, or the letters mean
+            // nothing.
+            for other in 0..4 {
+                if other != ch {
+                    assert_eq!(c.channels[other][at], 0, "base {i}: channel {other} should be quiet");
+                }
+            }
+        }
+    }
+
+    /// A window is what gets drawn: the samples around one base, with the
+    /// called letters placed in it.
+    #[test]
+    fn a_window_holds_the_base_asked_for_and_its_neighbours() {
+        let bases = b"ACGTTGCAACGT";
+        let q: Vec<u8> = (0..bases.len()).map(|i| 30 + i as u8).collect();
+        let t = parse(&a_file_with_traces(bases, &q, b"GATC"), "c.ab1").unwrap();
+        let w = t.window(5, 2).expect("base 5 is in the trace");
+        let shown: Vec<usize> = w.bases.iter().map(|b| b.0).collect();
+        assert_eq!(shown, vec![3, 4, 5, 6, 7]);
+        // The letters and scores travel with it, so a drawing need not go
+        // back to the trace for them and cannot get them out of step.
+        assert_eq!(w.bases.iter().map(|b| b.2).collect::<Vec<u8>>(), b"TTGCA".to_vec());
+        assert_eq!(w.bases[2].3, Some(35));
+        // Offsets are within the window, not the whole run.
+        assert!(w.bases.iter().all(|b| b.1 < w.channels[0].len()), "{:?}", w.bases);
+        assert_eq!(w.max, 1000);
+        // At the very start, the window simply holds fewer bases.
+        let edge = t.window(0, 3).unwrap();
+        assert_eq!(edge.bases.first().map(|b| b.0), Some(0));
+    }
+
+    /// Everything about the picture is optional, and its absence is never an
+    /// error: the verdict rests on the calls and their scores, not on this.
+    #[test]
+    fn a_file_with_no_picture_still_reads_and_simply_has_none() {
+        let t = parse(&a_file(b"ACGTACGT", &[40; 8]), "plain.ab1").unwrap();
+        assert!(t.chroma.is_none());
+        assert!(t.window(2, 2).is_none());
+        assert_eq!(t.bases.len(), 8);
+    }
+
+    /// A peak list that does not line up with the calls would put letters
+    /// under the wrong peaks. That is the one way this could mislead rather
+    /// than merely be missing, so it is refused outright.
+    #[test]
+    fn a_peak_list_that_does_not_match_the_calls_is_refused() {
+        let bases = b"ACGTACGT";
+        let q = vec![40u8; bases.len()];
+        let mut file = a_file_with_traces(bases, &q, b"GATC");
+        // Rebuild with one peak too few.
+        let per_base = 10usize;
+        let n = bases.len() * per_base;
+        let shorts = |v: &[i16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+        let peaks: Vec<i16> = (0..bases.len() - 1).map(|i| (i * per_base + 5) as i16).collect();
+        file = Abif::new()
+            .add(b"PBAS", 1, 2, bases.len() as i32, bases)
+            .add(b"PCON", 1, 2, q.len() as i32, &q)
+            .add(b"FWO_", 1, 2, 4, b"GATC")
+            .add(b"DATA", 9, 4, n as i32, &shorts(&vec![0i16; n]))
+            .add(b"DATA", 10, 4, n as i32, &shorts(&vec![0i16; n]))
+            .add(b"DATA", 11, 4, n as i32, &shorts(&vec![0i16; n]))
+            .add(b"DATA", 12, 4, n as i32, &shorts(&vec![0i16; n]))
+            .add(b"PLOC", 2, 4, peaks.len() as i32, &shorts(&peaks))
+            .build();
+        let t = parse(&file, "bad.ab1").unwrap();
+        assert!(t.chroma.is_none(), "a mismatched peak list must not be drawn");
+        assert_eq!(t.bases.len(), 8, "but the calls are still read");
     }
 
     #[test]

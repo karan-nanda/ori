@@ -37,6 +37,8 @@ def write(path, bases, quality, sample):
     cross-check would prove nothing.
     """
     name = bytes([len(sample)]) + sample.encode()
+    order, channels, peaks = _peaks(bases)
+    shorts = lambda v: b"".join(struct.pack(">h", x) for x in v)  # noqa: E731
     items = [
         (b"PBAS", 1, 2, 1, len(bases), bases),
         (b"PBAS", 2, 2, 1, len(bases), bases),
@@ -48,6 +50,15 @@ def write(path, bases, quality, sample):
         (b"SMPL", 1, 18, 1, len(name), name),
         (b"RUND", 1, 10, 4, 1, struct.pack(">hBB", 2026, 11, 19)),
         (b"RUNT", 1, 11, 4, 1, bytes([9, 30, 15, 0])),
+        # The picture under the calls. Ori decides nothing from it, but a
+        # browser check cannot show that the peaks are drawn under the right
+        # letters unless the file has peaks in it.
+        (b"FWO_", 1, 2, 1, 4, order),
+        (b"DATA", 9, 4, 2, len(channels[0]), shorts(channels[0])),
+        (b"DATA", 10, 4, 2, len(channels[1]), shorts(channels[1])),
+        (b"DATA", 11, 4, 2, len(channels[2]), shorts(channels[2])),
+        (b"DATA", 12, 4, 2, len(channels[3]), shorts(channels[3])),
+        (b"PLOC", 2, 4, 2, len(peaks), shorts(peaks)),
     ]
     # Header, then the data blocks, then the directory.
     out = bytearray(128)
@@ -69,6 +80,29 @@ def write(path, bases, quality, sample):
     with open(path, "wb") as f:
         f.write(bytes(out))
     return path
+
+
+# How many samples each called base occupies. A real run is around a dozen.
+PER_BASE = 12
+# The dye order a 3730 writes; deliberately not alphabetical, so a reader
+# that assumes an order draws the right peaks under the wrong letters.
+ORDER = b"GATC"
+
+
+def _peaks(bases):
+    """Four channels with one peak per called base, on that base's channel."""
+    n = len(bases) * PER_BASE
+    channels = [[0] * n for _ in range(4)]
+    peaks = []
+    for i, b in enumerate(bases):
+        at = i * PER_BASE + PER_BASE // 2
+        peaks.append(at)
+        ch = ORDER.index(b) if b in ORDER else 0
+        for d, v in ((-3, 180), (-2, 520), (-1, 860), (0, 1100), (1, 860), (2, 520), (3, 180)):
+            x = at + d
+            if 0 <= x < n:
+                channels[ch][x] = v
+    return ORDER, channels, peaks
 
 
 def trace_quality(n, rng=None):
@@ -111,4 +145,15 @@ if __name__ == "__main__":
         rec = SeqIO.read(path, "abi")
         assert str(rec.seq).encode() == b, "Biopython read different bases"
         assert list(rec.letter_annotations["phred_quality"]) == q, "Biopython read different quality"
-        print(f"ok   Biopython reads {path}: {len(rec.seq)} bases, quality matches")
+        raw = rec.annotations["abif_raw"]
+        assert raw["FWO_1"] == ORDER, f"base order {raw['FWO_1']!r}"
+        assert len(raw["PLOC2"]) == len(b), "a peak per called base"
+        # Every base must peak on its own channel, or the drawing would put
+        # the right peaks under the wrong letters.
+        for i, base in enumerate(b):
+            ch = raw["DATA%d" % (9 + ORDER.index(base))]
+            assert ch[raw["PLOC2"][i]] == 1100, f"base {i} ({base!r}) does not peak on its own channel"
+        print(
+            f"ok   Biopython reads {path}: {len(rec.seq)} bases, quality matches, "
+            f"{len(raw['DATA9'])} samples, peaks on the right channels"
+        )

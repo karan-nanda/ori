@@ -22,6 +22,12 @@ use crate::{Sel, use_ori};
 #[derive(Clone, PartialEq, Default)]
 pub struct Reads {
     pub reads: Vec<Read>,
+    /// The traces behind those reads, by read name, for the ones that came
+    /// from a trace file and carry a picture. Kept beside the reads rather
+    /// than inside them: the verdict is reached from the calls and their
+    /// scores alone, and nothing in `ori_core::verify` should be able to
+    /// reach the chromatogram at all.
+    pub traces: Vec<(String, ab1::Trace)>,
     /// Files that could not be read at all, and why.
     pub refused: Vec<(String, String)>,
 }
@@ -63,8 +69,12 @@ pub fn VerifyView() -> Element {
                             match f.read_bytes().await {
                                 Err(err) => got.refused.push((name, err.to_string())),
                                 Ok(bytes) => match read_one(&bytes, &name) {
-                                    Ok(r) => {
+                                    Ok((r, trace)) => {
                                         got.reads.retain(|old| old.name != r.name);
+                                        got.traces.retain(|(n, _)| *n != r.name);
+                                        if let Some(tr) = trace {
+                                            got.traces.push((r.name.clone(), tr));
+                                        }
                                         got.reads.push(r);
                                     }
                                     Err(why) => got.refused.push((name, why)),
@@ -89,17 +99,25 @@ pub fn VerifyView() -> Element {
         }
 
         if let Some(v) = verdict {
-            VerdictBlock { verdict: v.clone(), name: p.name.clone(), len: p.len() }
+            VerdictBlock {
+                verdict: v.clone(),
+                name: p.name.clone(),
+                len: p.len(),
+                held: held.clone(),
+            }
             SaveRecord { verdict: v, reads: held.reads.clone() }
         }
     }
 }
 
-/// One file to one read. A trace brings its quality scores; a FASTA or a
-/// pasted read does not, and must not be treated as though it did.
-fn read_one(bytes: &[u8], name: &str) -> Result<Read, String> {
+/// One file to one read, and the trace behind it where there is one. A trace
+/// brings its quality scores; a FASTA or a pasted read does not, and must not
+/// be treated as though it did.
+fn read_one(bytes: &[u8], name: &str) -> Result<(Read, Option<ab1::Trace>), String> {
     if bytes.starts_with(b"ABIF") || name.to_ascii_lowercase().ends_with(".ab1") {
-        return ab1::parse(bytes, name).map(|t| Read::from_trace(&t)).map_err(|e| e.to_string());
+        return ab1::parse(bytes, name)
+            .map(|t| (Read::from_trace(&t), Some(t)))
+            .map_err(|e| e.to_string());
     }
     // A FASTA record, or just bases.
     let text = String::from_utf8_lossy(bytes);
@@ -114,7 +132,7 @@ fn read_one(bytes: &[u8], name: &str) -> Result<Read, String> {
     if read.bases.len() < 20 {
         return Err("no sequence in this file".into());
     }
-    Ok(read)
+    Ok((read, None))
 }
 
 /// The verdict as a file to keep.
@@ -157,9 +175,11 @@ fn SaveRecord(verdict: Verdict, reads: Vec<Read>) -> Element {
 }
 
 #[component]
-fn VerdictBlock(verdict: Verdict, name: String, len: usize) -> Element {
+fn VerdictBlock(verdict: Verdict, name: String, len: usize, held: Reads) -> Element {
     let ori = use_ori();
     let v = verdict;
+    // Which difference the peaks are being shown for, if any.
+    let mut peeking = use_signal(|| None::<usize>);
     // The verdict's own word, which is the first thing anybody reads.
     let (word, class) = match v.outcome {
         Outcome::Confirmed => ("Confirmed", "verdict ok"),
@@ -296,6 +316,11 @@ fn VerdictBlock(verdict: Verdict, name: String, len: usize) -> Element {
                                             end: span.1,
                                             label: "Difference".into(),
                                         });
+                                        // Clicking it again closes it: the
+                                        // strip is tall, and a reader who
+                                        // has looked wants the list back.
+                                        let open = *peeking.peek() == Some(at);
+                                        peeking.set((!open).then_some(at));
                                     },
                                     td { class: "num", "{at + 1}" }
                                     td { class: "mono small-text", "{what}" }
@@ -305,12 +330,152 @@ fn VerdictBlock(verdict: Verdict, name: String, len: usize) -> Element {
                                     }
                                     td { class: "num muted small-text", "{seen}" }
                                 }
+                                if *peeking.read() == Some(at) {
+                                    tr { class: "peek",
+                                        td { colspan: "4",
+                                            Chromatograms { at, held: held.clone(), witnesses: d.reads.clone() }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            p { class: "muted small-text",
+                "Click a difference to see the peaks the call was made from."
+            }
         }
+    }
+}
+
+/// How many called bases either side of the one in question to draw. Enough
+/// that the neighbours give the eye something to judge the middle against,
+/// few enough that the peaks stay wide enough to read.
+const PEEK_SPAN: usize = 5;
+
+/// The traces behind one difference, from the reads that saw it.
+///
+/// This decides nothing: the verdict was reached before it was drawn. It is
+/// here because a clean single peak under a disagreement means something
+/// different from two peaks on top of each other, and no number says which
+/// it was. It is the evidence a person checks with their own eyes, which is
+/// the difference between being told and being shown.
+#[component]
+fn Chromatograms(at: usize, held: Reads, witnesses: Vec<String>) -> Element {
+    let ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let mut panels = Vec::new();
+    for name in &witnesses {
+        let Some(read) = held.reads.iter().find(|r| &r.name == name) else { continue };
+        let Some((_, trace)) = held.traces.iter().find(|(n, _)| n == name) else { continue };
+        let Some((idx, strand)) = verify::base_at(&p, read, at) else { continue };
+        let Some(w) = trace.window(idx, PEEK_SPAN) else { continue };
+        panels.push((name.clone(), strand, idx, w));
+    }
+    if panels.is_empty() {
+        return rsx! {
+            p { class: "muted small-text",
+                "No trace to show here: these reads came from a file without one — a FASTA, or a trace whose peak list did not match its calls."
+            }
+        };
+    }
+    rsx! {
+        div { class: "chromas",
+            for (name , strand , idx , w) in panels {
+                div { class: "chroma",
+                    div { class: "muted small-text",
+                        "{name} · base {idx + 1} of the read"
+                        if strand == Strand::Reverse {
+                            " · reverse strand, so the trace reads the other way"
+                        }
+                    }
+                    ChromaSvg { window: w, middle: idx }
+                }
+            }
+        }
+    }
+}
+
+/// One trace window as a drawing.
+#[component]
+fn ChromaSvg(window: ab1::Window, middle: usize) -> Element {
+    let w = window;
+    let n = w.channels[0].len().max(1);
+    let (width, height) = (520.0f64, 90.0f64);
+    let x = |i: usize| i as f64 * width / n as f64;
+    let y = |v: i16| height - (v.max(0) as f64 / w.max as f64) * (height - 14.0);
+
+    // One path per dye, thinned to about two points a pixel: a trace holds
+    // more samples than the drawing has room for, and the extra ones cost
+    // time and tell nobody anything.
+    let step = (n / (width as usize * 2)).max(1);
+    let paths: Vec<(String, String)> = (0..4)
+        .map(|c| {
+            let mut d = String::new();
+            for i in (0..n).step_by(step) {
+                d.push_str(if d.is_empty() { "M" } else { "L" });
+                d.push_str(&format!("{:.1} {:.1} ", x(i), y(w.channels[c][i])));
+            }
+            (base_color(w.order[c]).to_string(), d)
+        })
+        .collect();
+    let mark = w.bases.iter().find(|b| b.0 == middle).map(|b| b.1);
+
+    rsx! {
+        svg {
+            class: "chroma-svg",
+            view_box: "0 0 {width} {height}",
+            preserve_aspect_ratio: "none",
+            // The base in question is marked behind the peaks rather than on
+            // them, so it says "this one" without hiding what it points at.
+            if let Some(off) = mark {
+                rect {
+                    class: "chroma-mark",
+                    x: "{x(off.saturating_sub(step * 6))}",
+                    y: "0",
+                    width: "{x(step * 12).max(6.0)}",
+                    height: "{height}",
+                }
+            }
+            for (color , d) in paths {
+                path { class: "chroma-line", stroke: "{color}", d: "{d}" }
+            }
+            for (i , off , base , q) in w.bases.iter().cloned() {
+                text {
+                    class: if i == middle { "chroma-base here" } else { "chroma-base" },
+                    x: "{x(off)}",
+                    y: "11",
+                    text_anchor: "middle",
+                    fill: "{base_color(base)}",
+                    // The score belongs on the letter: it is what decides
+                    // whether this peak is worth believing. In SVG a tooltip
+                    // is a child element, not an attribute.
+                    title { "{quality_note(q)}" }
+                    "{base as char}"
+                }
+            }
+        }
+    }
+}
+
+fn quality_note(q: Option<u8>) -> String {
+    match q {
+        Some(q) => format!("Q{q}"),
+        None => "no score".to_string(),
+    }
+}
+
+/// The colours sequencing software has used for decades. Keeping them is not
+/// decoration: somebody who reads traces knows green is A at a glance, and a
+/// palette invented here would make them read the letters instead.
+fn base_color(b: u8) -> &'static str {
+    match b.to_ascii_uppercase() {
+        b'A' => "#2e9b57",
+        b'C' => "#2f6fb0",
+        b'G' => "#3a362e",
+        b'T' => "#c0392b",
+        _ => "#8a8580",
     }
 }
 

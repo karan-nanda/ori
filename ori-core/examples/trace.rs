@@ -36,6 +36,23 @@ fn main() {
                     t.quality.iter().map(|q| q.to_string()).collect::<Vec<_>>().join(",")
                 );
                 println!("{name}\tgood\t{from}\t{to}");
+                match &t.chroma {
+                    None => println!("{name}\tchroma\tnone"),
+                    Some(c) => {
+                        println!(
+                            "{name}\tchroma\t{}\t{}\t{}",
+                            String::from_utf8_lossy(&c.order),
+                            c.channels[0].len(),
+                            c.peaks.len()
+                        );
+                        for (i, ch) in c.channels.iter().enumerate() {
+                            let step = ch.len().max(1) / 20 + 1;
+                            let some: Vec<String> =
+                                ch.iter().step_by(step).take(20).map(|v| v.to_string()).collect();
+                            println!("{name}\tchannel{i}\t{}", some.join(","));
+                        }
+                    }
+                }
             }
         }
     }

@@ -244,6 +244,49 @@ impl Verdict {
     }
 }
 
+/// Which called base of `read` sits at template position `at`.
+///
+/// The chain from "base 536 of the plasmid" to "the 412th peak of this
+/// trace" runs through a trim, an alignment and — for a reverse read — two
+/// reversals, and every one of them is a chance to draw the peaks for the
+/// wrong base while still drawing *a* base. So it lives here with a test
+/// that checks the answer against the DNA rather than against the
+/// arithmetic, and the UI asks for it rather than working it out again.
+///
+/// Returns the index into `read.bases` as the file gives them, and which
+/// strand the read was of.
+pub fn base_at(p: &Plasmid, read: &Read, at: usize) -> Option<(usize, Strand)> {
+    let n = p.len();
+    if n == 0 {
+        return None;
+    }
+    let (from, to) = read.usable();
+    let trimmed = read.bases.get(from..to)?;
+    let a = align::align(&p.seq, p.circular, trimmed)?;
+    let (o_from, _) = a.oriented_span(trimmed.len());
+    let (mut t, mut r) = (a.start, o_from);
+    for step in &a.steps {
+        match step {
+            Step::Same | Step::Swap => {
+                if t == at {
+                    // Back out of the aligner's orientation, then out of the
+                    // trim, so the index names a base of the file.
+                    let in_trimmed = match a.strand {
+                        Strand::Reverse => trimmed.len().checked_sub(r + 1)?,
+                        _ => r,
+                    };
+                    return Some((from + in_trimmed, a.strand));
+                }
+                t = (t + 1) % n;
+                r += 1;
+            }
+            Step::Delete => t = (t + 1) % n,
+            Step::Insert => r += 1,
+        }
+    }
+    None
+}
+
 /// Check a construct against its reads.
 pub fn verify(p: &Plasmid, reads: &[Read]) -> Verdict {
     let n = p.len();
@@ -756,6 +799,40 @@ mod tests {
         assert_eq!(d.best_quality, Some(22));
         assert!(d.confident(), "two witnesses should be enough: {d:?}");
         assert_eq!(v.outcome, Outcome::Differs);
+    }
+
+    /// The chain from "base 536 of the plasmid" to "this peak of that trace"
+    /// runs through a trim, an alignment and, for a reverse read, two
+    /// reversals. Each is a chance to point at the wrong base while still
+    /// pointing at *a* base, so the answer is checked against the DNA: the
+    /// base found must be the one the template has there, complemented when
+    /// the read is of the other strand.
+    #[test]
+    fn the_base_a_trace_shows_at_a_position_is_the_right_one() {
+        let p = pbr322();
+        for (from, len) in [(400usize, 700usize), (3800, 700)] {
+            for rev in [false, true] {
+                let r = read_of(&p, "t", from, len, rev);
+                for at in [from + 100, from + 350, from + 600] {
+                    let at = at % p.len();
+                    let (idx, strand) = base_at(&p, &r, at).unwrap_or_else(|| panic!("{at} in {from}..{} rev={rev}", from + len));
+                    assert_eq!(strand == Strand::Reverse, rev);
+                    let want = if rev { dna::complement(p.seq[at]) } else { p.seq[at] };
+                    assert_eq!(r.bases[idx], want, "at {at}, rev={rev}: pointed at base {idx}");
+                }
+            }
+        }
+    }
+
+    /// A position the read does not cover has no base to show, and guessing
+    /// one would draw a picture of somewhere else.
+    #[test]
+    fn a_position_outside_the_read_has_no_base() {
+        let p = pbr322();
+        let r = read_of(&p, "t", 400, 700, false);
+        assert!(base_at(&p, &r, 2500).is_none());
+        let stranger = Read::plain("x", &(0..400).map(|i| b"ACGT"[(i * 7 + i / 3) % 4]).collect::<Vec<u8>>());
+        assert!(base_at(&p, &stranger, 100).is_none());
     }
 
     /// A trace from the wrong tube is real and common, and saying so is the

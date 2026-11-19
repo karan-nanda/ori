@@ -123,6 +123,43 @@ for path in paths:
         problems.append(f"{name}: quality differs at {first} (Ori {mine_q[first:first+6]} vs Biopython {theirs_q[first:first+6]})")
         continue
 
+    # The picture under the calls. Ori decides nothing from it, but drawing
+    # the right peaks under the wrong letters would be worse than drawing
+    # nothing, so the channels and the base order are compared too.
+    raw = rec.annotations.get("abif_raw", {})
+    theirs_order = raw.get("FWO_1", b"")
+    chroma = mine.get("chroma", ["none"])
+    if theirs_order and all(f"DATA{i}" in raw for i in (9, 10, 11, 12)):
+        if chroma[0] == "none":
+            # A peak list that disagrees with the calls is refused on
+            # purpose; anything else is a reader that missed the picture.
+            ploc = raw.get("PLOC2") or raw.get("PLOC1") or ()
+            if len(ploc) == len(theirs_seq):
+                problems.append(f"{name}: Biopython found trace data, Ori found none")
+                continue
+            print(f"ok   {name}: trace data refused by both (peak list {len(ploc)} vs {len(theirs_seq)} bases)")
+        else:
+            order, chan_len, peak_len = chroma[0], int(chroma[1]), int(chroma[2])
+            if order.encode() != theirs_order:
+                problems.append(f"{name}: base order {order!r} vs Biopython {theirs_order!r}")
+                continue
+            if chan_len != len(raw["DATA9"]):
+                problems.append(f"{name}: channel length {chan_len} vs {len(raw['DATA9'])}")
+                continue
+            bad = None
+            for i in range(4):
+                theirs = list(raw[f"DATA{9 + i}"])
+                step = max(1, len(theirs) // 20 + 1)
+                expect = [str(v) for v in theirs[::step]][:20]
+                got = mine[f"channel{i}"][0].split(",")
+                if got != expect:
+                    bad = f"channel {i}: Ori {got[:4]} vs Biopython {expect[:4]}"
+                    break
+            if bad:
+                problems.append(f"{name}: {bad}")
+                continue
+            print(f"ok   {name}: trace data agrees ({order}, {chan_len} samples, {peak_len} peaks)")
+
     print(
         f"ok   {name}: {len(theirs_seq)} bases, quality agrees, "
         f"Ori trusts {good[0]}..{good[1]} (sample {mine['name'][0]!r})"
