@@ -1806,10 +1806,50 @@ fn Welcome() -> Element {
     }
 }
 
+/// How long a notice nobody needs to act on stays up.
+const NOTICE_SECONDS: u32 = 9;
+
+/// Does this notice have to be read rather than merely seen?
+///
+/// Most say what just happened, which the map already shows — they are a
+/// receipt, and a receipt that sits there forever is litter. Two kinds are
+/// not: one reporting that annotations were removed or trimmed, because that
+/// is a consequence you cannot see by looking at what is left, and one
+/// reporting a refusal, because nothing happened and the reason is the whole
+/// message. Those wait to be dismissed.
+fn notice_sticks(msg: &str) -> bool {
+    msg.contains("removed:") || msg.contains("trimmed:") || msg.starts_with("Couldn't")
+}
+
 /// Result of the last edit, e.g. "Deleted 1..50 (50 bp) · trimmed: bla".
 #[component]
 fn Notice() -> Element {
     let mut ori = use_ori();
+
+    // A notice goes by itself unless it is one of the two that mustn't.
+    // The counter is what keeps a finished timer from clearing a *newer*
+    // notice that arrived while it was still running.
+    let mut shown = use_signal(|| 0u64);
+    use_effect(move || {
+        let Some(msg) = ori.notice.read().clone() else { return };
+        let this = *shown.peek() + 1;
+        shown.set(this);
+        if notice_sticks(&msg) {
+            return;
+        }
+        spawn(async move {
+            let _ = document::eval(&format!(
+                "await new Promise(r => setTimeout(r, {})); return 1;",
+                NOTICE_SECONDS * 1000
+            ))
+            .join::<i32>()
+            .await;
+            if *shown.peek() == this {
+                ori.notice.set(None);
+            }
+        });
+    });
+
     let Some(msg) = ori.notice.read().clone() else { return rsx! {} };
     let can_undo = !ori.undo.read().is_empty();
     rsx! {
@@ -1866,6 +1906,22 @@ mod tests {
         // A region of the same width as a cursor would be nothing too, but a
         // real one still resolves, which is what keeps the two apart.
         assert!(resolve(&p, &Sel::Region { start: 2, end: 5, label: "r".into() }).is_some());
+    }
+
+    /// The rule a notice lives or dies by, stated against the messages Ori
+    /// actually writes rather than against invented ones.
+    #[test]
+    fn a_notice_that_reports_a_consequence_waits_to_be_read() {
+        // Lost or shortened annotations: not visible in what is left.
+        assert!(notice_sticks("Deleted 600..700 (101 bp) · removed: tet"));
+        assert!(notice_sticks("Inserted 6 bp before base 601 · trimmed: bla"));
+        // Nothing happened and the reason is the message.
+        assert!(notice_sticks("Couldn't edit: can't delete the entire sequence"));
+        // Receipts for something the map already shows.
+        assert!(!notice_sticks("Deleted 600..700 (101 bp)"));
+        assert!(!notice_sticks("Inserted 6 bp before base 601"));
+        assert!(!notice_sticks("Undone"));
+        assert!(!notice_sticks("Copied 100 bp"));
     }
 
     #[test]
