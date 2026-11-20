@@ -14,7 +14,7 @@
 //! asked.
 
 use dioxus::prelude::*;
-use ori_core::compare::{self, Change, Comparison, Difference, Relation, Sense};
+use ori_core::compare::{self, Candidate, Change, Comparison, Difference, Relation, Sense};
 use ori_core::plasmid::Plasmid;
 use ori_core::verify::Effect;
 
@@ -104,7 +104,84 @@ pub fn CompareView() -> Element {
         }
 
         if let Some(c) = comparison {
-            Answer { c, mine: p.name.clone(), theirs: held.name.clone() }
+            Answer { c: c.clone(), mine: p.name.clone(), theirs: held.name.clone() }
+            if !c.relation.is_same_molecule() {
+                WhatIsIt { seq: held.seq.clone(), theirs: held.name.clone(), mine: p.name.clone() }
+            }
+        }
+    }
+}
+
+/// "Then what *is* it?"
+///
+/// The question behind the question, and the least useful place to stop is
+/// "it differs from your design". The commonest reason a construct is not
+/// what its label says is that it is something else on the same bench — a
+/// tube picked up in the wrong order, a plate column read off by one, a
+/// glycerol stock labelled by somebody who left. Ori already has the whole
+/// library in a file on their own drive, so it can name which one, and
+/// "this is pACYC184, not pBR322" ends an afternoon that otherwise ends in
+/// a repeat prep.
+///
+/// Only offered when the molecules are not the same, because the search is
+/// the answer to a question nobody has when they already match.
+#[component]
+fn WhatIsIt(seq: Vec<u8>, theirs: String, mine: String) -> Element {
+    let ori = use_ori();
+    let mut searched = use_signal(|| false);
+    let empty = ori.library.read().is_empty();
+    if empty {
+        return rsx! {
+            p { class: "muted small-text",
+                "Add your constructs to the Library and Ori can also tell you which one this really is."
+            }
+        };
+    }
+    if !searched() {
+        return rsx! {
+            div { class: "record-save",
+                button {
+                    class: "ghost",
+                    title: "Compare this sequence with every construct in the library",
+                    onclick: move |_| searched.set(true),
+                    "Then what is it? Search the library"
+                }
+            }
+        };
+    }
+    let found: Vec<Candidate> = {
+        let lib = ori.library.read();
+        compare::identify(lib.entries(), &seq)
+    };
+    rsx! {
+        h4 { "What it looks like in your library" }
+        if found.is_empty() {
+            p { class: "muted small-text",
+                "Nothing in the library resembles {theirs}. Ori lists only constructs it would stand behind — "
+                "a ranked list with a wrong answer at the top of it is worse than no list."
+            }
+        } else {
+            table { class: "list",
+                tbody {
+                    for c in found.iter().take(5) {
+                        tr {
+                            td { class: "name", "{c.name}" }
+                            td {
+                                if c.comparison.relation.is_same_molecule() {
+                                    span { class: "checkmark ok", "the same molecule" }
+                                } else {
+                                    "{c.comparison.differences.len()} difference(s) · {(c.score() * 100.0).round() as i64}% placed"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if found[0].comparison.relation.is_same_molecule() && found[0].name != mine {
+                p { class: "warn",
+                    "{theirs} is {found[0].name}, not {mine}."
+                }
+            }
         }
     }
 }
@@ -148,7 +225,7 @@ fn Answer(c: Comparison, mine: String, theirs: String) -> Element {
         Relation::Identical | Relation::SameRotated { .. } | Relation::SameFlipped { .. } => "ok",
         Relation::Differs if c.breaking().is_empty() => "unsure",
         Relation::Differs => "bad",
-        Relation::Unrelated => "unsure",
+        Relation::Related | Relation::Unrelated => "unsure",
     };
     let headline = match &c.relation {
         Relation::Identical => "The same molecule",
@@ -156,6 +233,7 @@ fn Answer(c: Comparison, mine: String, theirs: String) -> Element {
         Relation::SameFlipped { .. } => "The same molecule, the other way round",
         Relation::Differs if c.breaking().is_empty() => "A version of it",
         Relation::Differs => "A version of it, with a protein changed",
+        Relation::Related => "Related, but not a version of it",
         Relation::Unrelated => "Not comparable",
     };
     rsx! {
@@ -168,6 +246,13 @@ fn Answer(c: Comparison, mine: String, theirs: String) -> Element {
             }
         }
 
+        if c.relation == Relation::Related {
+            p { class: "muted small-text",
+                "Below {(compare::A_VERSION * 100.0) as i64}% of the shorter sequence placed, Ori will not call one a version "
+                "of the other. pUC19 and pBR322 share a resistance gene and an origin, and "
+                "\"a version of, with a protein changed\" is the sentence somebody is hoping to read."
+            }
+        }
         if c.relation == Relation::Unrelated {
             p { class: "muted small-text",
                 "Below a quarter of the molecule placed, Ori will not guess. "

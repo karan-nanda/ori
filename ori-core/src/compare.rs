@@ -48,11 +48,23 @@ const LOOK: usize = 8192;
 /// region at 160,000 cells, which is instant in a browser.
 pub const MAX_SPELL: usize = 400;
 
-/// How much of the shorter sequence has to be placed before Ori will call the
-/// two versions of one construct. A quarter is deliberately generous: two
-/// plasmids sharing only a backbone *are* related, and saying so with the
-/// backbone listed as common is more use than refusing.
+/// How much of the shorter sequence has to be placed before Ori will say
+/// anything at all. A quarter is deliberately generous: two plasmids sharing
+/// only a backbone *are* related, and saying so with the backbone listed as
+/// common is more use than refusing.
 pub const SAME_ENOUGH: f64 = 0.25;
+
+/// And how much has to be placed before they are *versions of one construct*
+/// rather than merely related.
+///
+/// pUC19 and pBR322 share bla and an origin, which is some 60% of the smaller
+/// of them — and calling pUC19 "a version of pBR322 with a protein changed"
+/// would be worse than useless, because it is the sentence somebody is hoping
+/// to read. Between [`SAME_ENOUGH`] and this, the answer is
+/// [`Relation::Related`]: the differences are still listed, since what the two
+/// have in common is exactly what a person wants to see, but the headline does
+/// not claim a lineage Ori cannot see.
+pub const A_VERSION: f64 = 0.75;
 
 /// How the second sequence had to be read for the two to line up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +96,10 @@ pub enum Relation {
     },
     /// Versions of one construct, with differences listed.
     Differs,
+    /// Shares real stretches — a backbone, a cassette, a resistance gene —
+    /// but too much of each is somewhere else for one to be a version of the
+    /// other. See [`A_VERSION`].
+    Related,
     /// Not enough in common to say anything. See [`SAME_ENOUGH`].
     Unrelated,
 }
@@ -217,6 +233,12 @@ impl Comparison {
                  {}% of {mine} could be placed.",
                 (self.shared_fraction() * 100.0).round() as i64
             ),
+            Relation::Related => format!(
+                "{theirs} shares real stretches with {mine} — {}% of {mine} — but too much of \
+                 each is somewhere else to call one a version of the other. What they have in \
+                 common is listed below.",
+                (self.shared_fraction() * 100.0).round() as i64
+            ),
             Relation::Differs => {
                 let breaking = self.breaking().len();
                 let n = self.differences.len();
@@ -300,6 +322,61 @@ fn thousands(n: usize) -> String {
     out
 }
 
+/// One library construct a sequence might be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub name: String,
+    pub comparison: Comparison,
+}
+
+impl Candidate {
+    /// How much of that construct the sequence accounts for.
+    pub fn score(&self) -> f64 {
+        self.comparison.shared_fraction()
+    }
+}
+
+/// What is this sequence, out of everything the team keeps?
+///
+/// The question behind the question. "It differs from my design" is where a
+/// comparison usually stops, and it is the least useful place to stop: the
+/// commonest reason a construct is not what it says it is, is that it is
+/// something else on the same bench. A tube picked up in the wrong order, a
+/// plate column read off by one, a glycerol stock with a label from two
+/// students ago. Ori has the whole library in a file already, so it can say
+/// *which* one — and "this is pACYC184, not pBR322" ends an afternoon that
+/// otherwise ends in a repeat prep.
+///
+/// Best first, and only constructs it would stand behind: anything Ori would
+/// call [`Relation::Unrelated`] is left out rather than listed at the bottom,
+/// because a ranked list with a wrong answer at the top of it is worse than
+/// no list. An exact match sorts above a near one however the near one
+/// scores.
+pub fn identify(among: &[Plasmid], seq: &[u8]) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = among
+        .iter()
+        .map(|p| Candidate { name: p.name.clone(), comparison: compare(p, seq) })
+        .filter(|c| c.comparison.relation != Relation::Unrelated)
+        .collect();
+    out.sort_by(|a, b| {
+        let key = |c: &Candidate| {
+            (
+                // The same molecule beats any number of near misses, and a
+                // version of this construct beats something that merely
+                // shares a backbone with it.
+                u8::from(c.comparison.relation.is_same_molecule()),
+                u8::from(c.comparison.relation != Relation::Related),
+                // Then how much of the construct is accounted for, and then
+                // how few differences there are to explain.
+                (c.score() * 10_000.0) as i64,
+                -(c.comparison.differences.len() as i64),
+            )
+        };
+        key(b).cmp(&key(a)).then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 /// Compare the molecule on screen with another sequence.
 pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
     let mine = dna::clean(&p.seq);
@@ -367,8 +444,17 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
         .iter()
         .flat_map(|r| spell(p, &mine, &aligned, *r))
         .collect::<Vec<_>>();
+    // Of the *shorter* one: a 400-base fragment of this plasmid is entirely
+    // accounted for, and a plasmid sharing only a backbone is not.
+    let placed = shared as f64 / n.min(m) as f64;
     Comparison {
-        relation: if differences.is_empty() { Relation::Identical } else { Relation::Differs },
+        relation: if differences.is_empty() {
+            Relation::Identical
+        } else if placed < A_VERSION {
+            Relation::Related
+        } else {
+            Relation::Differs
+        },
         sense,
         offset: rotation,
         differences,
@@ -448,9 +534,18 @@ fn place(index: &HashMap<u64, usize>, other: &[u8], n: usize, circular: bool) ->
     // short sequence can offer: a 200-base fragment cannot produce fifty
     // anchors, and demanding them would refuse every real fragment.
     let needed = 3.max(other.len() / 500);
+    let best = votes.values().map(|&(count, _)| count).max()?;
+    // "Earliest" is only allowed to choose among diagonals that could
+    // plausibly *be* the alignment. Without the share of the best, a handful
+    // of anchors from some stretch the two sequences happen to share — a
+    // resistance gene, an origin, a common promoter — would win on being
+    // early, and the rest of the molecule would then be compared against the
+    // wrong frame. Half is the line: in the deletion case both halves of the
+    // molecule are well over it, which is the case this rule exists for.
+    let contender = needed.max(best.div_ceil(2));
     let start = votes
         .iter()
-        .filter(|&(_, &(count, _))| count >= needed)
+        .filter(|&(_, &(count, _))| count >= contender)
         .min_by_key(|&(&diag, &(count, first))| (first, std::cmp::Reverse(count), diag))
         .map(|(&diag, _)| diag)?;
     Some((start, total))
@@ -649,8 +744,14 @@ mod tests {
     /// unique and the test is testing the comparison rather than the
     /// pseudo-random generator.
     fn backbone(n: usize) -> Vec<u8> {
+        backbone_from(n, 0x2545F4914F6CDD1D)
+    }
+
+    /// Two sequences from the same seed share a prefix and really are
+    /// related — which is a trap in a fixture, not in the code.
+    fn backbone_from(n: usize, seed: u64) -> Vec<u8> {
         let mut s = Vec::with_capacity(n);
-        let mut x: u64 = 0x2545F4914F6CDD1D;
+        let mut x = seed;
         for _ in 0..n {
             x ^= x << 13;
             x ^= x >> 7;
@@ -818,17 +919,7 @@ mod tests {
     #[test]
     fn two_unrelated_sequences_are_not_forced_together() {
         let p = circle(&backbone(3000));
-        let other = {
-            let mut s = Vec::new();
-            let mut x: u64 = 0xDEADBEEFCAFEF00D;
-            for _ in 0..3000 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                s.push(b"ACGT"[(x >> 33) as usize % 4]);
-            }
-            s
-        };
+        let other = backbone_from(3000, 0xDEADBEEFCAFEF00D);
         let c = compare(&p, &other);
         assert_eq!(c.relation, Relation::Unrelated, "{:?}", c.lines());
         assert!(c.differences.is_empty(), "an unrelated sequence gets no difference list");
@@ -880,6 +971,74 @@ mod tests {
             "a change inside a gene is not bare: {:?}",
             c.differences[0].effect
         );
+    }
+
+    /// The question behind the question. A tube picked up in the wrong
+    /// order is the commonest reason a construct is not what its label
+    /// says, and Ori has the whole library in a file already — so it can
+    /// name what the sequence really is instead of stopping at "differs".
+    #[test]
+    fn a_sequence_is_identified_out_of_the_library() {
+        let a = bare("pOne", &backbone_from(3000, 0x9E3779B97F4A7C15), true);
+        let b = bare("pTwo", &backbone_from(2000, 0xBF58476D1CE4E5B9), true);
+        let real = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let library = vec![a.clone(), b.clone(), real.clone()];
+
+        // Handed pTwo under another name, rotated for good measure.
+        let found = identify(&library, &rotate(&b.seq, 400));
+        assert_eq!(found.first().map(|c| c.name.as_str()), Some("pTwo"), "{:?}", names(&found));
+        assert!(found[0].comparison.relation.is_same_molecule());
+        // And nothing it would not stand behind is listed at all.
+        assert_eq!(found.len(), 1, "{:?}", names(&found));
+
+        // The real plasmid, flipped, is still found as itself.
+        let found = identify(&library, &dna::revcomp(&real.seq));
+        assert_eq!(found.first().map(|c| c.name.as_str()), Some(real.name.as_str()));
+
+        // An exact match beats a near one, even when the near one is listed
+        // first in the library.
+        let mut nearly = b.clone();
+        nearly.name = "pTwo-nearly".into();
+        nearly.seq[500] = if nearly.seq[500] == b'A' { b'C' } else { b'A' };
+        let found = identify(&[nearly, b.clone()], &b.seq);
+        assert_eq!(found.first().map(|c| c.name.as_str()), Some("pTwo"), "{:?}", names(&found));
+        assert_eq!(found.len(), 2, "the near miss is still worth listing");
+        assert!(!found[1].comparison.differences.is_empty());
+
+        // And something that is in nobody's library is nobody's.
+        assert!(identify(&library, &backbone_from(2500, 0x94D049BB133111EB)).is_empty());
+        assert!(identify(&[], &b.seq).is_empty());
+    }
+
+    fn names(found: &[Candidate]) -> Vec<&str> {
+        found.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    /// Two real plasmids that genuinely share a backbone. pUC19 and pBR322
+    /// have bla and an origin in common — some 60% of the smaller of them —
+    /// and calling pUC19 "a version of pBR322 with a protein changed" would
+    /// be worse than useless, because it is the sentence somebody comparing
+    /// them is hoping to read. Found by comparing the two in the app, not by
+    /// a unit test: the made-up sequences were all one thing or the other.
+    #[test]
+    fn sharing_a_backbone_is_not_being_a_version_of_something() {
+        let pbr = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let puc = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "y").unwrap();
+        let c = compare(&pbr, &puc.seq);
+        assert_eq!(c.relation, Relation::Related, "{:?}", c.summary("pBR322", "pUC19"));
+        assert!(!c.relation.is_same_molecule());
+        // Still worth listing what they have in common, which is the useful
+        // part of the answer.
+        assert!(!c.differences.is_empty());
+        let s = c.summary("pBR322", "pUC19");
+        assert!(s.contains("shares real stretches"), "{s}");
+        assert!(!s.contains("version of pBR322"), "{s}");
+        // And it is symmetric in the only sense that matters: neither is a
+        // version of the other.
+        assert_eq!(compare(&puc, &pbr.seq).relation, Relation::Related);
+        // A near relative never outranks the real thing in a library search.
+        let found = identify(&[puc.clone(), pbr.clone()], &pbr.seq);
+        assert_eq!(found.first().map(|c| c.name.as_str()), Some(pbr.name.as_str()), "{:?}", names(&found));
     }
 
     /// Nothing to compare is not a match.
