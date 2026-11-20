@@ -1913,7 +1913,7 @@ against the wrong frame. Earliest now only chooses among diagonals carrying **at
 best support** — which both halves of a deleted molecule comfortably do, and a lone shared gene
 does not.
 
-### A comparison somebody can file (`record::comparison`, `9999999`)
+### A comparison somebody can file (`record::comparison`, `a7e61f6`)
 
 A verdict on a screen settles an argument today; the file is what a team shows somebody else. The
 comparison record is built like the sequencing record and has one trap the sequencing record does
