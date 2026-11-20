@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 292 pass
+- `cargo test -p ori-core`: 309 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -229,9 +229,11 @@ roughly in the order it decides a trial:
 - **Reading the sequencing back is done** (2026-11-19, see "Is my construct right?"). This was
   the one thing SnapGene does that Ori could not do at all — and it is built as a *verdict with
   evidence* rather than an alignment to squint at, which is the thing Ori can say and SnapGene
-  cannot. What is still missing against SnapGene's own list: alignment of arbitrary sequences to
-  each other, and Sanger assembly into contigs. Both are means to the question Ori now answers
-  directly, so neither is urgent.
+  cannot. **Comparing two sequences is done too** (2026-11-19, `compare.rs`), and in the same
+  shape: a verdict, not an alignment — "the same molecule, written from a different start point"
+  is an answer SnapGene's picture makes you work out for yourself. What is still missing against
+  SnapGene's own list is Sanger assembly into contigs, which was a means to the question Ori now
+  answers directly.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
   to do with the product, and deals close on it. **This is the next thing worth doing**, and
   resisting the urge to build another feature instead is the whole discipline here.
@@ -385,6 +387,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive46.py` | **is this the same construct?**: rotated, flipped, one base changed, and unrelated |
 | `drive45.py` | **a check in the history**: named, verified, recorded, and still there after a reload, with the library's tick |
 | `drive44.py` | **restriction cloning**: the donor block opened by hand, a piece chosen, a digest built, and the product checked rather than the row that offered it |
 | `drive43.py` | **the peaks behind a difference**: the letters read back out of the drawing and held against the DNA, forward and reverse |
@@ -1823,9 +1826,56 @@ judgement — both dates are on screen.
 The library marks each construct with a tick, or with a mark that it was looked at and did not
 pass. Not a column of its own: measured, the table already reaches within 16px of the side pane.
 
+### Is this the same construct? (`compare.rs`, `408c1dc`)
+
+Two sequences land on somebody's desk: the map they designed, and a file back from a vendor, a
+collaborator, or a folder nobody remembers. SnapGene's framing is "align these two sequences" — a
+picture to squint at. Ori's is a verdict.
+
+The verdict worth building the module for is the one a diff cannot give. **A circular plasmid has
+no first base**, so every tool, vendor and colleague picks a different one, and a comparison that
+calls that three thousand differences has answered a question nobody asked. `compare` settles
+which way round and from where *before* a single difference means anything, and says "the same
+molecule, written from a different start point (1,200 bases round)", or "read on the other
+strand".
+
+**The trap, and it is a good one.** Finding where the other sequence starts is a vote of its
+anchors, and the most popular diagonal is *not* the answer. A construct with 30 bases dropped out
+of the middle sits on two diagonals at once — both real, both well supported — and taking the
+bigger one rotates the molecule by 30 bases for no reason, so the deletion then appears twice,
+once at each end, instead of once where it is. The answer is the diagonal the other sequence
+*starts* on, because that is the only thing "written from a different start point" can mean:
+of the diagonals with real support, the one reaching furthest back towards the other sequence's
+first base wins. The generated-sequence tests all passed before this was fixed; the dropped-stretch
+test is what caught it.
+
+What it refuses to do:
+
+- **Guess at two sequences with little in common.** Below `SAME_ENOUGH` (a quarter) of the shorter
+  one placed, the answer is "not comparable" and there is no list — a thousand differences would
+  read as though Ori had understood something.
+- **Spell out a difference bigger than `MAX_SPELL` (400 bases).** A kilobase swapped for a
+  different kilobase is one event; listing it base by base would hide it.
+- **Rotate a linear molecule to make the answer tidier.** A circle's start point is a drawing
+  convention. A linear molecule's ends are real.
+- **Let a repeat place anything.** Only 14-mers unique in the molecule anchor it, because a word
+  appearing twice would place the other sequence in two places at once.
+
+Whole-plasmid dynamic programming is tens of millions of cells and would stall the page, so the
+walk is anchor to anchor and exact alignment is spent only on the regions that disagree. What each
+difference does to a protein is decided by `verify::classify` — the same code the sequencing check
+uses, so the two screens can never disagree about a missense.
+
+In the app it is a third view in the Primers tab beside Verify: the same question asked of a
+different kind of evidence. It takes a file or another construct from the library, and every
+difference's position is clickable, because a difference nobody can go and look at is a number on
+a screen.
+
+Five of the unit tests run against the real `pBR322.gb` rather than a generated sequence, since
+anchor uniqueness is exactly the assumption a made-up sequence does not test.
+
 **Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
-since verifying against the design answers the question assembly was a means to; and there is no
-general "align these two sequences" view, which is SnapGene's framing of the same machinery.
+since verifying against the design answers the question assembly was a means to.
 
 ## Editing polish
 
