@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 287 pass
+- `cargo test -p ori-core`: 292 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -385,6 +385,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive45.py` | **a check in the history**: named, verified, recorded, and still there after a reload, with the library's tick |
 | `drive44.py` | **restriction cloning**: the donor block opened by hand, a piece chosen, a digest built, and the product checked rather than the row that offered it |
 | `drive43.py` | **the peaks behind a difference**: the letters read back out of the drawing and held against the DNA, forward and reverse |
 | `drive42.py` | **the record**: downloaded and read as a file — the sequence fingerprint, the unread stretches by position, the standard, and the admission that it is not signed |
@@ -1798,6 +1799,29 @@ peaks under the wrong letters, and there are three ways to do that, all closed:
 
 `drive43.py` reads the letters back out of the SVG and compares them with the sequence the
 traces were made from, forward and reverse, so a drawing that is merely present cannot pass.
+
+### The check goes into the history (`28cc5d5`, `e770890`)
+
+The verdict says what is true today; the history says when anybody last looked, which is a
+different question with a different reader. `Verb::Checked` and `History::record_check` put the
+check on the construct's own timeline, beside the edits that made it.
+
+**It always records**, unlike `History::record`, which says nothing when the molecule has not
+changed. That is the right rule for an edit and the wrong one here: the point of a check is that
+the molecule did *not* change, and a second check next month is a second event even though it
+says the same thing. Collapsing them loses the date, which is the thing an auditor asks for.
+
+`Verdict::history_note` writes the entry and it is short on purpose — the full account is the
+record file. `verify::note_confirms` reads it back, and the two live together with one test
+across every verdict, because a tick in the library saying "verified" over a note saying
+"differs" would be the worst single thing on the screen.
+
+`History::last_check` finds the latest *check*, not the latest revision: a construct edited after
+a check has still been checked, and whether the edit makes the check stale is the reader's
+judgement — both dates are on screen.
+
+The library marks each construct with a tick, or with a mark that it was looked at and did not
+pass. Not a column of its own: measured, the table already reaches within 16px of the side pane.
 
 **Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
 since verifying against the design answers the question assembly was a means to; and there is no
