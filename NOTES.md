@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 309 pass
+- `cargo test -p ori-core`: 310 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -387,6 +387,8 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive48.py` | **then what did I sequence?**: traces off the wrong tube, traced to the right construct |
+| `drive47.py` | **then what is it?**: a mixed-up tube named out of the library |
 | `drive46.py` | **is this the same construct?**: rotated, flipped, one base changed, and unrelated |
 | `drive45.py` | **a check in the history**: named, verified, recorded, and still there after a reload, with the library's tick |
 | `drive44.py` | **restriction cloning**: the donor block opened by hand, a piece chosen, a digest built, and the product checked rather than the row that offered it |
@@ -1873,6 +1875,42 @@ a screen.
 
 Five of the unit tests run against the real `pBR322.gb` rather than a generated sequence, since
 anchor uniqueness is exactly the assumption a made-up sequence does not test.
+
+### Then what is it? (`compare::identify`, `verify::whose`, `e38354c`, `1530e2e`)
+
+"It differs from your design" is the least useful place for a check to stop. The commonest reason
+a construct is not what its label says is that **it is something else on the same bench** — a tube
+picked up in the wrong order, a plate column read off by one, a glycerol stock named by somebody
+who left. The team's whole library is a file Ori already has, so the follow-up question is
+answerable in the same second the bad news arrives, and that turns a wasted plate into a
+five-minute correction.
+
+Two entry points, one idea. `compare::identify` runs the comparison against every construct kept;
+`verify::whose` places the *reads* on every construct kept. Both rank what they find and both
+**list only what they would stand behind**: a ranked list with a wrong answer at the top of it is
+worse than no list, and sending somebody to relabel a tube on a guess is worse than saying
+nothing. `whose` takes its floor from the caller (the panel passes a tenth) because the right
+floor depends on what was sequenced — one primer walk covers a fraction of a plasmid on purpose.
+
+**Offered from any bad verdict, not just the hopeless one.** Reads taken off pUC19 and checked
+against pBR322 do *not* come back as "nothing placed": the two share bla and an origin, so some
+reads genuinely land. A wrong tube that shares a backbone looks exactly like a construct that has
+gone wrong, which is precisely when somebody needs to be asked the other question. The unit test
+is what settled that, not a guess about the UI.
+
+**And driving it found a judgement that was plainly wrong.** pUC19 compared against pBR322 came
+back as "a version of it, with a protein changed" — and that is exactly the sentence somebody
+comparing two plasmids is hoping to read. `Relation::Related` now sits between "a version of" and
+"not comparable": below `A_VERSION` (three quarters of the shorter sequence placed) Ori will not
+claim a lineage it cannot see, though it still lists what the two have in common, which is the
+useful part of that answer.
+
+That case also exposed a weakness in `place`. "The diagonal reaching furthest back" is right for a
+deletion and wrong for two plasmids sharing scattered stretches, where a handful of anchors from a
+common resistance gene won on being early and the whole rest of the molecule was then compared
+against the wrong frame. Earliest now only chooses among diagonals carrying **at least half the
+best support** — which both halves of a deleted molecule comfortably do, and a lone shared gene
+does not.
 
 **Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
 since verifying against the design answers the question assembly was a means to.
