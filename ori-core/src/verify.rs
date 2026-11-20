@@ -537,7 +537,7 @@ fn gaps(depth: &[u8]) -> Vec<(usize, usize)> {
 
 /// What a difference does: which feature it lands in, and for a CDS, what it
 /// does to the protein.
-fn classify(p: &Plasmid, at: usize, change: &Change) -> Effect {
+pub(crate) fn classify(p: &Plasmid, at: usize, change: &Change) -> Effect {
     let n = p.len();
     if n == 0 {
         return Effect::Bare;

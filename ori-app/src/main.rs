@@ -21,6 +21,7 @@ use ori_core::primer::{self, BindingSite};
 use ori_core::snapgene::{self, SavedPrimer};
 
 mod assembly_panel;
+mod compare_panel;
 mod details;
 mod gel;
 #[cfg(feature = "desktop")]

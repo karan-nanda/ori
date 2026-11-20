@@ -512,6 +512,20 @@ button.link:hover { background: none; color: var(--accent-hover); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .record-save { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 4px; }
 .record-save button { align-self: flex-start; }
+/* Whether a construct has been checked against its sequencing. Beside the
+   name rather than in a column of its own: the library table already fills
+   the side pane, which clips rather than scrolls. */
+.checkmark { font-weight: 700; cursor: help; }
+.checkmark.ok { color: var(--accent); }
+.checkmark.bad { color: var(--warn); }
+/* Picking another construct to compare the one on screen with. */
+.compare-pick { margin-top: 6px; width: 100%; }
+/* A position that can be gone and looked at: a difference nobody can find on
+   the map is a number on a screen. */
+button.linklike {
+  background: none; border: none; padding: 0; font: inherit;
+  color: var(--accent); cursor: pointer; text-decoration: underline;
+}
 
 /* --- chromatograms under a difference --- */
 /* Not decoration: the peaks are what a person checks a call against, and a

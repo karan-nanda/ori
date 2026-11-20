@@ -215,7 +215,7 @@ fn write_difference(s: &mut String, d: &Difference) {
     ));
 }
 
-fn effect_line(e: &Effect) -> String {
+pub(crate) fn effect_line(e: &Effect) -> String {
     match e {
         Effect::Bare => "outside every annotated feature".into(),
         Effect::InFeature { label, kind } => format!("in {label} ({kind})"),

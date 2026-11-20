@@ -488,13 +488,15 @@ fn EnzymesPanel() -> Element {
     }
 }
 
-/// The two halves of the Primers tab: designing what to sequence, and
-/// reading back what came of it. A view switch rather than an eighth tab —
-/// the bar only just fits seven, and these are two ends of one job anyway.
+/// The three halves — thirds — of the Primers tab: designing what to
+/// sequence, reading back what came of it, and comparing the result with
+/// another sequence somebody already has. A view switch rather than more
+/// tabs: the bar only just fits seven, and these are three ends of one job.
 #[derive(Clone, Copy, PartialEq)]
 enum PrimerView {
     Design,
     Verify,
+    Compare,
 }
 
 #[component]
@@ -506,6 +508,12 @@ fn PrimersPanel() -> Element {
         return rsx! {
             PrimerViewSwitch { view }
             crate::verify_panel::VerifyView {}
+        };
+    }
+    if *view.read() == PrimerView::Compare {
+        return rsx! {
+            PrimerViewSwitch { view }
+            crate::compare_panel::CompareView {}
         };
     }
     let cond = TmConditions::default();
@@ -1000,6 +1008,12 @@ fn PrimerViewSwitch(view: Signal<PrimerView>) -> Element {
                 title: "Check this construct against its sequencing traces",
                 onclick: move |_| view.set(PrimerView::Verify),
                 "Verify"
+            }
+            button {
+                class: if *view.read() == PrimerView::Compare { "active" } else { "" },
+                title: "Compare this construct with another sequence",
+                onclick: move |_| view.set(PrimerView::Compare),
+                "Compare"
             }
         }
     }

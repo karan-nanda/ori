@@ -151,7 +151,7 @@ fn score_of(a: &Aligned) -> i32 {
 
 /// A `SEED`-mer as a number, two bits a base. `None` for anything with an
 /// ambiguity code in it, which cannot anchor anything anyway.
-fn packed(k: &[u8]) -> Option<u64> {
+pub(crate) fn packed(k: &[u8]) -> Option<u64> {
     let mut v = 0u64;
     for &b in k {
         v = (v << 2)
