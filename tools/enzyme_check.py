@@ -84,19 +84,42 @@ if not table:
 def offsets(enzyme):
     """(site, cut_top, cut_bottom) from Biopython, in Ori's convention.
 
-    `elucidate()` marks the top-strand cut with `^` and the bottom with `_`,
-    both inside the site as written with N padding where the enzyme cuts
-    outside it. Ori's offsets are counts of bases before each mark, so the
-    marks are simply located after the other one is removed.
+    From `fst5` and `fst3`, which are REBASE's own numbers: the first counted
+    from the first base of the site, the second from the last.
+
+    **Not** from `elucidate()`, which cannot be parsed this way. For 27
+    commercial enzymes that string carries padding on the front -- Sau3AI
+    reads `GATC` and elucidates as `N^GATC_N` -- so counting the bases before
+    each mark anchors the offset to the padding instead of to the site and is
+    wrong by exactly that padding. For MlyI it is worse: `GAGTC^_` omits the
+    five bases the enzyme reaches past its site altogether. `elucidate` is
+    still compared below, as a cross-check that reports its disagreements as
+    Biopython's own rather than Ori's.
+
+    This does mean the table comparison now shares a source with
+    `tools/gen_enzymes.py`, which also reads `fst5`/`fst3`, so on its own it
+    only catches the generated file drifting from REBASE. The comparison that
+    is genuinely independent is the one below: cut positions from `search()`
+    and fragments from `catalyse()`, neither of which goes near these fields.
+    """
+    site = enzyme.site.upper()
+    return site, enzyme.fst5, len(site) + enzyme.fst3
+
+
+def elucidated(enzyme):
+    """(cut_top, cut_bottom) by counting the bases before each mark, or None.
+
+    Only meaningful when the string has no front padding; see `offsets`.
     """
     s = enzyme.elucidate()
-    top = s.replace("_", "").index("^")
-    bottom = s.replace("^", "").index("_")
-    return enzyme.site.upper(), top, bottom
+    if "^" not in s or "_" not in s or s.startswith(("N", "^", "_")):
+        return None
+    return s.replace("_", "").index("^"), s.replace("^", "").index("_")
 
 
 print(f"{len(table)} enzymes in Ori's catalogue\n")
 problems = []
+quirks = []
 unknown = []
 checked = 0
 for name, (site, top, bottom) in sorted(table.items()):
@@ -110,9 +133,18 @@ for name, (site, top, bottom) in sorted(table.items()):
         problems.append(f"{name}: site {site}, REBASE says {their_site}")
     elif (top, bottom) != (their_top, their_bottom):
         problems.append(
-            f"{name} {site}: cuts {top}/{bottom}, REBASE says {their_top}/{their_bottom}"
-            f" ({enzyme.elucidate()})"
+            f"{name} {site}: cuts {top}/{bottom}, REBASE's fst5/fst3 say"
+            f" {their_top}/{their_bottom} ({enzyme.elucidate()})"
         )
+    else:
+        # The cut-site diagram, where it can be read at all, as a third
+        # opinion on the same two numbers.
+        drawn = elucidated(enzyme)
+        if drawn is not None and drawn != (top, bottom):
+            quirks.append(
+                f"{name} {site}: fst5/fst3 give {top}/{bottom} and Ori agrees, but"
+                f" elucidate() draws {drawn[0]}/{drawn[1]} ({enzyme.elucidate()})"
+            )
 
 # ---- where the cuts land --------------------------------------------------
 placed = 0
@@ -166,7 +198,6 @@ def pieces(positions, n, circular):
 
 
 fragments_checked = 0
-quirks = []
 for path in paths:
     key = str(path)
     if key not in seqs:

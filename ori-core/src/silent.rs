@@ -226,8 +226,9 @@ pub fn silent_options(
     cut_counts: &[(&'static Enzyme, usize)],
     host: &Host,
 ) -> Vec<SilentOption> {
-    let mut out: Vec<SilentOption> = crate::enzymes::ENZYMES
-        .iter()
+    // Prototypes: the picker is a list of enzymes to *use*, and eight rows
+    // offering the same cut would push the real choices off the bottom.
+    let mut out: Vec<SilentOption> = crate::enzymes::prototypes()
         .filter_map(|enzyme| {
             let best = silent_sites(seq, enzyme, host).into_iter().next()?;
             let cuts_elsewhere =

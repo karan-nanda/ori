@@ -127,8 +127,14 @@ pub fn excisions(
 
     // Enzymes that can take part: they cut, not too often, and never inside
     // the region. A cut in the backbone is fine — the gel decides later.
+    //
+    // Prototypes only. Eight enzymes read GATC and cut it identically, so
+    // offering every name would be offering one digest eight times, pushing
+    // the genuinely different options off the end of the list. Each answer
+    // carries its interchangeable names through `enzymes::alternatives`.
     let usable: Vec<(&'static Enzyme, Vec<usize>)> = sites
         .iter()
+        .filter(|(e, _)| e.prototype)
         .filter_map(|(e, cuts)| {
             let mut pos: Vec<usize> = cuts.iter().map(|c| c.cut).collect();
             pos.sort_unstable();
@@ -220,7 +226,36 @@ pub fn excisions(
             .then_with(|| y.single_enzyme().cmp(&x.single_enzyme()))
             .then_with(|| (x.left.name, x.right.name).cmp(&(y.left.name, y.right.name)))
     });
-    out.truncate(MAX_EXCISIONS);
+    // The cap must not hide a *kind* of answer, which is a real risk with the
+    // full catalogue: there are easily two dozen three-band digests a base or
+    // two tighter than the best clean two-band one, and they would fill every
+    // slot. A two-band digest is the one somebody can run and read off a gel
+    // without counting, and a single enzyme is one tube rather than two — so
+    // the simplest answer of each kind keeps its place, and rank fills the
+    // rest. Before 603 enzymes this never bit, because there were not enough
+    // options to reach the cap.
+    if out.len() > MAX_EXCISIONS {
+        let mut keep: Vec<usize> = (0..MAX_EXCISIONS).collect();
+        for wanted in [
+            out.iter().position(|x| x.two_bands()),
+            out.iter().position(|x| x.single_enzyme()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !keep.contains(&wanted) {
+                keep.pop(); // room for it, at the expense of the weakest kept
+                keep.push(wanted);
+            }
+        }
+        keep.sort_unstable();
+        let mut i = 0;
+        out.retain(|_| {
+            let k = keep.binary_search(&i).is_ok();
+            i += 1;
+            k
+        });
+    }
     out
 }
 
@@ -469,13 +504,26 @@ mod tests {
         };
         let lsites = enzymes::find_all(&lin.seq, false);
         let out = excisions(&lin, &lsites, 12, 20);
-        assert_eq!(out.len(), 1);
-        // `left` is the enzyme at the fragment's start, so EcoRI (cutting at
-        // 3) leads and BamHI (at 27) closes.
-        assert_eq!((out[0].left.name, out[0].right.name), ("EcoRI", "BamHI"));
+        // This sequence was written with "a site each side" in mind, and with
+        // 53 enzymes EcoRI + BamHI was the only answer. With 603 it is one of
+        // many real ones — AcsI reads RAATTY, which GAATTC matches, and Sse9I
+        // reads AATT — so what is asserted is that the answer is *there* and
+        // that every answer offered is a real digest, not that there is one.
+        assert!(!out.is_empty());
+        let eco_bam = out
+            .iter()
+            .find(|x| (x.left.name, x.right.name) == ("EcoRI", "BamHI"))
+            .expect("EcoRI + BamHI is still one of the answers");
         // EcoRI cuts at 3, BamHI at 27: the fragment is [3, 27).
-        assert_eq!((out[0].left_cut, out[0].right_cut, out[0].len), (3, 27, 24));
-        assert_eq!((out[0].left_pad, out[0].right_pad), (9, 7));
+        assert_eq!((eco_bam.left_cut, eco_bam.right_cut, eco_bam.len), (3, 27, 24));
+        assert_eq!((eco_bam.left_pad, eco_bam.right_pad), (9, 7));
+        // Tightest first, and nothing offered that does not release the region.
+        for x in &out {
+            check(&lin, 12, 20, x);
+        }
+        for w in out.windows(2) {
+            assert!(w[0].pad() <= w[1].pad(), "{:?} before {:?}", w[0], w[1]);
+        }
         // A region beyond the last site has nothing to its right.
         assert!(excisions(&lin, &lsites, 30, 34).is_empty());
     }

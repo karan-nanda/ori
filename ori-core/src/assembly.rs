@@ -749,10 +749,12 @@ fn rejoin(up: &Fragment, down: &Fragment, cut: usize) -> (Fragment, Fragment) {
 /// Enzymes that cut outside their recognition site, so they can leave a
 /// scarless junction: the ones Golden Gate is done with.
 pub fn type_iis() -> Vec<&'static Enzyme> {
-    enzymes::ENZYMES
-        .iter()
+    // Prototypes, and `cut_top` compared as a signed number rather than cast
+    // to `usize`: a cast would turn any negative offset into a huge one and
+    // call the enzyme type IIS.
+    enzymes::prototypes()
         .filter(|e| {
-            e.cut_top as usize > e.site.len() && matches!(e.overhang(), Overhang::FivePrime(k) if k >= 3)
+            e.cut_top > e.site.len() as i32 && matches!(e.overhang(), Overhang::FivePrime(k) if k >= 3)
         })
         .collect()
 }

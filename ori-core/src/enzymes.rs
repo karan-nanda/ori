@@ -13,6 +13,16 @@ pub struct Enzyme {
     pub site: &'static str,
     pub cut_top: i32,
     pub cut_bottom: i32,
+    /// The one enzyme of its cut behaviour that Ori *offers*.
+    ///
+    /// Most enzymes are interchangeable with another: 611 names cover 249
+    /// distinct behaviours, and GATC is read by eight of them. A ranked
+    /// suggestion that listed all eight would be giving the same answer
+    /// eight times, which is worse than a short catalogue. So suggestions
+    /// iterate [`prototypes`], while every name stays in [`ENZYMES`] and
+    /// findable by [`Enzyme::by_name`] — somebody who owns DpnII and not
+    /// MboI still has to be able to see where it cuts.
+    pub prototype: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,71 +48,52 @@ impl Enzyme {
     pub fn by_name(name: &str) -> Option<&'static Enzyme> {
         ENZYMES.iter().find(|e| e.name.eq_ignore_ascii_case(name))
     }
+
+    /// Would these two leave exactly the same cut, in the same place, with
+    /// the same ends? Then owning either one does the same job.
+    ///
+    /// Compared on the site and both offsets rather than on a list of
+    /// isoschizomers, so KpnI and Acc65I come out *different* — they read the
+    /// same six bases and leave the same four letters at opposite ends of the
+    /// strands, which is the trap `ligate.rs` exists to catch.
+    pub fn same_cut(&self, other: &Enzyme) -> bool {
+        self.site == other.site
+            && self.cut_top == other.cut_top
+            && self.cut_bottom == other.cut_bottom
+    }
 }
 
-const fn e(name: &'static str, site: &'static str, cut_top: i32, cut_bottom: i32) -> Enzyme {
-    Enzyme { name, site, cut_top, cut_bottom }
+/// One enzyme per cut behaviour: what to iterate when *offering* enzymes.
+///
+/// 249 of the 611, so a ranked list says each thing once. Use [`ENZYMES`]
+/// when the question is "where does this cut", and this when the question is
+/// "what should I use".
+pub fn prototypes() -> impl Iterator<Item = &'static Enzyme> {
+    ENZYMES.iter().filter(|e| e.prototype)
 }
 
-/// Commonly used commercial enzymes (NEB catalogue staples).
-pub static ENZYMES: &[Enzyme] = &[
-    e("AatII", "GACGTC", 5, 1),
-    // The 5' half of the GTAC pair: Acc65I and KpnI read the same site and
-    // leave the same four letters at opposite ends of the strands, so their
-    // fragments look compatible on paper and will not ligate.
-    e("Acc65I", "GGTACC", 1, 5),
-    e("AgeI", "ACCGGT", 1, 5),
-    e("ApaI", "GGGCCC", 5, 1),
-    e("AscI", "GGCGCGCC", 2, 6),
-    e("AvrII", "CCTAGG", 1, 5),
-    e("BamHI", "GGATCC", 1, 5),
-    e("BbsI", "GAAGAC", 8, 12),
-    e("BglII", "AGATCT", 1, 5),
-    e("BsaI", "GGTCTC", 7, 11),
-    e("BsiWI", "CGTACG", 1, 5),
-    e("BsmBI", "CGTCTC", 7, 11),
-    e("BspHI", "TCATGA", 1, 5),
-    e("BsrGI", "TGTACA", 1, 5),
-    e("BstBI", "TTCGAA", 2, 4),
-    e("ClaI", "ATCGAT", 2, 4),
-    e("DraI", "TTTAAA", 3, 3),
-    e("EcoRI", "GAATTC", 1, 5),
-    e("EcoRV", "GATATC", 3, 3),
-    e("FseI", "GGCCGGCC", 6, 2),
-    e("HindIII", "AAGCTT", 1, 5),
-    e("HpaI", "GTTAAC", 3, 3),
-    e("KpnI", "GGTACC", 5, 1),
-    e("MfeI", "CAATTG", 1, 5),
-    e("MluI", "ACGCGT", 1, 5),
-    e("MscI", "TGGCCA", 3, 3),
-    e("NcoI", "CCATGG", 1, 5),
-    e("NdeI", "CATATG", 2, 4),
-    e("NheI", "GCTAGC", 1, 5),
-    e("NotI", "GCGGCCGC", 2, 6),
-    e("NruI", "TCGCGA", 3, 3),
-    e("NsiI", "ATGCAT", 5, 1),
-    e("PacI", "TTAATTAA", 5, 3),
-    e("PmeI", "GTTTAAAC", 4, 4),
-    e("PstI", "CTGCAG", 5, 1),
-    e("PvuI", "CGATCG", 4, 2),
-    e("PvuII", "CAGCTG", 3, 3),
-    e("SacI", "GAGCTC", 5, 1),
-    e("SacII", "CCGCGG", 4, 2),
-    e("SalI", "GTCGAC", 1, 5),
-    e("SapI", "GCTCTTC", 8, 11),
-    e("SbfI", "CCTGCAGG", 6, 2),
-    e("ScaI", "AGTACT", 3, 3),
-    e("SfiI", "GGCCNNNNNGGCC", 8, 5),
-    e("SmaI", "CCCGGG", 3, 3),
-    e("SpeI", "ACTAGT", 1, 5),
-    e("SphI", "GCATGC", 5, 1),
-    e("StuI", "AGGCCT", 3, 3),
-    e("SwaI", "ATTTAAAT", 4, 4),
-    e("XbaI", "TCTAGA", 1, 5),
-    e("XhoI", "CTCGAG", 1, 5),
-    e("XmaI", "CCCGGG", 1, 5),
-    e("XmnI", "GAANNNNTTC", 5, 5),
-];
+/// The other enzymes that would do exactly the same job as this one.
+///
+/// What a suggestion shows beside its prototype, so somebody who has BstI in
+/// the freezer and not BamHI can see that it serves.
+pub fn alternatives(enzyme: &Enzyme) -> Vec<&'static Enzyme> {
+    ENZYMES.iter().filter(|e| e.name != enzyme.name && e.same_cut(enzyme)).collect()
+}
+
+pub(crate) const fn e(
+    name: &'static str,
+    site: &'static str,
+    cut_top: i32,
+    cut_bottom: i32,
+    prototype: bool,
+) -> Enzyme {
+    Enzyme { name, site, cut_top, cut_bottom, prototype }
+}
+
+/// Every enzyme Ori knows, from REBASE — see [`crate::enzyme_table`], which
+/// is generated. 611 of them: the commercially available ones with a single
+/// pair of cut positions.
+pub use crate::enzyme_table::ENZYMES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutSite {
@@ -160,24 +151,142 @@ pub fn find_sites(seq: &[u8], circular: bool, enzyme: &'static Enzyme) -> Vec<Cu
 }
 
 /// Sites for every enzyme in the catalogue, grouped by enzyme.
+///
+/// Searched once per *behaviour* rather than once per name: 611 enzymes are
+/// 249 distinct site-and-offset combinations, so two in three of the searches
+/// would be repeats of one already done. The result is the same list, with
+/// every name in it.
 pub fn find_all(seq: &[u8], circular: bool) -> Vec<(&'static Enzyme, Vec<CutSite>)> {
-    ENZYMES.iter().map(|e| (e, find_sites(seq, circular, e))).collect()
+    let mut done: Vec<(&'static Enzyme, Vec<CutSite>)> = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(ENZYMES.len());
+    for enzyme in ENZYMES {
+        match done.iter().find(|(d, _)| d.same_cut(enzyme)) {
+            // The same cut, so the same positions — but each site has to name
+            // the enzyme it was found for, or a caller cannot tell them apart.
+            Some((_, sites)) => {
+                out.push((enzyme, sites.iter().map(|s| CutSite { enzyme, ..*s }).collect()));
+            }
+            None => {
+                let sites = find_sites(seq, circular, enzyme);
+                done.push((enzyme, sites.clone()));
+                out.push((enzyme, sites));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Every site has to be in the alphabet [`dna::iupac_matches`] knows, or
+    /// the enzyme silently never cuts: an unknown symbol masks to zero and
+    /// matches no base at all. 52 of the sites use a code beyond N (CASTG,
+    /// ACRYGT), which is the whole reason this is not a check for `ACGTN`.
     #[test]
     fn catalogue_is_consistent() {
         for e in ENZYMES {
-            assert!(e.site.bytes().all(|b| b"ACGTN".contains(&b)), "{}", e.name);
+            assert!(
+                e.site.bytes().all(|b| b"ACGTRYSWKMBDHVN".contains(&b)),
+                "{} has {} outside the IUPAC alphabet",
+                e.name,
+                e.site
+            );
             assert!(Enzyme::by_name(e.name).is_some());
+            // An offset outside the site plus its reach would place cuts
+            // nowhere near the enzyme, and is the shape a transcription error
+            // takes. The widest real reach is ~20 bases past the site.
+            assert!(
+                e.cut_top >= 0 && e.cut_top <= e.site.len() as i32 + 25,
+                "{} cuts at {}, which is not near its site",
+                e.name,
+                e.cut_top
+            );
         }
+        assert!(ENZYMES.len() > 600, "the generated table is {} long", ENZYMES.len());
         assert_eq!(Enzyme::by_name("ecori").unwrap().overhang(), Overhang::FivePrime(4));
         assert_eq!(Enzyme::by_name("PstI").unwrap().overhang(), Overhang::ThreePrime(4));
         assert_eq!(Enzyme::by_name("EcoRV").unwrap().overhang(), Overhang::Blunt);
         assert!(!Enzyme::by_name("BsaI").unwrap().is_palindromic());
+    }
+
+    /// Exactly one enzyme per cut behaviour is offered — no behaviour with
+    /// none (an enzyme that exists but is never suggested) and none with two
+    /// (the same answer given twice).
+    #[test]
+    fn every_cut_behaviour_is_offered_exactly_once() {
+        let mut behaviours: Vec<&'static Enzyme> = Vec::new();
+        for e in ENZYMES {
+            if !behaviours.iter().any(|b| b.same_cut(e)) {
+                behaviours.push(e);
+            }
+        }
+        for b in &behaviours {
+            let protos = ENZYMES.iter().filter(|e| e.same_cut(b) && e.prototype).count();
+            assert_eq!(protos, 1, "{} ({}) has {protos} prototypes", b.name, b.site);
+        }
+        assert_eq!(prototypes().count(), behaviours.len());
+        assert!(prototypes().count() < ENZYMES.len(), "nothing is being de-duplicated");
+    }
+
+    /// The names people have on the bench are the ones offered, not whichever
+    /// isoschizomer sorts first.
+    #[test]
+    fn the_everyday_enzymes_are_the_ones_offered() {
+        for name in ["EcoRI", "BamHI", "HindIII", "BsaI", "NotI", "XhoI", "MboI", "ClaI"] {
+            let e = Enzyme::by_name(name).unwrap();
+            assert!(e.prototype, "{name} is not the one offered for {}", e.site);
+        }
+        // And the ones it stands in for are still findable, which is the
+        // point of keeping them: somebody owns DpnII and not MboI. (Not every
+        // staple has an isoschizomer that anybody sells — BamHI has none in
+        // here — so this is asked of one that does.)
+        let mbo = Enzyme::by_name("MboI").unwrap();
+        let others = alternatives(mbo);
+        assert!(others.len() >= 2, "MboI stands in for DpnII and Sau3AI at least");
+        assert!(others.iter().all(|e| e.same_cut(mbo) && !e.prototype));
+        assert!(!others.iter().any(|e| e.name == "MboI"), "never itself");
+        for name in ["DpnII", "Sau3AI"] {
+            let e = Enzyme::by_name(name).expect("still in the catalogue");
+            assert!(others.iter().any(|o| o.name == name), "{name} is not offered as an option");
+            // Findable by name, with sites of its own, which is what somebody
+            // holding that tube needs.
+            assert!(e.same_cut(mbo));
+        }
+    }
+
+    /// The GTAC trap, as a property of the data rather than a comment: these
+    /// two read the same six bases and are *not* interchangeable, so neither
+    /// stands in for the other and both are offered.
+    #[test]
+    fn kpni_and_acc65i_are_two_behaviours_not_one() {
+        let kpn = Enzyme::by_name("KpnI").unwrap();
+        let acc = Enzyme::by_name("Acc65I").unwrap();
+        assert_eq!(kpn.site, acc.site);
+        assert!(!kpn.same_cut(acc));
+        assert!(kpn.prototype && acc.prototype);
+        assert!(!alternatives(kpn).iter().any(|e| e.name == "Acc65I"));
+    }
+
+    /// `find_all` searches once per behaviour and copies the result to the
+    /// other names. That is only sound if it gives what searching each
+    /// enzyme separately would, every site named for its own enzyme.
+    #[test]
+    fn searching_once_per_behaviour_gives_what_searching_each_would() {
+        let data = include_bytes!("../../samples/pBR322.gb");
+        let p = crate::plasmid::Plasmid::parse(data, "x").unwrap();
+        let all = find_all(&p.seq, p.circular);
+        assert_eq!(all.len(), ENZYMES.len());
+        let mut shared = 0;
+        for (e, sites) in &all {
+            assert_eq!(*sites, find_sites(&p.seq, p.circular, e), "{}", e.name);
+            assert!(sites.iter().all(|s| s.enzyme.name == e.name), "{} named wrongly", e.name);
+            if !e.prototype && !sites.is_empty() {
+                shared += 1;
+            }
+        }
+        assert!(shared > 0, "no result was shared, so the grouping proved nothing");
     }
 
     #[test]

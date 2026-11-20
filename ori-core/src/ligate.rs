@@ -84,6 +84,32 @@ impl Piece {
         self.top.is_empty() && self.bottom.is_empty()
     }
 
+    /// Could this piece exist as a molecule?
+    ///
+    /// A piece has to be long enough to carry both of its overhangs: four
+    /// single-stranded bases at one end and four at the other need eight
+    /// bases to hang off. Anything shorter is not a short fragment, it is two
+    /// cuts so close together that neither end is the end it claims to be.
+    ///
+    /// The two strands also have to be nearly the same length: the only
+    /// bases that are on one strand and not the other are the overhangs, so
+    /// the difference between the strands cannot exceed them.
+    ///
+    /// This is not hypothetical, and it is what a big catalogue brings in.
+    /// AatII and ZraI both read GACGTC — AatII cutting 5/1 for a 3′ ACGT
+    /// overhang, ZraI 3/3 for a blunt end — so a digest with both of them
+    /// cuts every site twice, two bases apart. On pBR322 that gives two
+    /// "pieces" whose top strands are 2 and 4,359 bases against bottom
+    /// strands of 4,359 and 2: a molecule 4 kb single-stranded down one side,
+    /// which is not a fragment at all. Counting pieces cannot see it (there
+    /// are exactly two, as a working digest would give) and neither can
+    /// comparing lengths, since both report 4,359. With 53 enzymes no pair
+    /// did this; with 603 several do, and the planner was offering them.
+    pub fn could_exist(&self) -> bool {
+        let overhangs = self.left.seq.len() + self.right.seq.len();
+        self.len() >= overhangs && self.top.len().abs_diff(self.bottom.len()) <= overhangs
+    }
+
     /// The same piece the other way up.
     ///
     /// Turning a duplex over swaps which strand is read as the top and which
@@ -391,8 +417,14 @@ pub fn plans(
 
     // Enzymes that could take part at all: they cut the vector, not too
     // often, and they do not cut through the fragment being moved.
+    //
+    // Prototypes only, and for a planner that pairs enzymes the reason is
+    // sharper than elsewhere: with every interchangeable name in, the pairs
+    // grow as the square, so the eight enzymes reading GATC would make 28
+    // pairs of the same digest and bury every genuinely different plan.
     let usable: Vec<(&'static Enzyme, Vec<usize>, Vec<usize>)> = v_sites
         .iter()
+        .filter(|(e, _)| e.prototype)
         .filter_map(|(e, _)| {
             let v = cuts_of(v_sites, e);
             let d = cuts_of(d_sites, e);
@@ -409,6 +441,13 @@ pub fn plans(
         let v_pieces = cut(vector, &refs);
         let d_pieces = cut(donor, &refs);
         if v_pieces.len() != 2 || d_pieces.len() < 2 {
+            return;
+        }
+        // Two cuts too close together to leave real ends: see
+        // `Piece::could_exist`. Counting the pieces cannot notice this —
+        // AatII + ZraI gives the vector exactly two of them — so it is asked
+        // of each piece instead.
+        if !v_pieces.iter().chain(d_pieces.iter()).all(Piece::could_exist) {
             return;
         }
         // The backbone is the larger piece; the insert is the donor piece
@@ -701,6 +740,40 @@ mod tests {
     /// The planner's whole job: say which enzymes to use. For a fragment of
     /// pUC19 going into pBR322, the answers must be real digests that give
     /// a real product, which is checked by rebuilding each one.
+    #[test]
+    /// Two enzymes reading the same site at different offsets are not a
+    /// double digest, and the planner used to offer them because counting
+    /// pieces cannot tell: AatII + ZraI cuts pBR322 into exactly two, as a
+    /// working digest would. What gives it away is the strands — 2 bases
+    /// against 4,359 — so that is what is asked.
+    #[test]
+    fn two_enzymes_reading_one_site_are_not_a_double_digest() {
+        let v = pbr322();
+        let es: Vec<&'static Enzyme> =
+            ["AatII", "ZraI"].iter().filter_map(|n| Enzyme::by_name(n)).collect();
+        assert_eq!(es.len(), 2);
+        assert_eq!(es[0].site, es[1].site, "the whole point is one site, two offsets");
+
+        let pieces = cut(&v, &es);
+        assert_eq!(pieces.len(), 2, "counting pieces is exactly what cannot see this");
+        assert!(
+            pieces.iter().all(|p| !p.could_exist()),
+            "a 2-base strand opposite a 4 kb one is not a fragment"
+        );
+
+        // So no plan is built on it.
+        let donor = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "d").unwrap();
+        let v_sites = enzymes::find_all(&v.seq, v.circular);
+        let d_sites = enzymes::find_all(&donor.seq, donor.circular);
+        let out = plans(&v, &v_sites, &donor, &d_sites, (400, 450));
+        assert!(
+            !out.iter().any(|p| p.enzymes.iter().any(|n| n == &"ZraI")),
+            "a digest that cannot exist was offered"
+        );
+        // And a real blunt pair is still fine, so this did not refuse too much.
+        assert!(!out.is_empty(), "the planner now refuses everything");
+    }
+
     #[test]
     fn the_planner_offers_digests_that_really_work() {
         let vector = pbr322();
