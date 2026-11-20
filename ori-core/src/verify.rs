@@ -324,6 +324,17 @@ pub fn base_at(p: &Plasmid, read: &Read, at: usize) -> Option<(usize, Strand)> {
     None
 }
 
+/// Did this history note record a construct that passed?
+///
+/// Reads what [`Verdict::history_note`] writes, and lives next to it for
+/// that reason: the two are a pair, and a test holds them to each other. A
+/// marker in the library saying a construct is verified when the note says
+/// it differs would be the worst single thing on the screen, so the writer
+/// and the reader are never allowed to drift apart.
+pub fn note_confirms(note: &str) -> bool {
+    note.trim_start().starts_with("confirmed")
+}
+
 /// Check a construct against its reads.
 pub fn verify(p: &Plasmid, reads: &[Read]) -> Verdict {
     let n = p.len();
@@ -899,6 +910,34 @@ mod tests {
         for v in [&good, &partial, &nothing] {
             assert!(!v.history_note(p.len())[0].starts_with("checked"), "{:?}", v.history_note(p.len()));
         }
+    }
+
+    /// The writer and the reader of a history note are a pair, so they are
+    /// tested as one: every verdict Ori can reach is written down and read
+    /// back, and only the one that passed may read as passing.
+    #[test]
+    fn only_a_confirmed_note_reads_back_as_confirmed() {
+        let p = pbr322();
+        let cases = [
+            (verify(&p, &cover_all(&p)), true),
+            (verify(&p, &[read_of(&p, "one", 100, 800, false)]), false),
+            (verify(&p, &[Read::plain("x", &vec![b'A'; 400])]), false),
+        ];
+        for (v, should) in cases {
+            let note = v.history_note(p.len());
+            assert_eq!(note_confirms(&note[0]), should, "{:?} -> {note:?}", v.outcome);
+        }
+        // A construct that differs must never read as confirmed, however the
+        // sentence happens to be worded.
+        let mut reads = cover_all(&p);
+        for (i, r) in reads.iter_mut().enumerate().take(2) {
+            r.bases[300 + i] = if r.bases[300 + i] == b'A' { b'C' } else { b'A' };
+        }
+        let differs = verify(&p, &reads);
+        if differs.outcome == Outcome::Differs {
+            assert!(!note_confirms(&differs.history_note(p.len())[0]));
+        }
+        assert!(!note_confirms(""));
     }
 
     /// A trace from the wrong tube is real and common, and saying so is the

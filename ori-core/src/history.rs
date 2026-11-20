@@ -480,6 +480,19 @@ impl History {
         self.push(who, at, Verb::Checked, note, p);
     }
 
+    /// The last time this construct was checked against its sequencing.
+    ///
+    /// The latest *check*, not the latest revision: a construct edited after
+    /// it was checked has still been checked, and when it was is the thing
+    /// worth knowing. Whether the edit has made the check stale is a
+    /// judgement for the reader, who can see both dates.
+    pub fn last_check(&self, construct: &str) -> Option<&Revision> {
+        self.revisions
+            .iter()
+            .rev()
+            .find(|r| r.construct == construct && r.verb == Verb::Checked)
+    }
+
     /// Record a construct leaving the library, keeping what it was.
     pub fn record_removal(&mut self, who: &str, at: &str, p: &Plasmid) {
         self.push(who, at, Verb::Removed, Vec::new(), p);
@@ -900,6 +913,29 @@ mod tests {
         assert_eq!(last.verb, Verb::Checked);
         assert_eq!(last.who, "sam");
         assert!(last.note.iter().any(|n| n.contains("confirmed")), "{:?}", last.note);
+    }
+
+    /// A construct edited after a check has still been checked, and when
+    /// matters. The reader can see both dates and judge for themselves
+    /// whether the check still stands; Ori hiding it would be deciding that
+    /// for them.
+    #[test]
+    fn the_last_check_is_found_even_after_a_later_edit() {
+        let mut h = History::new();
+        let p = plasmid("pUC19", "ACGTACGT");
+        h.record("kim", "2026-11-01T09:00:00Z", Verb::Added, &p);
+        assert!(h.last_check("pUC19").is_none(), "nothing has been checked yet");
+        h.record_check("sam", "2026-11-10T09:00:00Z", &p, vec!["confirmed against its sequencing".into()]);
+        let longer = plasmid("pUC19", "ACGTACGTAA");
+        h.record("kim", "2026-11-20T09:00:00Z", Verb::Edited, &longer);
+        let check = h.last_check("pUC19").expect("the check is still in the history");
+        assert_eq!(check.at, "2026-11-10T09:00:00Z");
+        assert_eq!(check.who, "sam");
+        // A second check wins over the first.
+        h.record_check("kim", "2026-12-01T09:00:00Z", &longer, vec!["differs from its design: 1".into()]);
+        assert_eq!(h.last_check("pUC19").unwrap().at, "2026-12-01T09:00:00Z");
+        // And a check on one construct says nothing about another.
+        assert!(h.last_check("pBR322").is_none());
     }
 
     #[test]

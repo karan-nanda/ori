@@ -87,11 +87,11 @@ async def main():
         if await pg.locator(".view-switch button", has_text="Constructs").count():
             await pg.locator(".view-switch button", has_text="Constructs").click()
             await pg.wait_for_timeout(400)
-        add = pg.get_by_role("button", name=re.compile("Add .*library|Add this", re.I)).first
-        if await add.count():
-            await add.scroll_into_view_if_needed()
-            await add.click()
-            await pg.wait_for_timeout(700)
+        add = pg.locator(".panel button", has_text="Add the one on screen").first
+        await add.scroll_into_view_if_needed()
+        await add.click()
+        await pg.wait_for_timeout(800)
+        res["in_library"] = await pg.locator(".panel table.list tbody tr").count()
         res["before"] = await history_rows()
 
         # 2. Verify it.
@@ -118,7 +118,21 @@ async def main():
         res["after"] = await history_rows()
         await pg.screenshot(path=f"{OUT}/45-checked-in-history.png")
 
-        # 4. A record that lives only in the page is a note. Reload.
+        # 4. The library marks a checked construct, so somebody scanning it
+        #    can see at a glance what has been verified and what has not.
+        if await pg.locator(".view-switch button", has_text="Constructs").count():
+            await pg.locator(".view-switch button", has_text="Constructs").click()
+            await pg.wait_for_timeout(500)
+        res["library_rows"] = [" ".join(t.split()) for t in await pg.locator(".panel table.list tbody tr").all_inner_texts()]
+        res["ticks"] = await pg.locator(".checkmark.ok").count()
+        res["warn_marks"] = await pg.locator(".checkmark.bad").count()
+        res["tick_title"] = (
+            await pg.locator(".checkmark.ok").first.get_attribute("title")
+            if res["ticks"]
+            else ""
+        )
+
+        # 5. A record that lives only in the page is a note. Reload.
         await pg.reload()
         await pg.wait_for_selector("path.feature", timeout=60000)
         await pg.wait_for_timeout(1200)
@@ -131,6 +145,7 @@ async def main():
     checked = [r for r in after if "checked" in r.lower()]
     kept = [r for r in reloaded if "checked" in r.lower()]
     checks = {
+        "the construct goes into the library": res["in_library"] >= 1,
         "the construct is confirmed by its traces": "Confirmed" in res["verdict"],
         "nothing was in the history as a check before": not [r for r in before if "checked" in r.lower()],
         "recording adds an entry": len(after) > len(before),
@@ -144,6 +159,10 @@ async def main():
         # note, not a record.
         "the entry survives a reload": bool(kept),
         "and still says what it found": any("confirmed" in r.lower() for r in kept),
+        "the library marks it as checked": res["ticks"] >= 1,
+        "and not as a failure": res["warn_marks"] == 0,
+        "the mark says when and by whom": "K. Nanda" in (res["tick_title"] or "")
+        and re.search(r"\d{4}-\d{2}-\d{2}", res["tick_title"] or "") is not None,
         "no console errors": not res["errors"],
     }
     print(json.dumps(res, indent=1)[:2500])

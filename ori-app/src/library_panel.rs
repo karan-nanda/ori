@@ -14,6 +14,7 @@
 
 use dioxus::prelude::*;
 use ori_core::library::STRICT_LOCUS_NAME;
+use ori_core::verify;
 
 use crate::use_ori;
 
@@ -205,6 +206,21 @@ pub fn LibraryPanel() -> Element {
                                 let name = p.name.clone();
                                 let (open_n, remove_n) = (name.clone(), name.clone());
                                 let is_here = here.as_deref() == Some(name.as_str());
+                                // Whether anybody has checked this construct
+                                // against its sequencing: the first thing
+                                // somebody scanning a library wants to know,
+                                // and until now the last thing they could
+                                // tell.
+                                let checked = ori.history.read().last_check(&name).map(|r| {
+                                    let passed = r.note.first().is_some_and(|n| verify::note_confirms(n));
+                                    let when = if r.at.is_empty() {
+                                        "an unknown date".to_string()
+                                    } else {
+                                        r.at[..10.min(r.at.len())].to_string()
+                                    };
+                                    let who = if r.who.is_empty() { String::new() } else { format!(" by {}", r.who) };
+                                    (passed, format!("Checked {when}{who} · {}", r.note.join(" · ")))
+                                });
                                 rsx! {
                                     // The row opens the construct, the way a row
                                     // acts in every other panel here. An "Open"
@@ -217,7 +233,21 @@ pub fn LibraryPanel() -> Element {
                                         class: if is_here { "active" } else { "" },
                                         title: if is_here { "This is the construct on screen" } else { "Open {name}" },
                                         onclick: move |_| ori.library_open(&open_n),
-                                        td { class: "name", title: "{name}", "{name}" }
+                                        td { class: "name", title: "{name}",
+                                            "{name}"
+                                            // A tick, or a mark that it was
+                                            // looked at and did not pass. Not
+                                            // a column of its own: the table
+                                            // already fills the side pane,
+                                            // which clips rather than scrolls.
+                                            if let Some((passed, tip)) = checked {
+                                                span {
+                                                    class: if passed { "checkmark ok" } else { "checkmark bad" },
+                                                    title: "{tip}",
+                                                    {if passed { " ✓" } else { " !" }}
+                                                }
+                                            }
+                                        }
                                         td { class: "num", "{p.len()} bp" }
                                         td { class: "muted", {if p.circular { "circular" } else { "linear" }} }
                                         td { class: "num", "{p.features.len()}" }
