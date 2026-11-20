@@ -1945,7 +1945,7 @@ rendering the artifact rather than checking the markup:
   — when somebody opens the file they were sent and goes looking — and that is the moment the
   whole answer is being checked.
 
-### Which colony should I pick? (`colonies.rs`, `COMMITHASH`)
+### Which colony should I pick? (`colonies.rs`, `d3fee53`)
 
 The plate is the shape the work really has. Nobody sequences *a* construct: they pick eight
 colonies, miniprep them, send two reads each, and on Monday they have sixteen trace files and a
