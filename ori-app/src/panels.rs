@@ -395,13 +395,46 @@ fn Excisions() -> Element {
 #[component]
 fn EnzymesPanel() -> Element {
     let mut ori = use_ori();
+    let mut search = use_signal(String::new);
     let sites = ori.sites.read().clone();
     let filter = *ori.enzyme_filter.read();
     let digest_set = ori.digest_set.read().clone();
-    let mut cutters: Vec<_> = sites.iter().filter(|(_, c)| !c.is_empty()).collect();
+    // 603 enzymes cover 241 distinct cuts, so listing every name would be
+    // listing the same row eight times over for GATC. Prototypes are shown,
+    // each saying what it stands in for; a search looks through every name,
+    // because somebody who owns DpnII types "DpnII".
+    let needle = search().trim().to_ascii_uppercase();
+    let searching = !needle.is_empty();
+    let matches = |e: &Enzyme| {
+        e.name.to_ascii_uppercase().contains(&needle) || e.site.contains(&needle)
+    };
+    // An enzyme that cuts pBR322 sixty-seven times is not an answer to
+    // "which enzyme should I use", and there is a long tail of them: 180
+    // prototypes cut it, of which 75 cut it three times or fewer. So the
+    // list stops where an enzyme stops being useful, and says how many it
+    // left. A search ignores the limit, because then the user has named the
+    // enzyme and wants its sites however many there are.
+    const USABLE_CUTS: usize = 3;
+    let mut cutters: Vec<_> = sites
+        .iter()
+        .filter(|(_, c)| !c.is_empty())
+        .filter(|(e, c)| {
+            if searching { matches(e) } else { e.prototype && c.len() <= USABLE_CUTS }
+        })
+        .collect();
     cutters.sort_by_key(|(e, c)| (c.len(), e.name));
-    let non_cutters: Vec<&str> = sites.iter().filter(|(_, c)| c.is_empty()).map(|(e, _)| e.name).collect();
-    let non_cutters = non_cutters.join(", ");
+    let often = sites
+        .iter()
+        .filter(|(e, c)| e.prototype && c.len() > USABLE_CUTS)
+        .count();
+
+    // What a search did not find is worth saying precisely: "no sites" and
+    // "no such enzyme" send somebody to different places.
+    let no_sites_named = searching
+        && ori_core::enzymes::ENZYMES.iter().any(&matches)
+        && cutters.is_empty();
+    let unknown_name = searching && !ori_core::enzymes::ENZYMES.iter().any(matches);
+    let quiet = sites.iter().filter(|(e, c)| c.is_empty() && e.prototype).count();
 
     rsx! {
         Excisions {}
@@ -423,6 +456,26 @@ fn EnzymesPanel() -> Element {
                     "{name}"
                 }
             }
+            input {
+                r#type: "search",
+                class: "enzyme-search",
+                placeholder: "Find an enzyme or site…",
+                value: "{search}",
+                oninput: move |ev| search.set(ev.value()),
+            }
+        }
+        if searching {
+            p { class: "muted small-text",
+                "Searching all {ori_core::enzymes::ENZYMES.len()} enzymes, including the ones that stand in for each other."
+            }
+        }
+        if unknown_name {
+            p { class: "muted",
+                "No enzyme here is called that. Ori knows the {ori_core::enzymes::ENZYMES.len()} that are sold with a single pair of cut positions — not the ones that cut both sides of their site, and not the methylation-dependent ones, whose site alone would not tell Ori where they cut."
+            }
+        }
+        if no_sites_named {
+            p { class: "muted", "That enzyme has no site in this molecule." }
         }
         table { class: "list",
             thead {
@@ -446,7 +499,24 @@ fn EnzymesPanel() -> Element {
                         let ends = overhang_text(e);
                         let n_cuts = cuts.len();
                         let key = sel_key(&Sel::Site { enzyme: e.name, site_start: first });
-                        let tip = Hover { key: key.clone(), title: e.name.to_string(), detail: format!("{} · {n_cuts} site(s)", e.site) };
+                        // The names this row stands in for: a freezer holds
+                        // one of them, not necessarily this one.
+                        let same: Vec<&str> =
+                            ori_core::enzymes::alternatives(e).iter().map(|x| x.name).collect();
+                        let also = if same.is_empty() {
+                            String::new()
+                        } else {
+                            format!("Same cut: {}", same.join(", "))
+                        };
+                        let tip = Hover {
+                            key: key.clone(),
+                            title: e.name.to_string(),
+                            detail: if also.is_empty() {
+                                format!("{} · {n_cuts} site(s)", e.site)
+                            } else {
+                                format!("{} · {n_cuts} site(s) · {also}", e.site)
+                            },
+                        };
                         rsx! {
                             tr {
                                 class: if n_cuts == 1 { "unique" } else { "" },
@@ -454,7 +524,12 @@ fn EnzymesPanel() -> Element {
                                 onmouseenter: move |_| ori.hover.set(Some(tip.clone())),
                                 onmouseleave: move |_| ori.hover.set(None),
                                 onclick: move |_| ori.select(Sel::Site { enzyme: e.name, site_start: first }),
-                                td { class: "name", "{e.name}" }
+                                td { class: "name",
+                                    "{e.name}"
+                                    if !same.is_empty() {
+                                        span { class: "muted small-text", title: "{also}", " +{same.len()}" }
+                                    }
+                                }
                                 td { class: "mono", "{e.site}" }
                                 td { class: "muted", "{ends}" }
                                 td { class: "num", "{n_cuts}" }
@@ -481,9 +556,16 @@ fn EnzymesPanel() -> Element {
                 }
             }
         }
-        if !non_cutters.is_empty() {
-            h3 { "Don't cut" }
-            p { class: "muted small-text", "{non_cutters}" }
+        if !searching && (often > 0 || quiet > 0) {
+            p { class: "muted small-text",
+                if often > 0 {
+                    "{often} more cut this more often than {USABLE_CUTS} times. "
+                }
+                if quiet > 0 {
+                    "{quiet} have no site in it at all. "
+                }
+                "Search by name for any of them."
+            }
         }
     }
 }
@@ -916,15 +998,39 @@ fn DigestPanel() -> Element {
     let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
     let chosen: Vec<&'static Enzyme> = ori.digest_set.read().iter().filter_map(|n| Enzyme::by_name(n)).collect();
     let sites = ori.sites.read().clone();
-    let mut cutters: Vec<(&'static str, usize)> =
-        sites.iter().filter(|(_, c)| !c.is_empty()).map(|(e, c)| (e.name, c.len())).collect();
+    // Prototypes that cut few enough to be worth a lane, plus whatever is
+    // already picked. A chip per name would be hundreds of them, most of
+    // them the same cut; and an enzyme cutting 67 times is not a digest
+    // anybody is choosing from a wall of chips. The Enzymes tab has the
+    // search, and an enzyme added there keeps its chip here however often
+    // it cuts — which is the way to reach the rest.
+    const USABLE_CUTS: usize = 3;
+    let mut cutters: Vec<(&'static str, usize)> = sites
+        .iter()
+        .filter(|(_, c)| !c.is_empty())
+        .filter(|(e, c)| {
+            chosen.iter().any(|x| x.name == e.name) || (e.prototype && c.len() <= USABLE_CUTS)
+        })
+        .map(|(e, c)| (e.name, c.len()))
+        .collect();
     cutters.sort_by_key(|&(n, c)| (c, n));
+    let rest = sites
+        .iter()
+        .filter(|(e, c)| {
+            e.prototype && c.len() > USABLE_CUTS && !chosen.iter().any(|x| x.name == e.name)
+        })
+        .count();
     let d = digest::digest(&p, &chosen);
     let names = chosen.iter().map(|e| e.name).collect::<Vec<_>>().join(" + ");
     let n = p.len();
 
     rsx! {
-        p { class: "muted small-text", "Pick enzymes (cut count in brackets):" }
+        p { class: "muted small-text",
+            "Pick enzymes (cut count in brackets):"
+            if rest > 0 {
+                " {rest} more cut this more than {USABLE_CUTS} times — add those from the Enzymes tab, which has a search."
+            }
+        }
         div { class: "chips",
             for (name , count) in cutters {
                 {

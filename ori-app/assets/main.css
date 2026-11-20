@@ -276,6 +276,11 @@ pre.protein { white-space: pre-wrap; overflow-wrap: anywhere; }
 .panel-controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 12px 0;
   font-size: 13px; }
 .check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+/* With 603 enzymes the list is a search, not a scroll: it takes the rest of
+   the control row so it reads as the way in rather than an afterthought. */
+.enzyme-search { flex: 1 1 150px; min-width: 120px; padding: 5px 9px; font-size: 13px;
+  font-family: var(--sans); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); }
 input.small, input.wide, select, .edit-row input, .edit-row select {
   border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
   background: var(--surface); padding: 5px 8px;
