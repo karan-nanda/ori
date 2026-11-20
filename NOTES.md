@@ -156,6 +156,31 @@ Working and tested:
   says which of the three things it got — every base unread, read once, or read both ways. The
   primers saved in the file are counted as free coverage where they bind exactly once, marked
   "have it", and left off the order sheet. See "Sequencing" below.
+- **Is my construct right?** The traces come back and Ori gives a *verdict* — confirmed, differs,
+  not fully read, or nothing placed — with everything it rests on underneath: each read placed and
+  trimmed by its own quality scores, coverage on each strand, every difference named for what it
+  does to the protein, and the peaks behind any call on a click. This is the edge over SnapGene,
+  which shows an alignment and leaves the judgement to you. See "Is my construct right?" below.
+- **Which colony should I pick?** Drop in a whole plate's traces at once and Ori groups them by
+  file name, judges each colony, and names the one to grow — or says none of them, which is a
+  real answer. A half-read colony that reaches the top is told it is there by default, because a
+  careless ranking picks the colony nobody sequenced. Clicking a colony opens its own evidence.
+  See "Which colony should I pick?" below.
+- **Is this the same construct?** A sequence from a vendor, a collaborator or a folder nobody
+  remembers, against the molecule on screen — and the answer a diff cannot give: *the same
+  molecule, written from a different start point*, or read on the other strand. A circular plasmid
+  has no first base, so a tool that reports three thousand differences over it has answered a
+  question nobody asked. See "Is this the same construct?" below.
+- **Then what is it?** When a construct is not what its label says, it is usually something else
+  on the same bench — so Ori names which one out of the library, from a sequence or from the
+  traces. Only ever what it would stand behind: a ranked list with a wrong answer at the top of it
+  is worse than no list. See "Then what is it?" below.
+- **Records to keep**: the sequencing verdict and any comparison each download as a plain-text
+  record for a batch file — naming the exact sequences by fingerprint rather than by name, listing
+  every unread stretch by position, carrying the standard it judged by, and admitting what it is
+  not (not signed; and a comparison is not a check of anything physical). A check also lands on
+  the construct's own timeline, and the library ticks what passed. See "The record" and "A
+  comparison somebody can file" below.
 - **Map image export**: SVG (vector, for a figure) or PNG at 2x (for a slide), from the group in
   the map's bottom corner. Always the whole map, whatever the current zoom. **Plain** leaves out
   the selection and any Find marks. See "Exporting the map" below.
@@ -231,9 +256,14 @@ roughly in the order it decides a trial:
   evidence* rather than an alignment to squint at, which is the thing Ori can say and SnapGene
   cannot. **Comparing two sequences is done too** (2026-11-19, `compare.rs`), and in the same
   shape: a verdict, not an alignment — "the same molecule, written from a different start point"
-  is an answer SnapGene's picture makes you work out for yourself. What is still missing against
-  SnapGene's own list is Sanger assembly into contigs, which was a means to the question Ori now
-  answers directly.
+  is an answer SnapGene's picture makes you work out for yourself. Since then it has gone past
+  SnapGene's list rather than catching up with it: a mixed-up tube is **named out of the library**
+  from either a sequence or its traces, a comparison **downloads as a record** that can be
+  attached to a batch file, and a whole **plate of colonies** is judged at once with the one to
+  pick named (2026-11-20, `colonies.rs`). That last one is the shape the work really has, and no
+  tool on the market does it: they all verify one colony at a time and leave the decision — which
+  is the whole job — on the bench. What is still missing against SnapGene's own list is Sanger
+  assembly into contigs, which was a means to the question Ori now answers directly.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
   to do with the product, and deals close on it. **This is the next thing worth doing**, and
   resisting the urge to build another feature instead is the whole discipline here.
