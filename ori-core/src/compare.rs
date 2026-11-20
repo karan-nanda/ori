@@ -186,6 +186,11 @@ pub struct Comparison {
     pub sense: Sense,
     /// Where the other sequence starts, as a position on this one.
     pub offset: usize,
+    /// Where in the other sequence's *own file* Ori began reading, after any
+    /// flip. Kept so a position in the answer can be turned back into a
+    /// position somebody can find in the file they were sent — see
+    /// [`Comparison::in_file`].
+    pub other_start: usize,
     pub differences: Vec<Difference>,
     /// Bases of this molecule found in the other one.
     pub shared: usize,
@@ -200,6 +205,26 @@ impl Comparison {
             return 0.0;
         }
         self.shared as f64 / self.len as f64
+    }
+
+    /// Turn a position in the other sequence *as Ori read it* back into a
+    /// position in the file as its owner has it, 0-based.
+    ///
+    /// Ori may have reversed that file and started reading it part-way
+    /// through, so `other_at` is a position in Ori's frame, not theirs. The
+    /// difference only matters once — when somebody opens the file they were
+    /// sent and goes looking for base 1,901 — and that is the moment the
+    /// whole answer is being checked, so it has to be right.
+    pub fn in_file(&self, other_at: usize) -> usize {
+        if self.other_len == 0 {
+            return 0;
+        }
+        let m = self.other_len;
+        let at = (other_at + self.other_start) % m;
+        match self.sense {
+            Sense::Given => at,
+            Sense::Flipped => m - 1 - at,
+        }
     }
 
     /// Differences that change a protein, worst first. The list a person
@@ -386,6 +411,7 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
         relation: Relation::Unrelated,
         sense: Sense::Given,
         offset: 0,
+        other_start: 0,
         differences: Vec::new(),
         shared: 0,
         len: n,
@@ -411,11 +437,11 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
     // Written from where this molecule starts, so positions mean the same
     // thing on both sides. A rotation is only meaningful for a circle; on a
     // linear molecule the ends are real and shifting them would be a lie.
-    let (aligned, rotation) = if p.circular && offset != 0 && m > 0 {
+    let (aligned, rotation, other_start) = if p.circular && offset != 0 && m > 0 {
         let start = (m - offset % m) % m;
-        (rotate(&seq, start), offset % n)
+        (rotate(&seq, start), offset % n, start)
     } else {
-        (seq, 0)
+        (seq, 0, 0)
     };
 
     if aligned == mine {
@@ -428,6 +454,7 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
             relation,
             sense,
             offset: rotation,
+            other_start,
             differences: Vec::new(),
             shared: n,
             len: n,
@@ -437,7 +464,7 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
 
     let (regions, shared) = walk(&mine, &aligned);
     if (shared as f64) < SAME_ENOUGH * n.min(m) as f64 {
-        return Comparison { sense, offset: rotation, shared, ..empty };
+        return Comparison { sense, offset: rotation, other_start, shared, ..empty };
     }
 
     let differences = regions
@@ -457,6 +484,7 @@ pub fn compare(p: &Plasmid, other: &[u8]) -> Comparison {
         },
         sense,
         offset: rotation,
+        other_start,
         differences,
         shared,
         len: n,
@@ -1141,5 +1169,39 @@ mod tests {
         let ats: Vec<usize> = c.differences.iter().map(|d| d.at).collect();
         assert!(ats.windows(2).all(|w| w[0] <= w[1]), "{ats:?}");
         assert_eq!(c.lines().len(), 3);
+    }
+
+    /// A position nobody can find is a number on a screen. Ori may have
+    /// turned the other file round and started reading it part-way through,
+    /// so the position it reports for *that* file has to be a position in
+    /// the file as its owner has it — the moment somebody opens the vendor's
+    /// file to look is the moment the whole answer is being checked.
+    #[test]
+    fn a_position_in_the_other_sequence_points_into_their_own_file() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        for flip in [false, true] {
+            // The file as a vendor hands it back: started elsewhere, and
+            // sometimes written on the other strand.
+            let mut theirs = rotate(&p.seq, 1200);
+            if flip {
+                theirs = dna::revcomp(&theirs);
+            }
+            let spot = 2000;
+            theirs[spot] = if theirs[spot] == b'A' { b'C' } else { b'A' };
+            let c = compare(&p, &theirs);
+            assert_eq!(c.differences.len(), 1, "{:?}", c.lines());
+            let d = &c.differences[0];
+            assert_eq!(c.in_file(d.other_at), spot, "flipped: {flip}");
+            // And the base really is the one we changed, which is the claim
+            // the position is making.
+            assert_eq!(
+                theirs[c.in_file(d.other_at)],
+                match d.change {
+                    Change::Substitution { found, .. } if !flip => found,
+                    Change::Substitution { found, .. } => dna::revcomp(&[found])[0],
+                    _ => panic!("{:?}", d.change),
+                }
+            );
+        }
     }
 }

@@ -275,13 +275,245 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 /// What to call the file. Named after the construct, so a folder of these
 /// sorts into something a person can read.
 pub fn file_name(p: &Plasmid) -> String {
-    let stem: String = p
-        .name
+    format!("{}-sequencing-record.txt", stem_of(&p.name))
+}
+
+/// What to call a comparison record: both names, because a folder of these
+/// is only readable if each file says what it compared with what.
+pub fn comparison_file_name(p: &Plasmid, theirs: &str) -> String {
+    format!("{}-vs-{}-comparison.txt", stem_of(&p.name), stem_of(theirs))
+}
+
+fn stem_of(name: &str) -> String {
+    let stem: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     let stem = stem.trim_matches('_');
-    format!("{}-sequencing-record.txt", if stem.is_empty() { "construct" } else { stem })
+    if stem.is_empty() { "construct".to_string() } else { stem.to_string() }
+}
+
+// ---------------------------------------------------------------------------
+// The comparison record
+// ---------------------------------------------------------------------------
+
+/// Write the record for a comparison of two sequences.
+///
+/// The same reasoning as the sequencing record, and one thing it has to be
+/// even more careful about. A comparison's verdict is frequently the *good*
+/// news — "the same molecule" — and good news is what gets filed, forwarded
+/// and relied on. So this record is built to survive being read by somebody
+/// who was not there:
+///
+/// - **Both sequences are fingerprinted**, not just named. "pCMV-GFP is the
+///   same molecule as pCMV-GFP" is a sentence about two files, and six months
+///   later only the fingerprints say which two.
+/// - **The rotation and the strand are stated as conventions, not findings.**
+///   A circle has no first base; a reader who does not know that Ori turned
+///   one sequence round before comparing cannot judge the rest.
+/// - **It says what a comparison is not.** Two files agreeing says nothing
+///   about what is in the tube. That sentence is in every record rather than
+///   in a manual, because this is the record most likely to be attached to
+///   something that matters.
+pub fn comparison(
+    p: &Plasmid,
+    theirs_name: &str,
+    theirs: &[u8],
+    c: &crate::compare::Comparison,
+    when: &str,
+    who: &str,
+) -> String {
+    use crate::compare::{Relation, Sense};
+
+    let mut s = String::new();
+    let mine_name = blank_as(&p.name, "(the molecule on screen)").to_string();
+    let theirs_name = blank_as(theirs_name, "(the sequence added)").to_string();
+
+    s.push_str("ORI COMPARISON RECORD\n");
+    s.push_str(&"=".repeat(WIDTH));
+    s.push_str("\n\n");
+
+    // ---- what was compared ------------------------------------------------
+    // Fingerprints first-class, because the names are the part that lies.
+    row(&mut s, "On screen", &mine_name);
+    row(
+        &mut s,
+        "",
+        &format!(
+            "{} bp, {}, sequence fingerprint {:08x}",
+            c.len,
+            if p.circular { "circular" } else { "linear" },
+            dna::fingerprint(&dna::clean(&p.seq))
+        ),
+    );
+    row(&mut s, "Compared with", &theirs_name);
+    row(
+        &mut s,
+        "",
+        &format!("{} bp as given, sequence fingerprint {:08x}", c.other_len, dna::fingerprint(&dna::clean(theirs))),
+    );
+    row(
+        &mut s,
+        "Compared",
+        &format!("{} by {}", blank_as(when, "(no date given)"), blank_as(who, "(unnamed)")),
+    );
+    s.push('\n');
+
+    // ---- the verdict ------------------------------------------------------
+    let word = match c.relation {
+        Relation::Identical => "THE SAME MOLECULE",
+        Relation::SameRotated { .. } => "THE SAME MOLECULE, WRITTEN FROM A DIFFERENT START",
+        Relation::SameFlipped { .. } => "THE SAME MOLECULE, READ ON THE OTHER STRAND",
+        Relation::Differs => "A VERSION OF IT",
+        Relation::Related => "RELATED, NOT A VERSION OF IT",
+        Relation::Unrelated => "NOT COMPARABLE",
+    };
+    row(&mut s, "VERDICT", word);
+    for line in wrap(&c.summary(&mine_name, &theirs_name), WIDTH - 16) {
+        row(&mut s, "", &line);
+    }
+    s.push('\n');
+
+    // ---- how they were laid against each other ----------------------------
+    heading(&mut s, "HOW THEY WERE LINED UP");
+    s.push_str(&format!(
+        "  {:<24}{}\n",
+        "Strand",
+        match c.sense {
+            Sense::Given => "as given",
+            Sense::Flipped => "reverse complement of the file",
+        }
+    ));
+    s.push_str(&format!(
+        "  {:<24}{}\n",
+        "Start point",
+        if c.offset == 0 {
+            format!("the same base as {mine_name}")
+        } else {
+            format!("{} bases round from where {mine_name} starts", c.offset)
+        }
+    ));
+    // Never rounded up to a round number it has not reached: 4,360 of 4,361
+    // bases placed is not 100%, and a printout that says it is, is how one
+    // unexamined base gets signed off.
+    let pct = |a: usize, b: usize| {
+        let exact = a as f64 * 100.0 / b.max(1) as f64;
+        let shown = exact.round() as usize;
+        if shown == 100 && a < b {
+            "99.9".to_string()
+        } else if shown == 0 && a > 0 {
+            "0.1".to_string()
+        } else {
+            shown.to_string()
+        }
+    };
+    s.push_str(&format!(
+        "  {:<24}{} / {} bp  ({}%)\n",
+        "Placed, on screen",
+        c.shared,
+        c.len,
+        pct(c.shared, c.len)
+    ));
+    s.push_str(&format!(
+        "  {:<24}{} / {} bp  ({}%)\n",
+        "Placed, in the file",
+        c.shared.min(c.other_len),
+        c.other_len,
+        pct(c.shared.min(c.other_len), c.other_len)
+    ));
+    s.push('\n');
+
+    // ---- differences ------------------------------------------------------
+    let breaking = c.breaking().len();
+    heading(&mut s, &format!("DIFFERENCES ({})", c.differences.len()));
+    if c.relation == Relation::Unrelated {
+        s.push_str("  None listed. Too little of the two sequences could be placed against\n");
+        s.push_str("  each other for a list of differences to mean anything.\n");
+    } else if c.differences.is_empty() {
+        s.push_str("  None. The two sequences are the same molecule.\n");
+    } else {
+        s.push_str(&format!(
+            "  {:<10} {:<10} {:<22} {}\n",
+            "on screen", "in file", "change", "effect"
+        ));
+        for d in &c.differences {
+            write_comparison_difference(&mut s, d, c.in_file(d.other_at));
+        }
+        s.push_str(&format!(
+            "\n  {} of {} change a protein.\n",
+            breaking,
+            c.differences.len()
+        ));
+    }
+    s.push('\n');
+
+    // ---- the standard used ------------------------------------------------
+    heading(&mut s, "HOW THIS WAS DECIDED");
+    for line in COMPARISON_STANDARD {
+        if !line.is_empty() {
+            s.push_str("  ");
+            s.push_str(line);
+        }
+        s.push('\n');
+    }
+    s.push_str(&format!(
+        "  A stretch longer than {} bases replaced by another is recorded as one\n\
+         \x20 block rather than spelled out base by base.\n",
+        crate::compare::MAX_SPELL
+    ));
+    s.push('\n');
+    s.push_str(&"=".repeat(WIDTH));
+    s.push('\n');
+
+    let mut out: String = s.lines().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n");
+    out.push('\n');
+    out
+}
+
+/// The sentences every comparison record carries. The first of them is the
+/// one this whole file exists to make unmissable.
+const COMPARISON_STANDARD: &[&str] = &[
+    "This is a comparison of two sequences, not a check of anything physical.",
+    "It says the two files agree. It does not say the tube on the bench holds",
+    "either of them — only sequencing the DNA itself can say that.",
+    "",
+    "A circular molecule has no first base, and a sequence can be written on",
+    "either strand. Ori settles both before comparing, and records above what",
+    "it had to do. Neither is reported as a difference, because neither is one.",
+    "",
+    "Positions are on the molecule on screen, counting from 1. Where the other",
+    "sequence had to be turned round, its own positions are given beside them.",
+    "",
+];
+
+fn write_comparison_difference(s: &mut String, d: &crate::compare::Difference, in_file: usize) {
+    use crate::compare::Change;
+    let what = match &d.change {
+        Change::Substitution { expected, found } => {
+            format!("{} -> {}", *expected as char, *found as char)
+        }
+        Change::Missing { bases } => format!("missing {}", short(bases)),
+        Change::Extra { bases } => format!("extra {}", short(bases)),
+        Change::Replaced { lost, gained } => format!("{lost} bases -> {gained}"),
+    };
+    s.push_str(&format!(
+        "  {:<10} {:<10} {:<22} {}\n",
+        d.at + 1,
+        in_file + 1,
+        clip(&what, 22),
+        effect_line(&d.effect)
+    ));
+}
+
+/// Enough bases to recognise, not so many that the column stops lining up.
+/// A record whose columns drift is a record nobody reads twice.
+fn short(bases: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bases);
+    if s.chars().count() <= 12 {
+        s.to_string()
+    } else {
+        format!("{} bases", s.chars().count())
+    }
 }
 
 #[cfg(test)]
@@ -513,5 +745,144 @@ mod tests {
         let text = report(&p, &[], &v, "   ", "");
         assert!(text.contains("(no date given)"), "{text}");
         assert!(text.contains("(unnamed)"), "{text}");
+    }
+
+    // -- the comparison record ---------------------------------------------
+
+    fn rotated(p: &Plasmid, by: usize) -> Vec<u8> {
+        let mut v = p.seq[by..].to_vec();
+        v.extend_from_slice(&p.seq[..by]);
+        v
+    }
+
+    fn comparison_for(p: &Plasmid, theirs_name: &str, theirs: &[u8]) -> String {
+        let c = crate::compare::compare(p, theirs);
+        comparison(p, theirs_name, theirs, &c, "2026-11-19 14:02", "K. Nanda")
+    }
+
+    /// The whole reason a comparison can be filed rather than screenshotted:
+    /// both sides are named by what they *are*, not by what they were called.
+    /// "pCMV-GFP is the same molecule as pCMV-GFP" is a sentence about two
+    /// files, and six months later only the fingerprints say which two.
+    #[test]
+    fn the_comparison_record_fingerprints_both_sequences() {
+        let p = pbr322();
+        let text = comparison_for(&p, "from-vendor", &rotated(&p, 1200));
+        let prints: Vec<&str> = text.match_indices("fingerprint").map(|(i, _)| &text[i + 12..i + 20]).collect();
+        assert_eq!(prints.len(), 2, "both sides fingerprinted:\n{text}");
+        // The same molecule written from a different start is the same
+        // molecule, and its fingerprint says so — or the record would claim
+        // more than it knows.
+        let mut edited = p.clone();
+        edited.seq[400] = if edited.seq[400] == b'A' { b'C' } else { b'A' };
+        let other = comparison_for(&p, "clone-3", &edited.seq);
+        let changed: Vec<&str> =
+            other.match_indices("fingerprint").map(|(i, _)| &other[i + 12..i + 20]).collect();
+        assert_eq!(changed[0], prints[0], "the construct did not change");
+        assert_ne!(changed[1], changed[0], "one base changed is a different sequence");
+    }
+
+    /// The reason the feature exists at all. A record that listed three
+    /// thousand differences because a vendor started the file elsewhere
+    /// would be worse than no record: somebody would act on it.
+    #[test]
+    fn a_rotation_is_recorded_as_a_convention_not_as_differences() {
+        let p = pbr322();
+        let text = comparison_for(&p, "from-vendor", &rotated(&p, 1200));
+        assert!(text.contains("VERDICT        THE SAME MOLECULE"), "{text}");
+        assert!(text.contains("DIFFERENCES (0)"), "{text}");
+        assert!(text.contains("1200 bases round"), "{text}");
+        assert!(text.contains("neither is one"), "the record explains itself:\n{text}");
+    }
+
+    /// Read on the other strand, which is the same molecule and a different
+    /// file. A reader who does not know Ori turned it round cannot weigh
+    /// anything else in the record.
+    #[test]
+    fn the_strand_it_had_to_read_is_in_the_record() {
+        let p = pbr322();
+        let text = comparison_for(&p, "other-way-round", &crate::dna::revcomp(&p.seq));
+        assert!(text.contains("reverse complement of the file"), "{text}");
+        assert!(text.contains("THE SAME MOLECULE"), "{text}");
+    }
+
+    /// Every difference on the screen reaches the file, with the same
+    /// consequence named. A record that summarised would be a second,
+    /// quieter verdict.
+    #[test]
+    fn every_difference_reaches_the_record_with_its_effect() {
+        let p = pbr322();
+        let mut edited = p.seq.clone();
+        for at in [400usize, 1500, 3400] {
+            edited[at] = if edited[at] == b'A' { b'C' } else { b'A' };
+        }
+        let c = crate::compare::compare(&p, &edited);
+        let text = comparison(&p, "clone-3", &edited, &c, "2026-11-19", "sam");
+        assert_eq!(c.differences.len(), 3, "{:?}", c.differences);
+        assert!(text.contains("DIFFERENCES (3)"), "{text}");
+        for d in &c.differences {
+            let at = (d.at + 1).to_string();
+            assert!(
+                text.lines().any(|l| l.trim_start().starts_with(&at)),
+                "base {at} is missing from:\n{text}"
+            );
+        }
+        assert!(text.contains("change a protein"), "{text}");
+    }
+
+    /// The sentence this record exists to make unmissable. A comparison is
+    /// the good news that gets filed and forwarded, and two files agreeing
+    /// says nothing whatever about what is in the freezer.
+    #[test]
+    fn the_record_refuses_to_be_read_as_a_check_of_the_dna() {
+        let p = pbr322();
+        let text = comparison_for(&p, "from-vendor", &rotated(&p, 1200));
+        assert!(text.contains("not a check of anything physical"), "{text}");
+        assert!(text.contains("only sequencing the DNA itself can say that"), "{text}");
+    }
+
+    /// Too little in common is a verdict, not an invitation to list
+    /// coincidences. A list there would read as though Ori had understood
+    /// something.
+    #[test]
+    fn two_strangers_get_a_verdict_and_no_list() {
+        let p = pbr322();
+        let odd: Vec<u8> = (0..4000u64)
+            .map(|i| {
+                let mut x = i.wrapping_mul(0x9E3779B97F4A7C15);
+                x ^= x >> 29;
+                b"ACGT"[(x % 4) as usize]
+            })
+            .collect();
+        let text = comparison_for(&p, "something-else", &odd);
+        assert!(text.contains("NOT COMPARABLE"), "{text}");
+        assert!(text.contains("DIFFERENCES (0)"), "{text}");
+        assert!(text.contains("could be placed against"), "{text}");
+    }
+
+    /// Two records of the same comparison are the same bytes, with no
+    /// trailing spaces anywhere. A record that cannot be diffed against last
+    /// month's is hard to trust.
+    #[test]
+    fn the_same_comparison_writes_the_same_bytes() {
+        let p = pbr322();
+        let theirs = rotated(&p, 900);
+        let a = comparison_for(&p, "from-vendor", &theirs);
+        let b = comparison_for(&p, "from-vendor", &theirs);
+        assert_eq!(a, b);
+        assert!(a.lines().all(|l| l == l.trim_end()), "trailing space in:\n{a}");
+        assert!(a.ends_with('\n'));
+    }
+
+    /// A folder of these is only readable if each file says what it compared
+    /// with what.
+    #[test]
+    fn the_comparison_file_is_named_after_both() {
+        let p = pbr322();
+        assert_eq!(
+            comparison_file_name(&p, "tube 7/vendor"),
+            "SYNPBR322-vs-tube_7_vendor-comparison.txt"
+        );
+        assert_eq!(comparison_file_name(&p, ""), "SYNPBR322-vs-construct-comparison.txt");
     }
 }

@@ -105,6 +105,7 @@ pub fn CompareView() -> Element {
 
         if let Some(c) = comparison {
             Answer { c: c.clone(), mine: p.name.clone(), theirs: held.name.clone() }
+            SaveComparison { c: c.clone(), theirs: held.name.clone(), seq: held.seq.clone() }
             if !c.relation.is_same_molecule() {
                 WhatIsIt { seq: held.seq.clone(), theirs: held.name.clone(), mine: p.name.clone() }
             }
@@ -181,6 +182,49 @@ fn WhatIsIt(seq: Vec<u8>, theirs: String, mine: String) -> Element {
                 p { class: "warn",
                     "{theirs} is {found[0].name}, not {mine}."
                 }
+            }
+        }
+    }
+}
+
+/// The comparison as a file to keep.
+///
+/// Beside the sequencing record and for the same reason: a verdict on a
+/// screen settles an argument today, and a team that has to show somebody
+/// needs it in something they can attach. This one has a trap of its own,
+/// though. A comparison's verdict is usually the *good* news — "the same
+/// molecule" — and good news is what gets filed, forwarded and relied on.
+/// So the record fingerprints both sequences rather than trusting their
+/// names, and says in as many words that two files agreeing is not a
+/// statement about what is in the tube.
+#[component]
+fn SaveComparison(c: Comparison, theirs: String, seq: Vec<u8>) -> Element {
+    let ori = use_ori();
+    rsx! {
+        div { class: "record-save",
+            button {
+                class: "ghost",
+                title: "A plain-text record of this comparison: both sequences by fingerprint, how they were lined up, and what differs",
+                onclick: move |_| {
+                    let (c, theirs, seq) = (c.clone(), theirs.clone(), seq.clone());
+                    spawn(async move {
+                        let Some(p) = ori.plasmid.peek().clone() else { return };
+                        let when = document::eval(
+                                "return new Date().toISOString().replace('T', ' ').slice(0, 16)",
+                            )
+                            .join::<String>()
+                            .await
+                            .unwrap_or_default();
+                        let who = ori.author.peek().clone();
+                        let text = ori_core::record::comparison(&p, &theirs, &seq, &c, &when, &who);
+                        let name = ori_core::record::comparison_file_name(&p, &theirs);
+                        ori.offer(name, crate::save::Payload::Text(text), String::new(), |_| {});
+                    });
+                },
+                "{crate::save::VERB} this comparison…"
+            }
+            span { class: "muted small-text",
+                "Plain text: both sequences by fingerprint, how they were lined up, and what differs."
             }
         }
     }

@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 310 pass
+- `cargo test -p ori-core`: 319 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -387,6 +387,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive49.py` | **a comparison somebody can file**: the record downloaded and read — both fingerprints, the rotation and strand recorded as conventions, the changed base in the vendor's own numbering |
 | `drive48.py` | **then what did I sequence?**: traces off the wrong tube, traced to the right construct |
 | `drive47.py` | **then what is it?**: a mixed-up tube named out of the library |
 | `drive46.py` | **is this the same construct?**: rotated, flipped, one base changed, and unrelated |
@@ -1911,6 +1912,37 @@ common resistance gene won on being early and the whole rest of the molecule was
 against the wrong frame. Earliest now only chooses among diagonals carrying **at least half the
 best support** — which both halves of a deleted molecule comfortably do, and a lone shared gene
 does not.
+
+### A comparison somebody can file (`record::comparison`, `9999999`)
+
+A verdict on a screen settles an argument today; the file is what a team shows somebody else. The
+comparison record is built like the sequencing record and has one trap the sequencing record does
+not: **its verdict is usually the good news.** "The same molecule" is what gets filed, forwarded
+and relied on, which makes it the record most likely to be read by somebody who was not there.
+
+So three things are in every one of them:
+
+- **Both sequences are fingerprinted, not merely named.** "pBR322 is the same molecule as pBR322"
+  is a sentence about two files, and six months later only the fingerprints say which two. Two
+  files with the same name is the normal case, not the odd one.
+- **The rotation and the strand are recorded as what Ori had to do**, under their own heading, so
+  a reader who does not know a circle has no first base can still weigh the rest.
+- **It says what a comparison is not.** Two files agreeing says nothing about what is in the tube;
+  only sequencing the DNA itself can say that. That sentence is in the record rather than in a
+  manual.
+
+Two things only showed up by printing a record and reading it, which is the whole argument for
+rendering the artifact rather than checking the markup:
+
+- **4,360 of 4,361 bases placed was being printed as 100%** — exactly the rounding the sequencing
+  record was written to refuse. It now prints `99.9%` rather than a round number it has not
+  reached, because one unexamined base is how a wrong plasmid gets signed off.
+- **The position given for the other sequence was a position in Ori's reading frame, not in the
+  file somebody would open.** Ori may have reversed that file and started part-way through, so
+  base 1,901 in the answer was base 2,001 in the vendor's own file. `Comparison::in_file` maps it
+  back, and `Comparison` now carries `other_start` to make that possible. It matters exactly once
+  — when somebody opens the file they were sent and goes looking — and that is the moment the
+  whole answer is being checked.
 
 **Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
 since verifying against the design answers the question assembly was a means to.
