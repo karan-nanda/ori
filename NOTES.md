@@ -185,7 +185,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 319 pass
+- `cargo test -p ori-core`: 326 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - The browser tests in `tools/e2e/` all pass with no console errors.
 
@@ -387,6 +387,7 @@ unchanged on the new browser, the protein model included.
 | `drive23.py` | the library: adding, the name rules, surviving a reload, import/export, and that the table fits the pane |
 | `drive24.py` | version history: the clock and the name on a revision, the described edit, surviving a reload, restoring a removal, and the file Biopython reads |
 | `drive25.py` | two people: two browser contexts, two libraries, one file between them — new work, a later edit winning, a deletion travelling and staying gone, and both machines ending up with the same bytes |
+| `drive50.py` | **which colony do I pick?**: a plate of four dropped in at once — the right one named, the broken one called broken, one colony's own evidence on a click, and the way back to a pooled check |
 | `drive49.py` | **a comparison somebody can file**: the record downloaded and read — both fingerprints, the rotation and strand recorded as conventions, the changed base in the vendor's own numbering |
 | `drive48.py` | **then what did I sequence?**: traces off the wrong tube, traced to the right construct |
 | `drive47.py` | **then what is it?**: a mixed-up tube named out of the library |
@@ -1943,6 +1944,43 @@ rendering the artifact rather than checking the markup:
   back, and `Comparison` now carries `other_start` to make that possible. It matters exactly once
   — when somebody opens the file they were sent and goes looking — and that is the moment the
   whole answer is being checked.
+
+### Which colony should I pick? (`colonies.rs`, `COMMITHASH`)
+
+The plate is the shape the work really has. Nobody sequences *a* construct: they pick eight
+colonies, miniprep them, send two reads each, and on Monday they have sixteen trace files and a
+decision. Every tool on the market verifies one of those colonies beautifully, one at a time, and
+leaves the decision — which is the whole job — on the bench.
+
+The module is `verify` run once per colony. Everything it adds is in the two places this is easy
+to get wrong.
+
+**Ranking colonies is a judgement, and a careless one picks the colony nobody sequenced.** A
+colony with one read covering a fifth of the plasmid has nothing wrong with it because there is
+almost nothing there to be wrong. The order is stated in the code and held by a test:
+confirmed, then silent changes only, then clean-so-far, then broken, then not-this-construct —
+and a colony read right through with a silent change outranks a half-read clean one deliberately,
+because its protein is the designed protein and its sequence is known. A half-read colony that
+reaches the top is told it is there by default: *"an unread stretch is not agreement."*
+
+**"None of them" is a real answer.** When every colony is broken the top of the ranked list is
+still a bad clone, and a tool that quietly presents it as the pick has sent somebody to grow the
+wrong thing for a week. `advice` names a colony only when there is one worth naming.
+
+Grouping is by file name — everything before the last underscore or dash — which fits `A1_T7.ab1`,
+`colony3-M13R.ab1` and `clone_7_seqF.ab1`, and will not fit every bench. So the rule is **printed
+beside the answer**, and there is a button to pool the reads and check them as one tube. The one
+thing worse than grouping wrongly is grouping wrongly where nobody can see it.
+
+In the app it is not a new view: it appears in Verify when the names say there is more than one
+colony, *instead of* the pooled verdict, because sixteen files off eight colonies pooled into one
+verdict is not a cautious answer but a meaningless one. Clicking a colony opens the ordinary
+evidence screen for that colony's reads alone, chromatograms and all.
+
+A fixture caught something worth keeping: **base 300 of pBR322 is a wobble position.** The first
+version of the "every colony is broken" test changed bases 100, 200 and 300 and assumed all three
+broke a protein; one of them was silent, and the test failed for the right reason. The fixtures
+now *ask* for a breaking or a silent change rather than assuming one.
 
 **Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
 since verifying against the design answers the question assembly was a means to.

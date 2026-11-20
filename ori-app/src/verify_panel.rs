@@ -12,6 +12,7 @@
 
 use dioxus::prelude::*;
 use ori_core::ab1;
+use ori_core::colonies;
 use ori_core::plasmid::Strand;
 use ori_core::record;
 use ori_core::verify::{self, Difference, Effect, Outcome, Read, Verdict, Whose};
@@ -32,6 +33,24 @@ pub struct Reads {
     pub refused: Vec<(String, String)>,
 }
 
+impl Reads {
+    /// The same pile, narrowed to one colony's reads — traces and all, so
+    /// looking at one colony shows its chromatograms and not the plate's.
+    fn only(&self, keep: &[Read]) -> Reads {
+        let names: Vec<&str> = keep.iter().map(|r| r.name.as_str()).collect();
+        Reads {
+            reads: keep.to_vec(),
+            traces: self
+                .traces
+                .iter()
+                .filter(|(n, _)| names.contains(&n.as_str()))
+                .cloned()
+                .collect(),
+            refused: Vec::new(),
+        }
+    }
+}
+
 #[component]
 pub fn VerifyView() -> Element {
     let ori = use_ori();
@@ -45,7 +64,31 @@ pub fn VerifyView() -> Element {
     });
 
     let held = reads.read().clone();
-    let verdict = (!held.reads.is_empty()).then(|| verify::verify(&p, &held.reads));
+    // A plate, not a tube. Sixteen files off eight colonies pooled into one
+    // verdict is not a cautious answer, it is a meaningless one: the reads
+    // disagree with each other, and the disagreement is the point. So when
+    // the names say there is more than one colony here, that is the question
+    // Ori answers — and it says which rule it grouped them by, with a way
+    // back for a bench whose naming defeats it.
+    let plate = colonies::group(&held.reads);
+    let many = plate.len() > 1;
+    let mut looking = use_signal(|| None::<String>);
+    let mut together = use_signal(|| false);
+    use_effect(move || {
+        reads.read();
+        looking.set(None);
+        together.set(false);
+    });
+
+    let focus: Option<Reads> = if !many || together() {
+        (!held.reads.is_empty()).then(|| held.clone())
+    } else {
+        looking()
+            .and_then(|name| plate.iter().find(|c| c.name == name).cloned())
+            .map(|c| held.only(&c.reads))
+    };
+    let verdict = focus.as_ref().map(|f| verify::verify(&p, &f.reads));
+    let shown = focus.unwrap_or_default();
 
     rsx! {
         h3 { "Check it against its sequencing" }
@@ -98,18 +141,108 @@ pub fn VerifyView() -> Element {
             p { class: "warn small-text", "{name}: {why}" }
         }
 
+        if many && !together() {
+            if let Some(name) = looking() {
+                button {
+                    class: "linklike",
+                    onclick: move |_| looking.set(None),
+                    "\u{2190} all {plate.len()} colonies"
+                }
+                h4 { "{name}" }
+            } else {
+                Plate { picks: colonies::pick(&p, &plate), looking, together }
+            }
+        }
+
         if let Some(v) = verdict {
             VerdictBlock {
                 verdict: v.clone(),
                 name: p.name.clone(),
                 len: p.len(),
-                held: held.clone(),
+                held: shown.clone(),
             }
             if v.outcome != Outcome::Confirmed {
-                WhoseReads { reads: held.reads.clone(), mine: p.name.clone() }
+                WhoseReads { reads: shown.reads.clone(), mine: p.name.clone() }
             }
-            SaveRecord { verdict: v.clone(), reads: held.reads.clone() }
+            SaveRecord { verdict: v.clone(), reads: shown.reads.clone() }
             RecordInHistory { verdict: v }
+        }
+    }
+}
+
+/// The plate: every colony judged, best first, and one sentence above them
+/// saying which to pick.
+///
+/// The sentence is the feature. A ranked list on its own quietly invites
+/// somebody to take the top row, and the top row of a list of bad clones is
+/// a bad clone — so [`colonies::advice`] names a colony only when there is
+/// one worth naming, and says "none of these" when there is not.
+#[component]
+fn Plate(picks: Vec<colonies::Pick>, looking: Signal<Option<String>>, together: Signal<bool>) -> Element {
+    let best = picks.first().cloned();
+    let class = match best.as_ref().map(|b| b.grade) {
+        Some(g) if g.is_usable() => "ok",
+        Some(colonies::Grade::CleanSoFar { .. }) | None => "unsure",
+        _ => "bad",
+    };
+    rsx! {
+        div { class: "verdict {class}", "{picks.len()} colonies" }
+        p { "{colonies::advice(&picks)}" }
+        table { class: "list",
+            thead {
+                tr {
+                    th { "Colony" }
+                    th { class: "num", "Traces" }
+                    th { "What Ori found" }
+                }
+            }
+            tbody {
+                for pick in picks.iter() {
+                    PlateRow { pick: pick.clone(), looking }
+                }
+            }
+        }
+        p { class: "muted small-text",
+            "Grouped by file name: everything before the last underscore or dash is taken as the colony. "
+            "Ori shows the grouping rather than applying it quietly, because a bench whose files are named "
+            "differently needs to be able to see that it guessed wrong."
+        }
+        div { class: "record-save",
+            button {
+                class: "ghost",
+                title: "Place every read on the construct as though they all came from one tube",
+                onclick: move |_| together.set(true),
+                "These are all one tube — check them together"
+            }
+        }
+    }
+}
+
+#[component]
+fn PlateRow(pick: colonies::Pick, looking: Signal<Option<String>>) -> Element {
+    let name = pick.colony.clone();
+    let (word, class) = match pick.grade {
+        colonies::Grade::Confirmed => ("confirmed", "checkmark ok"),
+        colonies::Grade::SilentOnly { .. } => ("usable", "checkmark ok"),
+        colonies::Grade::CleanSoFar { .. } => ("not confirmed", "muted"),
+        colonies::Grade::Broken { .. } => ("broken", "warn"),
+        colonies::Grade::NotThisConstruct => ("not this construct", "warn"),
+    };
+    rsx! {
+        tr {
+            td { class: "name",
+                button {
+                    class: "linklike",
+                    title: "Look at this colony's reads, coverage and differences",
+                    onclick: move |_| looking.set(Some(name.clone())),
+                    "{pick.colony}"
+                }
+            }
+            td { class: "num", "{pick.reads}" }
+            td {
+                span { class: "{class}", "{word}" }
+                " · {pick.why()}"
+            }
         }
     }
 }
