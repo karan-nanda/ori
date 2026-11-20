@@ -58,6 +58,7 @@ fn export_stem(ori: &Ori) -> String {
 /// - The map's background is a CSS `background`, which SVG doesn't paint, so
 ///   an exported file would be transparent and its dark ink would vanish on a
 ///   dark background. A rect of that same colour goes in behind everything.
+///
 /// `plain` drops everything that is *state* rather than the molecule: the
 /// selection wedge, the Find marks, and the highlight emphasis. Those are
 /// generated CSS on `data-key`, so stripping the keys before measuring is what
@@ -605,7 +606,12 @@ impl Geometry {
             }
             Frame::Linear => {
                 let (top, bottom) = (self.fwd_edge, self.rev_edge);
+                // Not `clamp`: the upper bound is computed and can come out
+                // below zero on a collapsed layout, which `clamp` panics on.
+                // The `max(0.0)` deliberately wins last.
+                #[allow(clippy::manual_clamp)]
                 let need_x = 60.0_f64.min((x1 - x0) * 0.4).min((LX1 - LX0) / 2.0).max(0.0);
+                #[allow(clippy::manual_clamp)]
                 let need_y = 60.0_f64.min((y1 - y0) * 0.4).min((bottom - top).max(1.0) / 2.0).max(0.0);
                 let over_x = x1.min(LX1) - x0.max(LX0);
                 let over_y = y1.min(bottom) - y0.max(top);
@@ -647,10 +653,8 @@ impl Geometry {
                 r >= self.rev_edge - 6.0 && r <= self.fwd_edge + 6.0
             }
             Frame::Linear => {
-                my >= self.fwd_edge - 6.0
-                    && my <= self.rev_edge + 6.0
-                    && mx >= LX0 - 6.0
-                    && mx <= LX1 + 6.0
+                (self.fwd_edge - 6.0..=self.rev_edge + 6.0).contains(&my)
+                    && (LX0 - 6.0..=LX1 + 6.0).contains(&mx)
             }
         }
     }

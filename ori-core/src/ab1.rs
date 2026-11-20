@@ -353,7 +353,7 @@ impl Entry {
     /// The entry read as an array of big-endian shorts.
     fn shorts(&self, data: &[u8]) -> Option<Vec<i16>> {
         let b = self.bytes(data)?;
-        Some(b.chunks_exact(2).map(|c| i16::from_be_bytes([c[0], c[1]])).collect())
+        Some(b.as_chunks::<2>().0.iter().map(|c| i16::from_be_bytes(*c)).collect())
     }
 
     fn pascal_string(&self, data: &[u8]) -> Option<String> {
@@ -610,13 +610,12 @@ mod tests {
     fn a_peak_list_that_does_not_match_the_calls_is_refused() {
         let bases = b"ACGTACGT";
         let q = vec![40u8; bases.len()];
-        let mut file = a_file_with_traces(bases, &q, b"GATC");
-        // Rebuild with one peak too few.
+        // Built here rather than by `a_file_with_traces`, with one peak too few.
         let per_base = 10usize;
         let n = bases.len() * per_base;
         let shorts = |v: &[i16]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
         let peaks: Vec<i16> = (0..bases.len() - 1).map(|i| (i * per_base + 5) as i16).collect();
-        file = Abif::new()
+        let file = Abif::new()
             .add(b"PBAS", 1, 2, bases.len() as i32, bases)
             .add(b"PCON", 1, 2, q.len() as i32, &q)
             .add(b"FWO_", 1, 2, 4, b"GATC")

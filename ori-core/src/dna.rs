@@ -353,8 +353,8 @@ mod tests {
     #[test]
     fn synonymous_codons() {
         // The index inverts: every codon maps back to itself.
-        for i in 0..64 {
-            assert_eq!(translate_codon(&codon_at(i)), CODON_TABLE[i]);
+        for (i, &aa) in CODON_TABLE.iter().enumerate() {
+            assert_eq!(translate_codon(&codon_at(i)), aa);
         }
         assert_eq!(codon_at(0), *b"TTT");
 

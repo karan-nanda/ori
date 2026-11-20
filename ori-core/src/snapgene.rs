@@ -169,7 +169,7 @@ fn read_features(xml: &[u8], n: usize, circular: bool) -> Result<Vec<Feature>, L
                         quals.retain(|(k, _)| k != "label");
                         let label = if name.is_empty() { feature_label(&kind, &quals) } else { name.clone() };
                         let mut qualifiers = vec![("label".to_string(), label.clone())];
-                        qualifiers.extend(quals.drain(..));
+                        qualifiers.append(&mut quals);
                         out.push(Feature {
                             kind: if kind.is_empty() { "misc_feature".into() } else { kind.clone() },
                             label,
@@ -626,7 +626,7 @@ mod tests {
           </Features>";
         let notes = "<Notes><Type>Synthetic</Type>\
             <Description>&lt;html&gt;&lt;body&gt;a test plasmid&lt;/body&gt;&lt;/html&gt;</Description></Notes>";
-        let data = build("aaatgaaatagcccgggaat", true, f, &notes);
+        let data = build("aaatgaaatagcccgggaat", true, f, notes);
 
         assert!(is_snapgene(&data));
         let p = parse(&data, "mine.dna").unwrap();

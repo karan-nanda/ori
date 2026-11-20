@@ -98,7 +98,7 @@ fn main() {
     let pbr_now = kim.library.get(&pbr.name).expect("pbr322 survived");
     println!("{} is {} bp — sam's edit, which came later", pbr.name, pbr_now.len());
     println!("{} is gone: {}", puc.name, kim.library.get(&puc.name).is_none());
-    println!("...but still in the history: {}", kim.history.of(&puc.name).len() > 0);
+    println!("...but still in the history: {}", !kim.history.of(&puc.name).is_empty());
 
     fs::write(&out, &a).expect("write");
     println!();

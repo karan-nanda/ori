@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(q.description, "pBR322 86..1276 1191 bp reverse strand");
 
         // Sequence lines wrap at 70.
-        let long = fasta_record("x", "", &vec![b'A'; 150]);
+        let long = fasta_record("x", "", &[b'A'; 150]);
         assert_eq!(long.lines().count(), 4);
         assert!(long.lines().skip(1).all(|l| l.len() <= 70));
     }
