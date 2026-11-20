@@ -16,6 +16,7 @@ pub mod enzymes;
 pub(crate) mod enzyme_table;
 pub mod excise;
 pub mod find;
+pub mod fold;
 pub mod genbank;
 pub mod history;
 pub mod library;
