@@ -1,6 +1,39 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-19
+Last updated: 2026-11-20
+
+**2026-11-20, latest session: the numbers were double-checked against somebody else's, and they
+hold.** The user's instruction was "double check everything, add more features, check for bugs —
+I want people to use Ori over SnapGene", and the checking came first, since a bug found after a
+feature lands is a feature rebuilt. Four new cross-checks (`7e2638c`, `96d97ed`, `45cce7e`,
+`ab788b7`), all in the shape that has found more real bugs in Ori than its own tests have: every
+CDS translation against its depositor's `/translation`, all 53 enzymes and 5,081 digests against
+REBASE, 8,310 melting temperatures against Biopython *and* against Primer3's own source, and
+every file round-tripped out through Ori and read back by Biopython. See "The codon usage tables
+have the same kind of check" for all four and what each one is for.
+
+**No bug was found in Ori by any of them.** One was found in Biopython (`catalyse` miscounts a
+type IIS fragment across the origin), and one open question was closed properly: Ori's Tm is
+1–2 °C below Biopython's defaults, and reading `oligotm.c` showed Ori matches Primer3 term for
+term and Biopython's default is the odd one out. Written down so nobody "fixes" it later. Also
+`b171a67`: clippy clean across the workspace, so the next real warning is visible.
+
+**Two decisions are waiting on the user, and both block work that is ready to go:**
+
+1. **The enzyme catalogue has 53 entries; SnapGene ships several hundred.** Every one of Ori's
+   is now verified correct, so the table is trustworthy — it is just small, and "my enzyme isn't
+   in there" loses a trial on day one. Expanding it is a *licensing* decision, not a technical
+   one, exactly like auto-annotation: recognition sites are facts on every supplier's datasheet,
+   but REBASE and Biopython's table derived from it are compilations. `enzyme_check.py` means
+   any expansion can be verified entry by entry the moment the source is settled.
+2. **Primer hairpins and self-dimers are not checked at all** — `primer.rs` has Tm, GC and a 3'
+   GC clamp, and nothing about a primer folding on itself or on another copy of itself. This is
+   the largest *real* gap found, and it matters most in the sequencing walk, which designs a
+   whole set automatically: a primer that hairpins at the annealing temperature simply fails,
+   after the user has paid for it. The reference implementation is Primer3's `thal`, reachable
+   as `primer3-py` (`calc_hairpin`, `calc_homodimer`) — a package download, which `CLAUDE.md`
+   says to ask about first, so it was not installed. Without a way to verify it, a hairpin model
+   would be Ori inventing numbers, which is the one thing it does not do.
 
 Where the last session got to: seven tools on top of the map, each with its own core module and
 tests — `65fb8c8` find, `fd827c1` composition, `6308d28` codon optimisation, `d1c7913` silent cut
@@ -212,7 +245,12 @@ Working and tested:
 Tests:
 - `cargo test -p ori-core`: 326 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
+- `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
 - The browser tests in `tools/e2e/` all pass with no console errors.
+- Seven cross-checks against readers that aren't Ori's, none of them in `cargo test`:
+  `prot_check.py`, `enzyme_check.py`, `tm_check.py`, `roundtrip_check.py`, `trace_check.py`,
+  `snapgene_check.py`, `codon_check.py`, plus `history_check.py` and `team_check.py` for the
+  files Ori writes. All pass as of 2026-11-20.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
@@ -498,6 +536,66 @@ python tools/codon_check.py
 It re-downloads all eight tables from Kazusa and compares every one of the 64 entries. The unit
 tests can only prove a table sums to 1000 and covers every amino acid, which catches a mangled
 number but not a plausible wrong one.
+
+Four more of the same kind were added on 2026-11-20, covering the numbers a user acts on that
+nothing independent had ever looked at. All four need Biopython and none is in `cargo test`:
+
+```sh
+uv run --no-project --with biopython python tools/prot_check.py        # samples/ + tools/refs/
+uv run --no-project --with biopython python tools/enzyme_check.py      # add files as arguments
+uv run --no-project --with biopython python tools/tm_check.py
+uv run --no-project --with biopython python tools/roundtrip_check.py
+```
+
+- **`prot_check.py`** (`examples/prot.rs`) compares the protein Ori reads out of every CDS with
+  the `/translation` its depositor wrote. That needs the feature's bounds, its strand,
+  `/codon_start` and the reverse complement all right at once, and the depositor's answer is
+  independent of every one of them — where Ori's own tests translate sequences Ori also built,
+  and so only prove `translate` agrees with `CODON_TABLE`. All 13 CDS agree, pBR322's
+  reverse-strand `bla` included. It does not fail on two expected differences and names them on
+  the line instead: Ori translates the stop codon a CDS contains and `/translation` never shows
+  it, and under table 11 a CDS beginning GTG still has M written for it (`lacIq` and `rop` are
+  both really GTG).
+- **`enzyme_check.py`** (`examples/enz.rs`) compares all 53 enzymes with REBASE — site, both cut
+  offsets, every cut position, and the fragment sizes of 5,081 digests over all thirteen files
+  (ten circular, three linear, so both branches of `digest`). It reads the offsets out of
+  Biopython's `elucidate()` rather than its `fst5`/`fst3`, which are relative to different ends
+  and so could be misread the same way a catalogue page can. Everything agrees.
+- **`tm_check.py`** (`examples/tmdump.rs`) compares 8,310 windows of 16–30 nt against
+  Biopython's `DNA_NN3` + `saltcorr=5`: agreement to 5e-7 °C, so all twelve hand-transcribed
+  nearest-neighbour parameters and the salt correction are right. See "Primer Tm" below for the
+  convention it had to line up first, and why Ori's is the right one.
+- **`roundtrip_check.py`** (`examples/gbout.rs`) parses each file with Biopython, writes it back
+  through Ori, parses *that* with Biopython, and compares the two readings — bases, topology,
+  and every non-`source` feature by kind, bounds, strand and the name it is known by. All
+  thirteen survive, 131 features over the eleven that have any. This is the check whose absence
+  let "no GenBank file Ori had ever written was readable by Biopython" happen, and Ori's own
+  `pbr322_round_trips` could not have caught it: it reads what Ori wrote with Ori's reader.
+
+**The one disagreement any of them found is Biopython's, not Ori's.** Its `catalyse` cuts pUC19
+with BsmBI into 2,728 bases and an empty fragment, for a 2,686 bp plasmid — 2,686 plus the 42 bp
+piece counted twice. Its own `search` puts the cuts at 3 and 45, which is exactly the 42 and
+2,644 Ori reports, so the bug is in `catalyse` for a type IIS site whose cut falls across the
+origin. `enzyme_check.py` notices the pieces do not sum to the plasmid, says Biopython disagreed
+with itself, and compares against its cut positions instead. Two things to take from it: the
+origin is where this class of bug lives, and the better-established tool is the one that had it.
+
+## Primer Tm, and the convention behind the number
+
+`primer.rs` is the SantaLucia (1998) unified parameters with that paper's salt correction, and
+the numbers it prints are **Primer3's**, which was settled by reading `primer3/src/oligotm.c`
+rather than anybody's description of it. In its `santalucia` salt branch a non-self-complementary
+oligo gets `log(DNA_nM/4000000000.0)` ("Equation B") and a self-complementary one
+`log(DNA_nM/1000000000.0)`, both after `delta_S += 0.368 * (len - 1) * log(K_mM / 1000.0)`, with
+R as 1.987 and `ds += 14` before `delta_S = ds * -0.1` for the symmetric case — the -1.4 Ori
+adds. Ori does every one of those, both branches included.
+
+So Biopython's defaults (`dnac1=250, dnac2=25`) are the ones using a different convention, and
+Ori reads 1.2–2.4 °C below it. **That gap is not a tolerance to widen and not a bug to fix**:
+Ori's `k` is `CT/4`, Biopython's is `dnac1 - dnac2/2`, so `tm_check.py` hands Biopython equal
+strands of `CT/2` to make the two `k` equal and compares the tables alone, then reports the
+default-to-default offset separately so it stays visible. A user checking a primer against
+Primer3, or anything built on it, sees Ori's number.
 
 ## How the code is laid out
 
