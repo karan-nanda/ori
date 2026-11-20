@@ -40,7 +40,20 @@ fn nn_params(a: u8, b: u8) -> Option<(f64, f64)> {
     })
 }
 
-fn terminal(b: u8) -> (f64, f64) {
+/// The measured (ΔH kcal/mol, ΔS cal/(mol·K)) of one Watson–Crick step,
+/// from the SantaLucia (1998) parameters [`tm`] uses — and so from the table
+/// `tools/tm_check.py` holds to 5e-7 °C of Biopython.
+///
+/// Exposed so [`crate::thermo`] reads the same ten numbers rather than
+/// carrying a second copy of them. `None` for any step with a non-ACGT base.
+pub fn stack(a: u8, b: u8) -> Option<(f64, f64)> {
+    nn_params(a.to_ascii_uppercase(), b.to_ascii_uppercase())
+}
+
+/// The (ΔH, ΔS) penalty for the base pair at one end of a duplex. Shared
+/// with [`crate::thermo`] so a duplex holding a mismatch is closed off the
+/// same way a perfect one is.
+pub(crate) fn terminal(b: u8) -> (f64, f64) {
     if matches!(b, b'G' | b'C') { (0.1, -2.8) } else { (2.3, 4.1) }
 }
 
@@ -61,7 +74,22 @@ pub fn tm(seq: &[u8], cond: TmConditions) -> Option<f64> {
         dh += h;
         ds += s;
     }
-    let self_comp = dna::revcomp(&seq) == seq;
+    tm_from(dh, ds, seq.len(), &seq, cond)
+}
+
+/// The melting temperature of two strands meeting, from their (ΔH, ΔS).
+///
+/// Split out of [`tm`] so a duplex holding a mismatch melts by exactly the
+/// same equation a perfect one does — salt correction, symmetry term and
+/// strand-concentration convention all included, rather than a second copy
+/// of them drifting apart. `n` is the length in base pairs and `seq` the top
+/// strand, needed only to ask whether the duplex is its own reverse
+/// complement.
+pub fn tm_from(dh: f64, mut ds: f64, n: usize, seq: &[u8], cond: TmConditions) -> Option<f64> {
+    if n < 2 {
+        return None;
+    }
+    let self_comp = dna::revcomp(seq) == seq;
     let x = if self_comp {
         ds += -1.4;
         1.0
@@ -69,10 +97,11 @@ pub fn tm(seq: &[u8], cond: TmConditions) -> Option<f64> {
         4.0
     };
     // Salt correction on entropy (SantaLucia 1998).
-    ds += 0.368 * (seq.len() - 1) as f64 * (cond.na_mm / 1000.0).ln();
+    ds += 0.368 * (n - 1) as f64 * (cond.na_mm / 1000.0).ln();
     let ct = cond.primer_nm * 1e-9;
     const R: f64 = 1.987;
-    Some(dh * 1000.0 / (ds + R * (ct / x).ln()) - 273.15)
+    let tm = dh * 1000.0 / (ds + R * (ct / x).ln()) - 273.15;
+    tm.is_finite().then_some(tm)
 }
 
 #[derive(Debug, Clone, PartialEq)]
