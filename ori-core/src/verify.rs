@@ -335,6 +335,65 @@ pub fn note_confirms(note: &str) -> bool {
     note.trim_start().starts_with("confirmed")
 }
 
+/// One library construct the reads might really be of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whose {
+    pub name: String,
+    pub verdict: Verdict,
+    /// Bases of that construct the reads cover.
+    pub covered: usize,
+    pub len: usize,
+}
+
+impl Whose {
+    pub fn fraction(&self) -> f64 {
+        if self.len == 0 { 0.0 } else { self.covered as f64 / self.len as f64 }
+    }
+}
+
+/// "No read matches this construct at all." Then whose reads are they?
+///
+/// The worst verdict Ori can give is also the least informative, and in a
+/// real lab it nearly always has the same cause: the tube was not what the
+/// label said. A plate column read off by one, two preps swapped at the
+/// bench, a glycerol stock named by somebody who left two years ago. The
+/// team's whole library is a file Ori already has, so the question "then
+/// what did I sequence?" is answerable in the same second the bad news
+/// arrives — and that turns a wasted plate into a five-minute correction.
+///
+/// Only constructs the reads genuinely land on, best covered first. A
+/// construct the reads merely graze is not an answer, and offering it as one
+/// would send somebody to relabel a tube on Ori's say-so.
+///
+/// `at_least` is a fraction of the construct that has to be covered. The
+/// caller sets it because the right floor depends on what was sequenced: one
+/// primer walk covers a fraction of a plasmid on purpose.
+pub fn whose(among: &[Plasmid], reads: &[Read], at_least: f64) -> Vec<Whose> {
+    let mut out: Vec<Whose> = among
+        .iter()
+        .filter(|p| !p.seq.is_empty())
+        .map(|p| {
+            let verdict = verify(p, reads);
+            Whose { name: p.name.clone(), covered: verdict.covered(), verdict, len: p.len() }
+        })
+        .filter(|w| w.verdict.outcome != Outcome::NothingPlaced && w.fraction() >= at_least)
+        .collect();
+    out.sort_by(|a, b| {
+        let key = |w: &Whose| {
+            (
+                // Confirmed outright beats better-covered-but-wrong: the
+                // point is to name the tube, and a construct the reads agree
+                // with everywhere is the answer however little of it was read.
+                u8::from(w.verdict.outcome == Outcome::Confirmed),
+                (w.fraction() * 10_000.0) as i64,
+                -(w.verdict.confident().count() as i64),
+            )
+        };
+        key(b).cmp(&key(a)).then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
 /// Check a construct against its reads.
 pub fn verify(p: &Plasmid, reads: &[Read]) -> Verdict {
     let n = p.len();
@@ -648,6 +707,53 @@ mod tests {
             i += 1;
         }
         reads
+    }
+
+    /// The worst verdict Ori can give — "no read matches this construct at
+    /// all" — is also the least informative, and in a real lab it nearly
+    /// always means the tube was not what the label said. The library is a
+    /// file Ori already has, so the answer is available in the same second
+    /// the bad news arrives.
+    #[test]
+    fn reads_off_the_wrong_tube_are_traced_to_the_right_construct() {
+        let pbr = pbr322();
+        let puc = Plasmid::parse(include_bytes!("../../samples/pUC19.gb"), "y").unwrap();
+        let library = vec![pbr.clone(), puc.clone()];
+
+        // Sequenced what was labelled pBR322. It was pUC19.
+        //
+        // Note the verdict is *Differs*, not "nothing placed": the two share
+        // bla and an origin, so some reads do land. That is the whole reason
+        // the follow-up question is worth asking from an ordinary bad
+        // verdict and not only from the hopeless one — a wrong tube that
+        // shares a backbone looks exactly like a construct gone wrong.
+        let reads = cover_all(&puc);
+        let bad = verify(&pbr, &reads);
+        assert_ne!(bad.outcome, Outcome::Confirmed, "the bad news first");
+
+        let found = whose(&library, &reads, 0.5);
+        assert_eq!(found.first().map(|w| w.name.as_str()), Some(puc.name.as_str()),
+                   "{:?}", found.iter().map(|w| (&w.name, w.fraction())).collect::<Vec<_>>());
+        assert_eq!(found[0].verdict.outcome, Outcome::Confirmed);
+        assert!(found[0].fraction() > 0.99);
+        // And the construct the reads are not of is not offered as an answer.
+        assert_eq!(found.len(), 1, "{:?}", found.iter().map(|w| &w.name).collect::<Vec<_>>());
+
+        // A single read off one tube still names it, since one primer walk
+        // covering part of a plasmid is the ordinary case.
+        let one = vec![read_of(&puc, "well-A7", 300, 800, false)];
+        let found = whose(&library, &one, 0.1);
+        assert_eq!(found.first().map(|w| w.name.as_str()), Some(puc.name.as_str()));
+
+        // Reads of nothing in the library name nothing. Sending somebody to
+        // relabel a tube on a guess is worse than saying nothing.
+        let nonsense = vec![Read::plain("x", &vec![b'A'; 600])];
+        assert!(whose(&library, &nonsense, 0.1).is_empty());
+        assert!(whose(&[], &reads, 0.1).is_empty());
+
+        // And the floor is real: a read covering a fifth of a plasmid is not
+        // an answer when a half was asked for.
+        assert!(whose(&library, &one, 0.5).is_empty());
     }
 
     /// The strong claim, and it has to be earned: every base read, nothing

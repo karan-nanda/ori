@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use ori_core::ab1;
 use ori_core::plasmid::Strand;
 use ori_core::record;
-use ori_core::verify::{self, Difference, Effect, Outcome, Read, Verdict};
+use ori_core::verify::{self, Difference, Effect, Outcome, Read, Verdict, Whose};
 
 use crate::{Sel, use_ori};
 
@@ -105,6 +105,9 @@ pub fn VerifyView() -> Element {
                 len: p.len(),
                 held: held.clone(),
             }
+            if v.outcome != Outcome::Confirmed {
+                WhoseReads { reads: held.reads.clone(), mine: p.name.clone() }
+            }
             SaveRecord { verdict: v.clone(), reads: held.reads.clone() }
             RecordInHistory { verdict: v }
         }
@@ -134,6 +137,84 @@ fn read_one(bytes: &[u8], name: &str) -> Result<(Read, Option<ab1::Trace>), Stri
         return Err("no sequence in this file".into());
     }
     Ok((read, None))
+}
+
+/// How much of a construct the reads have to cover before Ori will name it.
+///
+/// A tenth, because one primer walk covers a fraction of a plasmid on
+/// purpose and demanding more would refuse the ordinary case — but not
+/// nothing, because a construct the reads merely graze is not an answer, and
+/// offering it as one would send somebody to relabel a tube on Ori's say-so.
+const ENOUGH_TO_NAME: f64 = 0.10;
+
+/// "Then what did I sequence?"
+///
+/// The bad verdict is the least informative one, and in a real lab it nearly
+/// always has the same cause: the tube was not what the label said. A plate
+/// column read off by one, two preps swapped at the bench, a glycerol stock
+/// named by somebody who left. The team's whole library is a file Ori
+/// already has, so the question is answerable in the same second the bad
+/// news arrives — which turns a wasted plate into a five-minute correction.
+///
+/// Offered from any verdict that is not a clean confirmation, not only from
+/// "nothing placed": a wrong tube that shares a backbone with the construct
+/// on screen produces reads that partly land, and so looks exactly like a
+/// construct that has gone wrong.
+#[component]
+fn WhoseReads(reads: Vec<Read>, mine: String) -> Element {
+    let ori = use_ori();
+    let mut searched = use_signal(|| false);
+    if ori.library.read().is_empty() {
+        return rsx! {
+            p { class: "muted small-text",
+                "Add your constructs to the Library and Ori can also tell you which one these reads are of."
+            }
+        };
+    }
+    if !searched() {
+        return rsx! {
+            div { class: "record-save",
+                button {
+                    class: "ghost",
+                    title: "Place these reads on every construct in the library",
+                    onclick: move |_| searched.set(true),
+                    "Then what did I sequence? Search the library"
+                }
+            }
+        };
+    }
+    let found: Vec<Whose> = {
+        let lib = ori.library.read();
+        verify::whose(lib.entries(), &reads, ENOUGH_TO_NAME)
+    };
+    rsx! {
+        h4 { "What these reads are of" }
+        if found.is_empty() {
+            p { class: "muted small-text",
+                "These reads do not land on anything in the library. Ori names only constructs they "
+                "genuinely cover — sending somebody to relabel a tube on a guess is worse than saying nothing."
+            }
+        } else {
+            table { class: "list",
+                tbody {
+                    for w in found.iter().take(5) {
+                        tr {
+                            td { class: "name", "{w.name}" }
+                            td {
+                                if w.verdict.outcome == Outcome::Confirmed {
+                                    span { class: "checkmark ok", "confirmed · " }
+                                }
+                                "{(w.fraction() * 100.0).round() as i64}% covered"
+                            }
+                        }
+                    }
+                }
+            }
+            if found[0].verdict.outcome == Outcome::Confirmed && found[0].name != mine {
+                p { class: "warn", "These are reads of {found[0].name}, not {mine}." }
+            }
+        }
+    }
 }
 
 /// Put this check into the construct's own history.
