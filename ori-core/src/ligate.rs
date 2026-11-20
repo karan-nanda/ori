@@ -737,10 +737,6 @@ mod tests {
         assert!(out[0].sites_kept.is_empty(), "{:?}", out[0].sites_kept);
     }
 
-    /// The planner's whole job: say which enzymes to use. For a fragment of
-    /// pUC19 going into pBR322, the answers must be real digests that give
-    /// a real product, which is checked by rebuilding each one.
-    #[test]
     /// Two enzymes reading the same site at different offsets are not a
     /// double digest, and the planner used to offer them because counting
     /// pieces cannot tell: AatII + ZraI cuts pBR322 into exactly two, as a
@@ -774,6 +770,9 @@ mod tests {
         assert!(!out.is_empty(), "the planner now refuses everything");
     }
 
+    /// The planner's whole job: say which enzymes to use. For a fragment of
+    /// pUC19 going into pBR322, the answers must be real digests that give
+    /// a real product, which is checked by rebuilding each one.
     #[test]
     fn the_planner_offers_digests_that_really_work() {
         let vector = pbr322();
