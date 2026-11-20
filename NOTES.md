@@ -23,9 +23,14 @@ term and Biopython's default is the odd one out. Written down so nobody "fixes" 
 catalogue" below for what is left out and why, the three bugs the expansion found, and the
 prototype idea that keeps the ranked lists readable.
 
-**One decision is still waiting on the user:**
+**Primer hairpins: the engine is built and measured** (`ae4f012`, `8692a96`), from the published
+literature rather than from Primer3, which is GPL-2.0 and must not be built on. See "Does this
+primer fold?" below for the numbers, the four things the measurement decided, and what is left:
+the self-dimer search, the UI, and a browser check.
 
-1. **Primer hairpins and self-dimers are not checked at all** — `primer.rs` has Tm, GC and a 3'
+**The old note, kept because the decision behind it still binds:**
+
+1. ~~**Primer hairpins and self-dimers are not checked at all**~~ — `primer.rs` has Tm, GC and a 3'
    GC clamp, and nothing about a primer folding on itself or on another copy of itself. This is
    the largest *real* gap found, and it matters most in the sequencing walk, which designs a
    whole set automatically: a primer that hairpins at the annealing temperature simply fails,
@@ -244,7 +249,7 @@ Working and tested:
   enough to be a fragment; annotations come along and end up on the product.
 
 Tests:
-- `cargo test -p ori-core`: 331 pass
+- `cargo test -p ori-core`: 345 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
 - The browser tests in `tools/e2e/` all pass with no console errors.
@@ -580,6 +585,81 @@ piece counted twice. Its own `search` puts the cuts at 3 and 45, which is exactl
 origin. `enzyme_check.py` notices the pieces do not sum to the plasmid, says Biopython disagreed
 with itself, and compares against its cut positions instead. Two things to take from it: the
 origin is where this class of bug lives, and the better-established tool is the one that had it.
+
+## Does this primer fold? (`thermo.rs`, `fold.rs`, 2026-11-20)
+
+A primer with a stable hairpin over its 3′ end cannot be extended, and nothing in its melting
+temperature says so. Ori now computes the fold. **Not shipped to the UI yet** — the engine and
+its verification are done, the self-dimer search and the UI are not.
+
+### The licence, which is the first thing to know
+
+Primer3's `thal` does exactly this job, and `primer3-py` puts its source and its full parameter
+files on this machine. **It is GPL-2.0.** Building on it would oblige Ori to hand its source to
+everyone it is sold to — the same class of decision as auto-annotation, and bigger. Its algorithm
+has not been read; only its licence header. It is the **oracle only**: `tools/oligo_check.py`
+asks it the same questions and compares, which is testing against a program rather than building
+on one, and nothing of it ships. Keep it that way.
+
+The parameters come from two places that are fine to use:
+
+- **Biopython** (permissive licence) for 51 internal mismatches, 32 dangling ends and 48 terminal
+  mismatches — measured by Allawi & SantaLucia and Bommarito et al.
+- **SantaLucia & Hicks (2004)**, Annu. Rev. Biophys. Biomol. Struct. 33:415–440, Table 4 and the
+  equations around it, for the loop penalties, the Jacobson–Stockmayer extrapolation, the
+  0.3 kcal/mol asymmetry penalty and the 0.5 kcal/mol closing AT penalty. The PDF is readable;
+  `pypdf` gets Table 4 out as text, and pages 14–15 hold the equations.
+
+`ori-core/src/thermo_table.rs` is **generated** by `tools/gen_thermo.py` — do not hand-edit.
+
+### The rule the whole thing is built under
+
+**Ori never tells anybody a primer is clean.** It reports folds it finds and says nothing
+otherwise. That is what makes the residual miss rate affordable: a miss costs silence, not a
+wrong answer. Nothing built on this may turn that silence into "this primer is fine".
+
+### What it agrees with, measured
+
+`tools/oligo_check.py` folds 6,641 primers from the samples and refs and compares each with
+Primer3. **No hot hairpin is missed entirely.** Where both find a fold (4,098), Ori reads
++4.8 °C of Primer3 at the median and 82% agree within 10 °C. `WORTH_WARNING_C` is 45 °C, taken
+off the sweep the check prints: the lowest threshold at which no everyday primer is flagged,
+because at 40 °C the lacZ reverse primer is and Primer3 finds no hairpin in it. At 45 °C Ori
+stays quiet on 12% of what Primer3 flags above 40 °C and speaks up on 4.9% where it finds
+nothing.
+
+`tools/thermo_check.py` is the other half: 2,475 duplexes, 2,430 holding a single internal
+mismatch, all agreeing with Biopython to 5e-5 °C.
+
+### Five things the measurement decided, every one of which I had wrong first
+
+1. **A perfect-stem model is not good enough.** The first attempt only found runs where every
+   base pairs. It missed **1,287 of the 3,004** primers Primer3 finds a hairpin in, and wrongly
+   flagged two everyday primers. It was thrown away rather than shipped, which is the whole
+   reason the measurement is written before the feature.
+2. **A structure with unfavourable free energy is still a structure.** Refusing ΔG°37 ≥ 0 threw
+   away 641 hairpins Primer3 puts above 40 °C. Primer3 reports one at ΔG +0.19 melting at 35 °C.
+3. **The search still minimises ΔG, not Tm.** Choosing by melting temperature put a fold at
+   **35,000 °C** at the top, because Tm is ΔH/ΔS and entropy can come out near zero.
+4. **A loop of three gets the terminal stack**, departing from Equation 8 where it starts at
+   four. For CCCATGAAGACGGTACGC that is the difference between 68 °C and 2 °C on the same stem.
+5. **The bases flanking the outermost pair are one terminal stack, not two dangling ends.**
+   Separately they over-rate the helix end by ~5 °C and flag everyday primers.
+
+And one that is worth remembering generally: **a hairpin melts by `ΔH × 1000 / ΔS − 273.15`**
+(Equation 11), with no concentration term, because nothing has to find a partner.
+`primer::tm` is the two-strand equation and using it for a hairpin is not a small error.
+
+### What is left
+
+- The **self-dimer** search: two copies of a primer annealing to each other, worst when it is
+  3′ end to 3′ end, because then they extend each other into primer-dimer. Primer3's
+  `calc_homodimer` is the oracle for it.
+- The **UI**, and a browser check. The sequencing walk is where this matters most: it hands over
+  a whole set of primers at once, and a bad one is found out after they are paid for.
+- Known gaps in the model, both of which make Ori read a structure as *less* stable than it is:
+  **multibranch loops** and the **triloop/tetraloop bonus tables** (supplementary material the
+  paper does not carry). The check measures the miss rate rather than assuming them harmless.
 
 ## The enzyme catalogue
 
