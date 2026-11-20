@@ -105,7 +105,8 @@ pub fn VerifyView() -> Element {
                 len: p.len(),
                 held: held.clone(),
             }
-            SaveRecord { verdict: v, reads: held.reads.clone() }
+            SaveRecord { verdict: v.clone(), reads: held.reads.clone() }
+            RecordInHistory { verdict: v }
         }
     }
 }
@@ -133,6 +134,59 @@ fn read_one(bytes: &[u8], name: &str) -> Result<(Read, Option<ab1::Trace>), Stri
         return Err("no sequence in this file".into());
     }
     Ok((read, None))
+}
+
+/// Put this check into the construct's own history.
+///
+/// The verdict says what is true today; the history says when anybody last
+/// looked, and that is a different question with a different reader. For a
+/// team that has to show its working, "checked on the 19th by K. Nanda,
+/// confirmed" belongs on the construct's own timeline beside the edits that
+/// made it — and in Ori that timeline is a file on their own drive, which is
+/// the part no hosted editor can offer.
+///
+/// Recorded even when nothing about the molecule changed, because a check
+/// that finds nothing changed is the ordinary good result, and a second
+/// check next month is a second event even though it says the same thing.
+#[component]
+fn RecordInHistory(verdict: Verdict) -> Element {
+    let ori = use_ori();
+    let mut done = use_signal(|| false);
+    // A new molecule is a different question, so the button comes back.
+    use_effect(move || {
+        ori.doc.read();
+        done.set(false);
+    });
+    let who = ori.author.read().clone();
+    rsx! {
+        div { class: "record-save",
+            button {
+                class: "ghost",
+                disabled: done(),
+                title: "Add this check to the construct's history, with today's date and the name in the Library tab",
+                onclick: move |_| {
+                    let verdict = verdict.clone();
+                    let Some(p) = ori.plasmid.peek().clone() else { return };
+                    let note = verdict.history_note(p.len());
+                    let what = note.first().cloned().unwrap_or_default();
+                    ori.record_revision(move |h, who| {
+                        h.record_check(who, "", &p, note);
+                        true
+                    });
+                    done.set(true);
+                    ori.notice.clone().set(Some(format!("Recorded in the history · {what}")));
+                },
+                if done() { "Recorded in the history" } else { "Record this check in the history" }
+            }
+            span { class: "muted small-text",
+                if who.trim().is_empty() {
+                    "Kept with the construct, dated. Put your name in the Library tab and it will be recorded too."
+                } else {
+                    "Kept with the construct, dated, under {who}. Ori does not verify the name."
+                }
+            }
+        }
+    }
 }
 
 /// The verdict as a file to keep.

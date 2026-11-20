@@ -214,6 +214,43 @@ impl Verdict {
         self.differences.iter().filter(|d| d.confident())
     }
 
+    /// What this check leaves in the construct's history.
+    ///
+    /// Short on purpose. The full account belongs in the record file, which
+    /// is a page long; a history is read by scrolling, and a paragraph per
+    /// entry would make the one thing a reader is looking for — *when was
+    /// this last checked, and did it pass* — harder to find rather than
+    /// easier. So: the verdict, then one line of what it rested on.
+    pub fn history_note(&self, len: usize) -> Vec<String> {
+        let placed = self.reads.iter().filter(|r| r.placed.is_some()).count();
+        let n = len.max(1);
+        let pct = |x: usize| (x as f64 * 100.0 / n as f64).round() as usize;
+        // The entry already reads "checked by <name>", so the note picks up
+        // where that leaves off rather than saying "checked" twice.
+        let verdict = match self.outcome {
+            Outcome::Confirmed => "confirmed against its sequencing".to_string(),
+            Outcome::Differs => {
+                let c = self.confident().count();
+                let broken = self.confident().filter(|d| d.effect.breaks_protein()).count();
+                format!(
+                    "differs from its design: {c} confirmed difference(s){}",
+                    if broken > 0 { format!(", {broken} changing a protein") } else { String::new() }
+                )
+            }
+            Outcome::Incomplete => "not fully read: nothing disagreed, but not all of it was read".to_string(),
+            Outcome::NothingPlaced => "no read matched this construct".to_string(),
+        };
+        let mut out = vec![verdict];
+        if placed > 0 {
+            out.push(format!(
+                "{placed} read(s), {}% covered, {}% on both strands",
+                pct(self.covered()),
+                pct(self.confirmed_both_ways())
+            ));
+        }
+        out
+    }
+
     /// One line, the way somebody would say it out loud.
     pub fn summary(&self, name: &str, len: usize) -> String {
         let n = len.max(1);
@@ -833,6 +870,35 @@ mod tests {
         assert!(base_at(&p, &r, 2500).is_none());
         let stranger = Read::plain("x", &(0..400).map(|i| b"ACGT"[(i * 7 + i / 3) % 4]).collect::<Vec<u8>>());
         assert!(base_at(&p, &stranger, 100).is_none());
+    }
+
+    /// What a check leaves behind in the history: short, and true to the
+    /// verdict. The thing a reader scrolls for is whether it passed, so
+    /// that is the first thing in it.
+    #[test]
+    fn the_history_note_says_the_verdict_first_and_stays_short() {
+        let p = pbr322();
+        let good = verify(&p, &cover_all(&p));
+        let note = good.history_note(p.len());
+        assert!(note[0].contains("confirmed"), "{note:?}");
+        assert!(note.len() <= 2, "a history entry is not a report: {note:?}");
+        assert!(note[1].contains("100%"), "{note:?}");
+
+        // Half-read is not confirmed, and the note must not imply it was.
+        let partial = verify(&p, &[read_of(&p, "one", 100, 800, false)]);
+        let note = partial.history_note(p.len());
+        assert!(note[0].contains("not fully read"), "{note:?}");
+        assert!(!note[0].contains("confirmed"), "{note:?}");
+
+        // Nothing placed: no coverage line, because there is no coverage.
+        let nothing = verify(&p, &[Read::plain("x", &vec![b'A'; 400])]);
+        let note = nothing.history_note(p.len());
+        assert_eq!(note.len(), 1, "{note:?}");
+        assert!(note[0].contains("no read matched"), "{note:?}");
+        // The entry already says "checked"; the note must not say it again.
+        for v in [&good, &partial, &nothing] {
+            assert!(!v.history_note(p.len())[0].starts_with("checked"), "{:?}", v.history_note(p.len()));
+        }
     }
 
     /// A trace from the wrong tube is real and common, and saying so is the

@@ -53,6 +53,11 @@ pub enum Verb {
     Removed,
     /// Put back from an earlier revision.
     Restored,
+    /// Checked against its sequencing. The molecule is unchanged — this is
+    /// an observation about it, not an edit to it — and it is in the history
+    /// because for a team that has to show its working, *when this was
+    /// checked and by whom* is part of the construct's life.
+    Checked,
 }
 
 impl Verb {
@@ -63,6 +68,7 @@ impl Verb {
             Verb::Edited => "edited",
             Verb::Removed => "removed",
             Verb::Restored => "restored",
+            Verb::Checked => "checked",
         }
     }
 
@@ -75,6 +81,7 @@ impl Verb {
             "imported" => Verb::Imported,
             "removed" => Verb::Removed,
             "restored" => Verb::Restored,
+            "checked" => Verb::Checked,
             _ => Verb::Edited,
         }
     }
@@ -458,6 +465,21 @@ impl History {
         true
     }
 
+    /// Record that this construct was checked against its sequencing.
+    ///
+    /// Always recorded, unlike [`History::record`], which says nothing when
+    /// the molecule has not changed. That is the right rule for an edit and
+    /// the wrong one here: the whole point of a check is that the molecule
+    /// did *not* change, and a second check a month later is a second event
+    /// even though it says the same thing. What would be lost by collapsing
+    /// them is exactly what an auditor asks for — the date.
+    ///
+    /// The note is the caller's: only the caller knows what the verdict was,
+    /// and [`crate::verify::Verdict::history_note`] writes it.
+    pub fn record_check(&mut self, who: &str, at: &str, p: &Plasmid, note: Vec<String>) {
+        self.push(who, at, Verb::Checked, note, p);
+    }
+
     /// Record a construct leaving the library, keeping what it was.
     pub fn record_removal(&mut self, who: &str, at: &str, p: &Plasmid) {
         self.push(who, at, Verb::Removed, Vec::new(), p);
@@ -836,6 +858,48 @@ mod tests {
         assert!(h.record("kim", "2026-11-17T11:00:00Z", Verb::Restored, &p));
         assert_eq!(h.len(), 3);
         assert_eq!(h.latest("pUC19").unwrap().verb, Verb::Restored);
+    }
+
+    /// An edit that changes nothing is not an event, but a *check* that
+    /// finds nothing changed is the most ordinary good news there is — and
+    /// it has to be recorded, or a construct checked every month would have
+    /// one entry for the first time anybody looked.
+    #[test]
+    fn a_check_is_recorded_even_though_the_molecule_did_not_change() {
+        let mut h = History::new();
+        let p = plasmid("pUC19", "ACGTACGT");
+        h.record("kim", "2026-11-01T09:00:00Z", Verb::Added, &p);
+        // An edit with nothing to say says nothing.
+        assert!(!h.record("kim", "2026-11-02T09:00:00Z", Verb::Edited, &p));
+        assert_eq!(h.len(), 1);
+        // A check always speaks.
+        h.record_check("sam", "2026-11-10T09:00:00Z", &p, vec!["confirmed".into()]);
+        h.record_check("sam", "2026-12-10T09:00:00Z", &p, vec!["confirmed".into()]);
+        assert_eq!(h.len(), 3, "two checks a month apart are two events");
+        let last = h.latest("pUC19").unwrap();
+        assert_eq!(last.verb, Verb::Checked);
+        assert_eq!(last.at, "2026-12-10T09:00:00Z");
+        // And the snapshot is the molecule as it stands, so Restore from a
+        // check gives back exactly what was checked.
+        assert_eq!(last.restore(), p);
+    }
+
+    /// The verb has to survive the file, or a history read back from a
+    /// shared drive would turn every check into an edit — which would be
+    /// claiming somebody changed a molecule they only looked at.
+    #[test]
+    fn a_check_survives_being_written_and_read_again() {
+        let mut h = History::new();
+        let p = plasmid("pUC19", "ACGTACGT");
+        h.record("kim", "2026-11-01T09:00:00Z", Verb::Added, &p);
+        h.record_check("sam", "2026-11-10T09:00:00Z", &p, vec!["confirmed: 6 reads".into()]);
+        let text = h.to_genbank();
+        let back = History::from_file(text.as_bytes(), "ori-history.gb").unwrap();
+        assert_eq!(back.len(), 2);
+        let last = back.latest("pUC19").unwrap();
+        assert_eq!(last.verb, Verb::Checked);
+        assert_eq!(last.who, "sam");
+        assert!(last.note.iter().any(|n| n.contains("confirmed")), "{:?}", last.note);
     }
 
     #[test]
