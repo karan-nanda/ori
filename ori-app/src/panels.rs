@@ -579,13 +579,13 @@ fn EnzymesPanel() -> Element {
 /// turned the quiet into reassurance would be making a claim
 /// `ori_core::fold` refuses to make — see `WORTH_WARNING_C`.
 #[component]
-fn StructureNotes(seq: Vec<u8>, cond: TmConditions) -> Element {
+pub(crate) fn StructureNotes(seq: Vec<u8>, cond: TmConditions) -> Element {
     let c = fold::concerns(&seq, cond);
     if !c.any() {
         return rsx! {};
     }
     rsx! {
-        ul { class: "warnings structure-notes",
+        ul { class: "structure-notes",
             for line in c.lines(ori_core::dna::clean(&seq).len()) {
                 li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
             }
@@ -830,7 +830,7 @@ fn PrimersPanel() -> Element {
                     // they make between them is the one that turns a PCR
                     // into primer-dimer. Neither card above can see it.
                     if let Some(line) = fold::concerns_for_pair(&d.forward.seq, &d.reverse.seq, cond) {
-                        ul { class: "warnings structure-notes pair-note",
+                        ul { class: "structure-notes pair-note",
                             li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
                         }
                     }
@@ -1060,7 +1060,7 @@ fn PrimersPanel() -> Element {
                             for (name, lines) in structures.iter().cloned() {
                                 div { class: "walk-structure",
                                     span { class: "mono small-text", "{name}" }
-                                    ul { class: "warnings structure-notes",
+                                    ul { class: "structure-notes",
                                         for line in lines {
                                             li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
                                         }

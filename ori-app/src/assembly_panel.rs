@@ -12,6 +12,7 @@ use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::ligate;
 use ori_core::plasmid::Plasmid;
+use ori_core::fold;
 use ori_core::primer::TmConditions;
 
 use crate::protein::{Lookup, MODEL_MB, Status, use_protein};
@@ -985,7 +986,39 @@ fn AssemblyResult(assembly: Assembly, method: Method) -> Element {
         for p in a.primers.iter().cloned() {
             PrimerCard { primer: p }
         }
+        // Each fragment is amplified in its own reaction, so the pair
+        // question is asked per fragment — `gfp_F` against `gfp_R` — and
+        // never across fragments, whose primers never share a tube.
+        for (name, line) in pair_notes(&a.primers) {
+            div { class: "walk-structure",
+                span { class: "mono small-text", "{name}" }
+                ul { class: "structure-notes",
+                    li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
+                }
+            }
+        }
     }
+}
+
+/// The two primers of each fragment against each other.
+///
+/// Assembly primers carry a 5′ tail — a homology arm or an enzyme site and
+/// overhang — and a tail is the most fold-prone thing Ori ever adds to a
+/// primer: it is GC-rich, it is often near-palindromic, and it is bolted on
+/// without regard to what the annealing half already is. The two primers of
+/// one fragment carry *related* tails, which is exactly the way to make
+/// them anneal to each other.
+fn pair_notes(primers: &[AssemblyPrimer]) -> Vec<(String, fold::Line)> {
+    let cond = TmConditions::default();
+    let mut out = Vec::new();
+    for f in primers.iter().filter(|p| p.name.ends_with("_F")) {
+        let stem = &f.name[..f.name.len() - 2];
+        let Some(r) = primers.iter().find(|p| p.name == format!("{stem}_R")) else { continue };
+        if let Some(line) = fold::concerns_for_pair(&f.seq(), &r.seq(), cond) {
+            out.push((format!("{} + {}", f.name, r.name), line));
+        }
+    }
+    out
 }
 
 #[component]
@@ -1017,6 +1050,10 @@ fn PrimerCard(primer: AssemblyPrimer) -> Element {
                     span { class: "muted", "{primer.tail.len()} nt tail" }
                 }
             }
+            // The whole primer, tail included: a tail that pairs with the
+            // annealing half is the classic way a Gibson primer fails, and
+            // the 3′ end it would hold down is the end that has to start.
+            crate::panels::StructureNotes { seq: primer.seq(), cond: TmConditions::default() }
         }
     }
 }

@@ -248,15 +248,15 @@ Working and tested:
   opening it, so the plasmid on screen stays put. Pick the whole molecule or any feature big
   enough to be a fragment; annotations come along and end up on the product.
 
-- **Will this primer work?** A primer that folds back over its own 3′ end cannot be extended,
-  and two copies that pair with each other copy each other into primer-dimer — neither shows in
-  a melting temperature. Ori says so in the Primers tab, in sentences that carry the
-  consequence, and over a whole sequencing walk at once, which is where a dozen primers are paid
-  for before anybody runs one. It never says a primer is *clean*. See "Does this primer fold, or
-  pair with itself?".
+- **Will this primer work?** A primer that folds back over its own 3′ end cannot be extended;
+  two copies that pair with each other copy each other into primer-dimer; and a forward and
+  reverse that anneal to each other do the same thing to a PCR. None of the three shows in a
+  melting temperature. Ori says so in the Primers tab — in sentences that carry the consequence,
+  over a whole sequencing walk at once, and for a designed pair as a pair. It never says a
+  primer is *clean*. See "Does this primer fold, or pair with itself?".
 
 Tests:
-- `cargo test -p ori-core`: 357 pass
+- `cargo test -p ori-core`: 362 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
 - The browser tests in `tools/e2e/` all pass with no console errors (drive52 is the newest;
@@ -721,14 +721,61 @@ polymerase or copies the wrong thing) or not (something that costs yield).
   and `drive21.py` reach the walk by `table.list` **last** and read a row's **last cell**. Adding
   a table after it, or a column after Reads, would have broken both silently.
 
-### What is left
+### The pair, which is a different question (`cross_dimer`, `94ada99`, 2026-11-22)
 
-- The walk **designs** primers without looking at whether they fold. Four of pBR322's six do
-  (mildly, none over a 3′ end). Offering a nearby position when the first pick folds is the
-  obvious next step, and is the same shape as junction shifting in Assembly.
-- **Heterodimer**: the forward primer against the reverse one, which is what a PCR pair actually
-  risks. `calc_heterodimer` is the oracle, and `self_dimer_at` is most of the code — the partner
-  array just comes from a different sequence.
+A PCR pair is most often killed by the two primers annealing to *each other*, and neither
+primer's own `concerns` can see it: it is a property of the tube, not of a primer. It shows
+between the two cards in Design PCR primers, where it belongs to neither.
+
+`dimer_at(a, b)` is the whole of it — `self_dimer` is the case where `b` is `a`, and nothing in
+the recursion knew the two were the same molecule. What did have to change was everything
+assuming one length: the table is rectangular, each strand is asked about its own 3′ end, and
+`flank` reads each one's own end rather than the first's.
+
+`tools/pair_check.py` measures **two populations, and the reason is the point**:
+
+- **166 pairs Ori really designs**, across every sample plasmid. Primer3 finds a cross-dimer
+  above 40 °C in *none of them*. That is a real finding — choosing a primer already selects
+  against the sequences that do this — and it also means a check measured only on those cannot
+  fail, which is not a check.
+- so the range is exercised on **2,000 pairings of arbitrary oligos** out of the same plasmids,
+  which nobody would run. 21 are hot, none missed entirely, median **−2.2 °C** of Primer3 with
+  83% inside 10 °C. At 35 °C: 14% quiet, 0.2% false alarms. **The self-dimer's threshold holds
+  for pairs**, which is what the measurement was for.
+
+On the real pairs Ori reads −3.3 °C of Primer3 at the median, and the textbook primer-dimer —
+two primers whose 3′ ends are complements — comes out at 53.6 °C against Primer3's 54.8.
+
+**It refuses to ask this of a sequencing walk.** Those primers each go in a tube of their own and
+never meet, so a cross-dimer between two of them means nothing and reporting one would be
+inventing a problem.
+
+`drive52.py` drives it through the real UI rather than asserting it in a unit test: no sample
+region gives a hot pair (that is what `pair_check.py` found), so it **builds a molecule that
+must** — the same GC-rich motif at both inner ends of the region, which makes the forward and
+reverse primers near-perfect complements. Note the region has to be `1..len-1`: bare pasted bases
+load *linear*, and `1..len` there is the region that wraps right round, which is empty.
+
+### The walk picks around them (`cccacec`, 2026-11-22)
+
+`sequencing::pick` already walked a 90-base window backwards from the ideal position and took
+the first primer whose Tm was close enough. It now **passes over one whose own 3′ end is held
+down** and takes the next that is not. The window was already being walked, so it costs only the
+structure search.
+
+**A preference, never a filter.** If everything in the window is held down the best one is still
+returned: an unread stretch is a worse answer than a primer that might work, and Ori does not
+claim the ones it returns are clean either way. For the same reason a right-temperature primer
+with a held-down 3′ end still beats a wrong-temperature one — the fold is a risk and the
+temperature is a certainty.
+
+The test plants the trap at exactly the position `pick` looks at first and proves it twice: that
+the primer growing from *that* position is good enough to have been chosen and is held down, and
+that the one returned instead is not and still covers the base it had to reach. The guard against
+this becoming a filter is `a_real_walk_hands_over_nothing_that_cannot_start`, which also asserts
+pBR322 is still read end to end.
+
+### What is left
 - Known gaps in the model, all of which make Ori read a structure as *less* stable than it is:
   **multibranch loops**, the **triloop/tetraloop bonus tables** (supplementary material the paper
   does not carry), and, for dimers, any pairing *within* a copy while the two are annealed. The
@@ -2397,6 +2444,20 @@ the previous one's timer.
 
 ## Gotchas
 
+- **A check that is not run is not a check.** On 2026-11-22 the whole `tools/e2e` suite was run
+  for the first time in a while and **five scripts had been failing silently** — drive41, 42,
+  43, 45 and 48 — each broken by a commit two days earlier that nobody re-ran them after, while
+  NOTES.md went on saying they all passed. Run the ones that touch what you changed, and say in
+  the commit which ones you ran.
+- **Traces of one tube must share a name stem.** `colonies.rs` groups uploaded traces by
+  everything before the **last underscore or dash** and judges each group as its own colony,
+  replacing the single verdict with the plate when there is more than one. A script naming its
+  reads `walk0f`, `walk1f` therefore uploads a plate of fourteen colonies, and every assertion
+  about the verdict fails. Name them `pbr_w0f`. This is the app being right and the script being
+  wrong, so fix the script.
+- **A selector that is unique today will be shared tomorrow.** `.record-save` held one button
+  when `drive42.py` was written and holds three now (download the record, add it to the history,
+  search the library). Filter by the text of the one you mean.
 - **A closed `<details>` only hides its contents if its `display` is the browser's own.**
   `.file-fragment` and `.paste-fragment` are grids, so a closed one laid its contents out and
   painted them over whatever followed — the donor picker sat on top of the Method controls.

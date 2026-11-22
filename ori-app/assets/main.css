@@ -602,12 +602,23 @@ ul.warnings li { overflow-wrap: anywhere; }
 ul.warnings li::marker { color: var(--border-strong); }
 /* What a primer does to itself. Tucked under whatever it belongs to rather
    than given a card of its own: it is a note on that primer, not a finding
-   about the molecule, and most primers have none. */
-ul.structure-notes { margin-top: 6px; }
+   about the molecule, and most primers have none.
+
+   It deliberately does NOT reuse `ul.warnings`, though it looks the same:
+   drive5.py and drive8.py count `ul.warnings li` across the whole page to
+   check the assembly warnings, and a primer's own structure note appearing
+   in that count would break them for no reason anybody could see. Same
+   look, own name. */
+ul.structure-notes { margin: 6px 0 0; padding-left: 17px; display: grid; gap: 5px;
+  font-size: 12.5px; }
+ul.structure-notes li { overflow-wrap: anywhere; }
+ul.structure-notes li::marker { color: var(--border-strong); }
 .primer-card ul.structure-notes { font-size: 12px; }
 /* The pair's own note sits between the two primer cards and the product
    line, because it belongs to neither card. */
 ul.pair-note { margin: 0 0 4px; }
+/* An assembly fragment's two primers against each other, under the cards. */
+.panel > .walk-structure { margin-top: 8px; }
 .walk-structures { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
   display: grid; gap: 8px; }
 .walk-structures h4 { margin: 0; font-size: 13px; }

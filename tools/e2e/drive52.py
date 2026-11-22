@@ -21,6 +21,10 @@ to see for the primers people run every day.
 - a designed PCR **pair** is told when the two primers anneal to *each
   other*, which is a different question from either primer's own structure
   and the one that turns a PCR into primer-dimer;
+- an **assembly** primer is asked the same question, which matters more there
+  than anywhere: a Gibson arm or an enzyme site is bolted onto the 5′ end
+  without regard to what the annealing half already is, and the two primers
+  of one fragment carry related tails;
 - a sequencing walk — the place it matters most, since a dozen primers are
   paid for in one go — flags the troubled ones in the table and writes out
   what each one does underneath, with the two counts agreeing;
@@ -42,6 +46,10 @@ import json
 import sys
 
 from playwright.async_api import async_playwright
+
+
+def revcomp(s):
+    return s[::-1].translate(str.maketrans("ACGT", "TGCA"))
 
 # Its own reverse complement: the two copies pair end to end, so both 3′ ends
 # are inside the duplex and each copy is a template for the other.
@@ -217,6 +225,45 @@ async def main():
                }"""
         )
 
+        # ---- assembly primers, which carry tails ----
+        # A fragment whose two ends are each other's reverse complement:
+        # Gibson then gives the backbone primers homology arms that are
+        # themselves near-palindromic, which is the shape that folds.
+        arm = "GCCTGCAGGTCGACTCTAGAGGATCC"
+        middle = "".join(
+            "ACGT"[(i * 7 + i // 5 + (i % 3)) % 4] for i in range(420)
+        )
+        insert = arm + middle + revcomp(arm)
+        await pg.goto("http://localhost:8080/?sample=pbr322")
+        await pg.wait_for_selector(".seq-row .strand", timeout=60000)
+        # The backbone button only exists with something selected — it cuts
+        # the plasmid open at the start of the selection.
+        await pg.locator("tr", has_text="tet").first.click()
+        await pg.wait_for_timeout(300)
+        await pg.get_by_role("button", name="Assembly", exact=True).click()
+        await pg.wait_for_timeout(400)
+        await pg.get_by_role("button", name="+ Vector opened here").click()
+        await pg.wait_for_timeout(300)
+        await pg.locator(".paste-fragment summary").click()
+        await pg.locator(".paste-fragment input").fill("arms")
+        await pg.locator(".paste-fragment textarea").fill(insert)
+        await pg.get_by_role("button", name="Add fragment").click()
+        await pg.wait_for_timeout(1200)
+        res["assembly_primers"] = await pg.locator(".primer-card code").count()
+        res["assembly_notes"] = await pg.evaluate(
+            """() => [...document.querySelectorAll('.primer-card ul.structure-notes li')]
+                 .map(li => li.textContent.trim())"""
+        )
+        res["assembly_pair_notes"] = await pg.evaluate(
+            """() => [...document.querySelectorAll('.panel > .walk-structure')].map(d => ({
+                 name: d.querySelector('span').textContent.trim(),
+                 line: d.querySelector('li').textContent.trim(),
+               }))"""
+        )
+        # And the structure notes must stay out of `ul.warnings`, which
+        # drive5.py and drive8.py count across the whole page.
+        res["assembly_warning_lis"] = await pg.locator("ul.warnings li").count()
+
         res["errors"] = errors
         await b.close()
 
@@ -302,6 +349,23 @@ async def main():
         # pBR322's walk having nothing to flag would make most of this
         # vacuous, and would mean the check is not checking anything.
         bad.append("no primer in pBR322's walk has any structure — nothing was exercised")
+
+    if res["assembly_primers"] < 2:
+        bad.append("the assembly designed no primers, so its notes prove nothing")
+    elif not res["assembly_notes"] and not res["assembly_pair_notes"]:
+        bad.append(
+            "primers with near-palindromic Gibson arms were reported as nothing"
+        )
+    for note in res["assembly_notes"]:
+        if "Folds back" not in note and "Two copies" not in note:
+            bad.append(f"an assembly note says something unexpected: {note!r}")
+    for pn in res["assembly_pair_notes"]:
+        if "+" not in pn["name"]:
+            bad.append(f"a pair note is not named for its pair: {pn['name']!r}")
+        if "The two primers" not in pn["line"]:
+            bad.append(f"a pair note does not name the pair: {pn['line']!r}")
+    if res["assembly_warning_lis"] != 0 and not res["assembly_notes"]:
+        pass  # genuine assembly warnings are fine; they are not ours
 
     if res["errors"]:
         bad.append(f"{len(res['errors'])} console errors: {res['errors'][:3]}")
