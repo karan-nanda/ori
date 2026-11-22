@@ -134,21 +134,39 @@ fn hairpin_loop(s: &[u8], i: usize, j: usize) -> Option<(f64, f64)> {
     Some((dh, ds))
 }
 
-/// Energy of going from the pair `(i, j)` in to the pair `(k, l)`, with
-/// whatever unpaired bases lie between them on each side.
-fn between(s: &[u8], i: usize, j: usize, k: usize, l: usize) -> Option<(f64, f64)> {
-    let left = k - i - 1;
-    let right = j - l - 1;
+/// One pair of a helix, as the two bases that make it plus the two bases
+/// lying one step further along each strand — which is everything the loop
+/// arithmetic needs to know about it.
+///
+/// `b` is the partner base. `t_on` and `b_on` are the next bases *towards
+/// the loop* on each strand; they are only read when there is a loop to
+/// stack against, so `b'.'` stands in where the strand stops.
+struct End {
+    t: u8,
+    b: u8,
+    t_on: u8,
+    b_on: u8,
+}
+
+/// Energy of crossing from one helix end to the next, over `left` unpaired
+/// bases on the top strand and `right` on the partner.
+///
+/// Shared by the hairpin recursion and the dimer one. The two have opposite
+/// index arithmetic — a hairpin's partner runs back down the same array
+/// while a dimer's runs along another — so what they share is this, stated
+/// in bases rather than in positions. One copy of the paper's loop rules,
+/// not two.
+fn junction(left: usize, right: usize, out: &End, inn: &End) -> Option<(f64, f64)> {
     match (left, right) {
         // Straight stack, no unpaired bases.
-        (0, 0) => thermo::step([s[i], s[k]], [s[j], s[l]]),
+        (0, 0) => thermo::step([out.t, inn.t], [out.b, inn.b]),
         // A bulge on one side only.
         (0, n) | (n, 0) => {
             let (mut dh, mut ds) = thermo::loop_hs(Loop::Bulge, n)?;
             if n == 1 {
                 // The paper is explicit: across a bulge of one, the pairs
                 // either side still stack as though it were not there.
-                let (h, sd) = thermo::step([s[i], s[k]], [s[j], s[l]])?;
+                let (h, sd) = thermo::step([out.t, inn.t], [out.b, inn.b])?;
                 dh += h;
                 ds += sd;
             }
@@ -156,11 +174,25 @@ fn between(s: &[u8], i: usize, j: usize, k: usize, l: usize) -> Option<(f64, f64
         }
         // An internal loop on both sides.
         (1, 1) => {
+            // If the two bases facing each other across this "loop" can
+            // pair, it is not a loop: it is a base pair, and the path that
+            // goes through it as one is the same structure. Both come out
+            // at exactly the same energy — the two steps below *are* the
+            // two stacks either side of that pair — so the search would
+            // otherwise have two descriptions of one molecule and report
+            // whichever it reached first. It reported the one that pairs
+            // fewer bases: a perfect 16-base duplex came out as eleven
+            // pairs with five "mismatches" in it, every one of them a
+            // Watson–Crick pair. Refusing it here leaves the stacking path
+            // to describe it, which is the honest description.
+            if can_pair(out.t_on, out.b_on) {
+                return None;
+            }
             // The paper: an internal loop of two is a single mismatch, and
             // is taken from the mismatch parameters rather than the loop
             // table. Both steps across it are mismatched.
-            let (h1, s1) = thermo::step([s[i], s[i + 1]], [s[j], s[j - 1]])?;
-            let (h2, s2) = thermo::step([s[k - 1], s[k]], [s[l + 1], s[l]])?;
+            let (h1, s1) = thermo::step([out.t, out.t_on], [out.b, out.b_on])?;
+            let (h2, s2) = thermo::step([inn.t_on, inn.t], [inn.b_on, inn.b])?;
             Some((h1 + h2, s1 + s2))
         }
         (a, b) => {
@@ -170,17 +202,28 @@ fn between(s: &[u8], i: usize, j: usize, k: usize, l: usize) -> Option<(f64, f64
             let asym = thermo::ASYMMETRY_PER_BASE * a.abs_diff(b) as f64;
             ds += -asym * 1000.0 / thermo::T37;
             // Each closing pair stacks against the first unpaired base.
-            if let Some((h, sd)) = thermo::terminal_mismatch([s[i], s[i + 1]], [s[j], s[j - 1]]) {
+            if let Some((h, sd)) = thermo::terminal_mismatch([out.t, out.t_on], [out.b, out.b_on]) {
                 dh += h;
                 ds += sd;
             }
-            if let Some((h, sd)) = thermo::terminal_mismatch([s[l], s[l + 1]], [s[k], s[k - 1]]) {
+            if let Some((h, sd)) = thermo::terminal_mismatch([inn.b, inn.b_on], [inn.t, inn.t_on]) {
                 dh += h;
                 ds += sd;
             }
             Some((dh, ds))
         }
     }
+}
+
+/// Energy of going from the pair `(i, j)` in to the pair `(k, l)`, with
+/// whatever unpaired bases lie between them on each side.
+fn between(s: &[u8], i: usize, j: usize, k: usize, l: usize) -> Option<(f64, f64)> {
+    junction(
+        k - i - 1,
+        j - l - 1,
+        &End { t: s[i], b: s[j], t_on: s[i + 1], b_on: s[j - 1] },
+        &End { t: s[k], b: s[l], t_on: s[k - 1], b_on: s[l + 1] },
+    )
 }
 
 /// The most stable hairpin this strand can make, or `None` if it can make
@@ -314,6 +357,311 @@ pub fn hairpin(seq: &[u8]) -> Option<Hairpin> {
     })
 }
 
+/// Two copies of one primer annealed to each other.
+///
+/// Every position is in the strand's own 5′→3′ numbering, both sides, so
+/// they read the way a user reads the primer they ordered. A pair
+/// `(t, p)` means base `t` of one copy against base `p` of the other —
+/// and `p` counts *down* as `t` counts up, because the copies lie
+/// antiparallel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelfDimer {
+    /// The base pairs, from the top strand's 5′ end onwards.
+    pub pairs: Vec<(usize, usize)>,
+    /// ΔH kcal/mol and ΔS cal/(mol·K) of the whole structure.
+    pub dh: f64,
+    pub ds: f64,
+    /// Free energy at 37 °C, kcal/mol. Negative is stable.
+    pub dg37: f64,
+    /// Where it melts, °C — by the *two-strand* equation, because two
+    /// molecules have to find each other. Carries the concentration that
+    /// implies, unlike a hairpin.
+    pub tm: f64,
+    /// Is a 3′ end inside the duplex?
+    ///
+    /// This is the question, not the stability. A dimer that merely ties up
+    /// primer costs yield; one that pairs a 3′ end is a *template*, and the
+    /// polymerase extends the two copies into each other. That product then
+    /// amplifies on its own for the rest of the run, and it is short, so it
+    /// out-competes the thing being made.
+    pub extends: bool,
+}
+
+impl SelfDimer {
+    /// How many bases are actually paired. Not the same as the span: a
+    /// dimer may be several short helices with loops between them, which is
+    /// how most real ones look.
+    pub fn paired(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// The stretch of the top copy the structure covers, inclusive.
+    pub fn top(&self) -> Option<(usize, usize)> {
+        Some((self.pairs.first()?.0, self.pairs.last()?.0))
+    }
+
+    /// The stretch of the other copy it covers, inclusive. Reported 5′→3′
+    /// like everything else, so `partner().0` is the *last* pair's partner
+    /// index.
+    pub fn partner(&self) -> Option<(usize, usize)> {
+        Some((self.pairs.last()?.1, self.pairs.first()?.1))
+    }
+
+    /// The helices, each a run of consecutive pairs with nothing unpaired
+    /// inside it: `(top start, partner start counting down, length)`.
+    ///
+    /// What the drawing is made of, and what makes a dimer legible — "four
+    /// 4-base helices" is a different thing from "16 bases paired".
+    pub fn helices(&self) -> Vec<(usize, usize, usize)> {
+        let mut out: Vec<(usize, usize, usize)> = Vec::new();
+        for &(t, p) in &self.pairs {
+            match out.last_mut() {
+                Some(h) if h.0 + h.2 == t && h.2 + p == h.1 => h.2 += 1,
+                _ => out.push((t, p, 1)),
+            }
+        }
+        out
+    }
+}
+
+/// Where a self-dimer is worth speaking up about, °C.
+///
+/// **Calibrated, not chosen** — `tools/dimer_check.py` sweeps it against
+/// Primer3's `calc_homodimer` the way [`WORTH_WARNING_C`] was swept against
+/// `calc_hairpin`. The rule that set the hairpin threshold does not settle
+/// this one on its own: *no* everyday primer is flagged at any threshold
+/// down to 30 °C, because the end stacks that make Ori agree with Primer3
+/// also keep the everyday primers' own dimers cold. So the tie-break is
+/// the false-alarm rate, which is what a screen's credibility is made of.
+///
+/// At 35 °C Ori stays quiet on 6% of the dimers Primer3 puts above 40 °C —
+/// better than the 12% accepted for hairpins — and speaks up on 0.6% of
+/// 6,641 arbitrary primers out of the sample plasmids. Dropping to 30 °C
+/// buys the last 6% for six times the noise (3.6%), which is the trade that
+/// gets a warning ignored.
+pub const DIMER_WORTH_WARNING_C: f64 = 35.0;
+
+/// How close to the 3′ end a pair has to be for the dimer to count as
+/// extendable. A polymerase needs the last base paired to start; one
+/// unpaired base at the end is a frayed terminus a polymerase still gets
+/// hold of, and past that it does not.
+pub const EXTENDS_REACH: usize = 2;
+
+/// The most stable way two copies of this primer can anneal to each other.
+///
+/// # What it searches
+///
+/// Every structure the two copies can make as a **chain of helices with
+/// bulges and internal loops between them** — the same loop rules the
+/// hairpin recursion uses, through [`junction`], but between two molecules
+/// instead of within one.
+///
+/// Searching only *one* contiguous duplex is not enough, and that is
+/// measured rather than assumed: that model stayed quiet on 75% of the
+/// dimers Primer3 puts above 40 °C, because the hot ones are rarely one
+/// helix. `GCCCCGTGGCCGGGGGAC` dimerises as four separate four-base
+/// helices with a base or two unpaired between them, and reading it as its
+/// best single helix put it at 2 °C against Primer3's 41 °C. The first
+/// model was thrown away rather than shipped, which is the same thing that
+/// happened to the first hairpin model for the same reason.
+///
+/// Ranked by free energy at 37 °C, never by melting temperature: Tm is
+/// ΔH/ΔS and a structure whose entropy comes out near zero reports an
+/// enormous one, which is the mistake that put a hairpin at 35,000 °C at
+/// the top of the list.
+///
+/// **Multibranch structures are still left out** — three or more helices
+/// meeting at one loop — as is any pairing *within* either copy while they
+/// are annealed to each other. Both make Ori read a structure as less
+/// stable than it is, which costs silence rather than a wrong answer.
+/// `tools/dimer_check.py` measures how much silence.
+///
+/// `None` when the two copies cannot pair at all.
+pub fn self_dimer(seq: &[u8]) -> Option<SelfDimer> {
+    self_dimer_at(seq, crate::primer::TmConditions::default())
+}
+
+/// Which end of a dimer's duplex is being closed off: the one towards the
+/// top strand's 5′ end, or the one towards its 3′ end.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Outer,
+    Inner,
+}
+
+/// What hangs off one end of a dimer's duplex.
+///
+/// A base sitting just outside the last pair still stacks on it, and it is
+/// worth real stability — a dangling purine can be most of a base pair.
+/// Leaving these out is why Ori first read every dimer about 14 °C colder
+/// than Primer3 did.
+///
+/// With a base on *both* strands the two do not act independently: they
+/// face each other across the helix end, which is one terminal stack and is
+/// measured as one thing. This is the same correction the hairpin search
+/// needed, and getting it wrong in the other direction — two separate
+/// dangling ends — over-rates the end by about 5 °C.
+///
+/// `(0.0, 0.0)` where the strands both stop, which is a blunt end with
+/// nothing to stack.
+fn flank(s: &[u8], r: &[u8], i: usize, j: usize, side: Side) -> (f64, f64) {
+    let n = s.len();
+    // The next base along each strand, going *out* of the duplex.
+    let (t_out, b_out) = match side {
+        Side::Outer => (i.checked_sub(1), j.checked_sub(1)),
+        Side::Inner => ((i + 1 < n).then_some(i + 1), (j + 1 < n).then_some(j + 1)),
+    };
+    // Both arrays are written in their own reading order — 5′→3′ for the
+    // top, and `r` is already 3′→5′ — and position 0 faces position 0, the
+    // same convention `thermo::step` and `thermo::duplex` are indexed by.
+    // So the `.` standing for a strand that has stopped goes in the slot
+    // *facing* the base that hangs over, not wherever it fits.
+    let found = match (side, t_out, b_out) {
+        (Side::Outer, Some(a), Some(b)) => {
+            thermo::terminal_mismatch([s[a], s[i]], [r[b], r[j]])
+        }
+        (Side::Outer, Some(a), None) => thermo::dangling([s[a], s[i]], [b'.', r[j]]),
+        (Side::Outer, None, Some(b)) => thermo::dangling([b'.', s[i]], [r[b], r[j]]),
+        (Side::Inner, Some(a), Some(b)) => {
+            thermo::terminal_mismatch([s[i], s[a]], [r[j], r[b]])
+        }
+        (Side::Inner, Some(a), None) => thermo::dangling([s[i], s[a]], [r[j], b'.']),
+        (Side::Inner, None, Some(b)) => thermo::dangling([s[i], b'.'], [r[j], r[b]]),
+        (_, None, None) => None,
+    };
+    found.unwrap_or((0.0, 0.0))
+}
+
+/// [`self_dimer`] at stated salt and primer concentration, which matter here
+/// in a way they do not for a hairpin: two molecules have to meet.
+pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<SelfDimer> {
+    let s = dna::clean(seq);
+    let n = s.len();
+    if n < 2 {
+        return None;
+    }
+    // The partner molecule, written 3′→5′ so that it faces `s` the way
+    // `thermo::duplex` wants its bottom strand. It is the *same* sequence
+    // reversed — not reverse-complemented — because it is another copy of
+    // the same molecule, and turning it round is what reversing does.
+    let r: Vec<u8> = s.iter().rev().copied().collect();
+
+    // How a pair was arrived at: the first of its helix, or in from an
+    // earlier pair.
+    #[derive(Clone, Copy)]
+    enum From {
+        Start,
+        After(usize, usize),
+    }
+    // d[i][j] = the best structure whose innermost pair is top `i` against
+    // partner `j` (in the reversed array `r`), as (ΔH, ΔS) *without* the
+    // closing penalty at the inner end — that is added when the structure
+    // is finished, so one table serves every place it could end.
+    let mut d: Vec<Vec<Option<(f64, f64, From)>>> = vec![vec![None; n]; n];
+
+    let mut best: Option<(f64, f64, usize, usize)> = None;
+    for i in 0..n {
+        for j in 0..n {
+            if !can_pair(s[i], r[j]) {
+                continue;
+            }
+            // Starting a structure here: the duplex's outer end, which
+            // carries the same initiation penalty `thermo::duplex` puts on
+            // the first base pair of a plain duplex, plus whatever hangs
+            // off that end.
+            let (h0, s0) = crate::primer::terminal(s[i]);
+            let (fh, fs) = flank(&s, &r, i, j, Side::Outer);
+            let mut cell: Option<(f64, f64, From)> = Some((h0 + fh, s0 + fs, From::Start));
+            let consider = |dh: f64, ds: f64, how: From, cell: &mut Option<(f64, f64, From)>| {
+                let dg = thermo::dg37(dh, ds);
+                if cell.is_none_or(|(bh, bs, _)| dg < thermo::dg37(bh, bs)) {
+                    *cell = Some((dh, ds, how));
+                }
+            };
+            // Coming in from an earlier pair, over whatever is unpaired
+            // between the two.
+            for k in i.saturating_sub(MAX_LOOP + 1)..i {
+                let left = i - k - 1;
+                for l in j.saturating_sub(MAX_LOOP + 1 - left)..j {
+                    let right = j - l - 1;
+                    if left + right > MAX_LOOP {
+                        continue;
+                    }
+                    let Some((kdh, kds, _)) = d[k][l] else { continue };
+                    // `t_on`/`b_on` are the bases facing the loop, and are
+                    // only read when there is a loop; `k + 1`/`l + 1` are in
+                    // range whenever there is.
+                    let out = End {
+                        t: s[k],
+                        b: r[l],
+                        t_on: s[(k + 1).min(n - 1)],
+                        b_on: r[(l + 1).min(n - 1)],
+                    };
+                    let inn = End {
+                        t: s[i],
+                        b: r[j],
+                        t_on: s[i.saturating_sub(1)],
+                        b_on: r[j.saturating_sub(1)],
+                    };
+                    let Some((jdh, jds)) = junction(left, right, &out, &inn) else { continue };
+                    consider(kdh + jdh, kds + jds, From::After(k, l), &mut cell);
+                }
+            }
+            d[i][j] = cell;
+            // Finishing here: close the inner end and see whether this is
+            // the most stable thing the two copies do.
+            if let Some((dh, ds, _)) = cell {
+                let (h1, s1) = crate::primer::terminal(s[i]);
+                let (fh, fs) = flank(&s, &r, i, j, Side::Inner);
+                let (dh, ds) = (dh + h1 + fh, ds + s1 + fs);
+                // A lone base pair is not a structure; nothing stacks.
+                if matches!(cell, Some((_, _, From::Start))) {
+                    continue;
+                }
+                let dg = thermo::dg37(dh, ds);
+                if best.is_none_or(|(bh, bs, _, _)| dg < thermo::dg37(bh, bs)) {
+                    best = Some((dh, ds, i, j));
+                }
+            }
+        }
+    }
+
+    let (dh, ds, i0, j0) = best?;
+    // Walk the choices back out into the list of pairs, nearest the top
+    // strand's 5′ end first.
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (i0, j0);
+    loop {
+        // Partner positions back in its own 5′→3′ numbering: `r[k]` is
+        // `s[n - 1 - k]`.
+        pairs.push((i, n - 1 - j));
+        match d[i][j] {
+            Some((_, _, From::After(k, l))) => {
+                i = k;
+                j = l;
+            }
+            _ => break,
+        }
+    }
+    pairs.reverse();
+
+    // A dimer melts by the two-strand equation — two molecules have to find
+    // each other, so how much primer is in the tube matters, which is the
+    // thing that makes this different from a hairpin. `n` is the number of
+    // base pairs for the salt correction, and the span is handed over so
+    // that a duplex which is its own reverse complement gets the symmetry
+    // convention it is owed.
+    let span = (pairs.first()?.0, pairs.last()?.0);
+    let tm = crate::primer::tm_from(dh, ds, pairs.len(), &s[span.0..=span.1], cond)?;
+
+    let last = n - 1;
+    let extends = pairs
+        .iter()
+        .any(|&(t, p)| t + EXTENDS_REACH > last || p + EXTENDS_REACH > last);
+
+    Some(SelfDimer { pairs, dh, ds, dg37: thermo::dg37(dh, ds), tm, extends })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +748,221 @@ mod tests {
         // And one whose stem is nowhere near it.
         let away = hairpin(b"GCGCGCTTTTTGCGCGCAAAAAAAAAAAAAAAA").expect("folds at the 5′ end");
         assert!(!away.covers_three_prime(33, 3), "{:?}", away.pairs);
+    }
+
+    /// Every pair a dimer reports has to be a pairing the two copies can
+    /// really make, and the pairs have to run *opposite* ways along the two
+    /// strands, because that is what antiparallel means. Reporting the
+    /// partner's numbering the right way up would draw the duplex
+    /// backwards, and the drawing is the whole output.
+    #[test]
+    fn the_pairs_run_opposite_ways_and_are_all_real() {
+        let mut checked = 0;
+        for seq in [
+            &b"GCGCGCGCGCGCGCGC"[..],
+            &b"ATGACCATGATTACGCCAAGC"[..],
+            &b"AAAAAGCGCGCGCGC"[..],
+            &b"GGGGGGGGGGCCCCCCCCCC"[..],
+            &b"TTGTGAGCGGATAACAATTTC"[..],
+            &b"GCCCCGTGGCCGGGGGAC"[..],
+        ] {
+            let Some(d) = self_dimer(seq) else { continue };
+            let s = dna::clean(seq);
+            assert!(d.paired() >= 2, "{seq:?}: a lone pair is not a structure");
+            for &(t, p) in &d.pairs {
+                assert!(t < s.len() && p < s.len(), "{seq:?}: {t}/{p} is off the end");
+                assert!(
+                    can_pair(s[t], s[p]),
+                    "{seq:?}: {t}/{p} is {}/{}, which do not pair",
+                    s[t] as char,
+                    s[p] as char
+                );
+            }
+            for w in d.pairs.windows(2) {
+                assert!(w[0].0 < w[1].0, "the top strand runs 5′→3′: {:?}", d.pairs);
+                assert!(w[0].1 > w[1].1, "the partner runs the other way: {:?}", d.pairs);
+            }
+            checked += 1;
+        }
+        assert!(checked >= 5, "only {checked} dimers were checked");
+    }
+
+    /// A real dimer is usually several short helices with a base or two
+    /// unpaired between them, not one long run — and a model that could
+    /// only see one run stayed quiet on three quarters of the dimers
+    /// Primer3 finds. This is the case that measurement turned up, so it is
+    /// the case that is pinned.
+    #[test]
+    fn a_dimer_can_be_a_chain_of_helices_with_loops_between() {
+        let d = self_dimer(b"GCCCCGTGGCCGGGGGAC").expect("this dimerises");
+        let helices = d.helices();
+        assert!(
+            helices.len() >= 3,
+            "Primer3 finds four short helices here; Ori found {}: {:?}",
+            helices.len(),
+            helices
+        );
+        assert!(d.paired() >= 12, "{} bases paired: {:?}", d.paired(), d.pairs);
+        assert!(d.dg37 < -8.0, "and it is stable: {}", d.dg37);
+        // Every helix is a run of consecutive pairs on both strands, which
+        // is the claim `helices` makes.
+        for &(t, p, len) in &helices {
+            for x in 0..len {
+                assert!(
+                    d.pairs.contains(&(t + x, p - x)),
+                    "helix {t}/{p}×{len} claims a pair that is not in {:?}",
+                    d.pairs
+                );
+            }
+        }
+    }
+
+    /// A primer that is its own reverse complement dimerises end to end,
+    /// and that is the worst case there is: both 3′ ends are paired, so
+    /// each copy is a full-length template for the other.
+    #[test]
+    fn a_self_complementary_primer_is_the_worst_case() {
+        // Its own reverse complement, 16 bases of G/C.
+        let d = self_dimer(b"GGGGGGGGCCCCCCCC").expect("this dimerises");
+        assert_eq!(d.paired(), 16, "the whole thing pairs: {d:?}");
+        assert_eq!(d.helices().len(), 1, "in one helix: {:?}", d.helices());
+        assert!(d.extends, "both 3′ ends are in it: {d:?}");
+        assert!(d.dg37 < -10.0, "and it is very stable: {}", d.dg37);
+    }
+
+    /// A dimer melts by the *two-strand* equation, so unlike a hairpin it
+    /// depends on how much primer is in the tube. Using the unimolecular
+    /// equation here — or the two-strand one for a hairpin — is not a small
+    /// error, and this is what pins the two apart.
+    #[test]
+    fn a_dimer_cares_how_much_primer_is_in_the_tube() {
+        use crate::primer::TmConditions;
+        let seq = b"GCGCGCGCGCGCGCGC";
+        let dilute =
+            self_dimer_at(seq, TmConditions { na_mm: 50.0, primer_nm: 1.0 }).expect("dimer");
+        let strong =
+            self_dimer_at(seq, TmConditions { na_mm: 50.0, primer_nm: 5000.0 }).expect("dimer");
+        assert!(
+            strong.tm > dilute.tm + 5.0,
+            "more primer, more dimer: {} vs {}",
+            strong.tm,
+            dilute.tm
+        );
+        // The stability at 37 °C is a property of the structure and does
+        // not move with concentration.
+        assert!((strong.dg37 - dilute.dg37).abs() < 1e-9);
+    }
+
+    /// The thing worth warning about is a paired 3′ end, not a stable
+    /// duplex — so a dimer that ties the two copies together in the middle
+    /// and leaves both 3′ ends free must not claim it extends.
+    #[test]
+    fn a_dimer_away_from_the_three_prime_end_does_not_claim_to_extend() {
+        // GC block in the middle, A/T tails either side: the copies meet
+        // over the block, and the 3′ ends dangle past it unpaired.
+        let d = self_dimer(b"AAAAAGGGGCCCCAAAAA").expect("the block pairs");
+        assert!(d.dg37 < -3.0, "it is a real duplex: {}", d.dg37);
+        assert!(!d.extends, "but no 3′ end is in it: {d:?}");
+    }
+
+    /// Nothing may be invented for a primer whose copies cannot pair.
+    #[test]
+    fn two_copies_that_cannot_pair_have_no_dimer() {
+        assert!(self_dimer(b"AAAAAAAAAAAAAAAAAAAA").is_none());
+        assert!(self_dimer(b"A").is_none());
+        assert!(self_dimer(b"").is_none());
+    }
+
+    /// The positions and the energy have to describe the *same* structure.
+    ///
+    /// This is the test that interrogates the output rather than the
+    /// search: take the two spans as reported, build that duplex from the
+    /// sequence with [`thermo::duplex`] — the independently checked path,
+    /// held to Biopython by `thermo_check.py` — and insist it comes out at
+    /// the energy the search claimed. An off-by-one in turning the
+    /// partner's numbering round would pass every other assertion here and
+    /// draw the duplex in the wrong place.
+    ///
+    /// It can only be asked of a dimer with nothing hanging over either
+    /// end, since `duplex` knows nothing about dangling bases — so it is
+    /// asked of primers that pair over their whole length, and
+    /// [`the_overhanging_bases_can_only_add_stability`] covers the rest.
+    #[test]
+    fn the_energy_belongs_to_the_positions_reported() {
+        let mut checked = 0;
+        for seq in [&b"GGGGGGGGCCCCCCCC"[..], &b"GGGGGCCCCC"[..], &b"GGGGCCCC"[..]] {
+            let d = self_dimer(seq).expect("its own reverse complement dimerises");
+            let s = dna::clean(seq);
+            assert_eq!(d.helices().len(), 1, "{seq:?}: {:?}", d.helices());
+            let (ta, tb) = d.top().expect("a structure has a span");
+            let (pa, pb) = d.partner().expect("a structure has a span");
+            assert_eq!(
+                (ta, tb, pa, pb),
+                (0, s.len() - 1, 0, s.len() - 1),
+                "{seq:?} pairs over its whole length, so neither end hangs over"
+            );
+            let top = &s[ta..=tb];
+            // The partner, written 3′→5′ to face `top`: its span read
+            // backwards from its 3′-most reported base.
+            let bottom: Vec<u8> = (pa..=pb).rev().map(|k| s[k]).collect();
+            let (dh, ds) = thermo::duplex(top, &bottom)
+                .expect("the reported duplex must be one the tables hold");
+            assert!(
+                (dh - d.dh).abs() < 1e-9 && (ds - d.ds).abs() < 1e-9,
+                "{seq:?}: reported ({}, {}) but {:?}/{:?} is ({dh}, {ds})",
+                d.dh,
+                d.ds,
+                std::str::from_utf8(top),
+                std::str::from_utf8(&bottom),
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+    }
+
+    /// Bases hanging past the end of the duplex stack onto it, so they can
+    /// only make a dimer *more* stable than the bare base pairs — never
+    /// less. Leaving them out is what put Ori 14 °C below Primer3 on every
+    /// dimer it found; getting their sign or their facing wrong would show
+    /// up here as a structure less stable than its own base pairs.
+    #[test]
+    fn the_overhanging_bases_can_only_add_stability() {
+        let mut checked = 0;
+        for seq in [
+            &b"ATGACCATGATTACGCCAAGC"[..],
+            &b"AAAAAGGGGCCCCAAAAA"[..],
+            &b"GTAAAACGACGGCCAGT"[..],
+            &b"TAATACGACTCACTATAGGG"[..],
+            &b"CAGGAAACAGCTATGAC"[..],
+            &b"AAAAAAGGGGCCCCAA"[..],
+        ] {
+            let Some(d) = self_dimer(seq) else { continue };
+            if d.helices().len() != 1 {
+                continue;
+            }
+            let s = dna::clean(seq);
+            let (ta, tb) = d.top().expect("span");
+            let (pa, pb) = d.partner().expect("span");
+            let top = &s[ta..=tb];
+            let bottom: Vec<u8> = (pa..=pb).rev().map(|k| s[k]).collect();
+            let (dh, ds) = thermo::duplex(top, &bottom).expect("a duplex the tables hold");
+            let bare = thermo::dg37(dh, ds);
+            assert!(
+                d.dg37 <= bare + 1e-9,
+                "{seq:?}: {} bare, {} with its ends — the ends made it worse",
+                bare,
+                d.dg37
+            );
+            // And where something really does hang over, it is worth
+            // something: a dangling base is not free.
+            if ta > 0 || tb + 1 < s.len() {
+                assert!(
+                    d.dg37 < bare,
+                    "{seq:?}: bases hang over the end and added nothing"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked >= 4, "only {checked} dimers were checked");
     }
 }
