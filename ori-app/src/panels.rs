@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use ori_core::digest;
 use ori_core::excise;
+use ori_core::fold;
 use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::primer::{self, TmConditions};
 use ori_core::sequencing;
@@ -570,6 +571,28 @@ fn EnzymesPanel() -> Element {
     }
 }
 
+/// What a primer does to itself, where there is anything to say.
+///
+/// Renders nothing at all most of the time, and that is the point: Ori
+/// reports the structures it finds and stays quiet otherwise, so there is
+/// deliberately no "looks fine" state for this to draw. Anything that
+/// turned the quiet into reassurance would be making a claim
+/// `ori_core::fold` refuses to make — see `WORTH_WARNING_C`.
+#[component]
+fn StructureNotes(seq: Vec<u8>, cond: TmConditions) -> Element {
+    let c = fold::concerns(&seq, cond);
+    if !c.any() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "warnings structure-notes",
+            for line in c.lines(ori_core::dna::clean(&seq).len()) {
+                li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
+            }
+        }
+    }
+}
+
 /// The three halves — thirds — of the Primers tab: designing what to
 /// sequence, reading back what came of it, and comparing the result with
 /// another sequence somebody already has. A view switch rather than more
@@ -680,7 +703,7 @@ fn PrimersPanel() -> Element {
 
         h3 { "Primer check" }
         p { class: "muted small-text",
-            "Paste a primer to get its Tm and see where it binds (the 3′-most 15 nt must match; 5′ tails are fine)."
+            "Paste a primer to get its Tm, see where it binds (the 3′-most 15 nt must match; 5′ tails are fine), and be told if it folds on itself or pairs with another copy of itself."
         }
         input {
             class: "mono wide",
@@ -706,6 +729,7 @@ fn PrimersPanel() -> Element {
                     }
                 }
             }
+            StructureNotes { seq: cleaned.clone(), cond }
             for h in hits.iter().copied() {
                 div {
                     class: "hit",
@@ -783,6 +807,7 @@ fn PrimersPanel() -> Element {
                                 span { class: "warn", "no 3′ GC clamp" }
                             }
                         }
+                        StructureNotes { seq: d.forward.seq.clone(), cond }
                     }
                     div { class: "primer-card",
                         div { class: "primer-title",
@@ -798,6 +823,7 @@ fn PrimersPanel() -> Element {
                                 span { class: "warn", "no 3′ GC clamp" }
                             }
                         }
+                        StructureNotes { seq: d.reverse.seq.clone(), cond }
                     }
                     p { class: "stats",
                         span { "Product {d.product_len} bp" }
@@ -896,6 +922,37 @@ fn PrimersPanel() -> Element {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let to_order = n_primers - already;
+                // A primer you already have keeps its own name; a new one is
+                // named after the file and where it sits. Worked out once, so
+                // the table and the structure notes below cannot disagree
+                // about which primer is which.
+                let name_of = |sp: &sequencing::SeqPrimer| match &sp.owned {
+                    Some(had) => had.clone(),
+                    None => format!("{stem}_{}{}", sp.letter(), sp.position()),
+                };
+                // What the set does to itself. This is where it matters most:
+                // a walk hands over a dozen primers at once and they are all
+                // paid for before anybody runs one. Primers already in hand
+                // are included — the point is which traces will come back
+                // empty, not which invoice they are on.
+                let structures: Vec<(String, Vec<fold::Line>)> = w
+                    .primers
+                    .iter()
+                    .filter_map(|sp| {
+                        let c = fold::concerns(&sp.primer.seq, cond);
+                        c.any().then(|| (name_of(sp), c.lines(sp.primer.seq.len())))
+                    })
+                    .collect();
+                // How many are the serious kind is the thing to say first.
+                // Four primers with a cold fold and four that cannot start
+                // are the same count and a different morning, and a heading
+                // that cannot tell them apart is one that gets ignored.
+                let serious = structures
+                    .iter()
+                    .filter(|(_, lines)| lines.iter().any(|l| l.serious))
+                    .count();
+                let troubled: std::collections::HashSet<String> =
+                    structures.iter().map(|(n, _)| n.clone()).collect();
                 rsx! {
                     div { class: "stats",
                         span { "{counted}" }
@@ -939,11 +996,8 @@ fn PrimersPanel() -> Element {
                                 {
                                     let seq = String::from_utf8_lossy(&sp.primer.seq).into_owned();
                                     let (tm, nt) = (sp.primer.tm, sp.primer.seq.len());
-                                    // A primer you already have keeps its own name.
-                                    let name = match &sp.owned {
-                                        Some(had) => had.clone(),
-                                        None => format!("{stem}_{}{}", sp.letter(), sp.position()),
-                                    };
+                                    let name = name_of(&sp);
+                                    let troubles = troubled.contains(&name);
                                     let have_it = sp.owned.is_some();
                                     // Which way the trace runs, not just where it lands.
                                     let reads = if sp.letter() == 'R' {
@@ -967,11 +1021,39 @@ fn PrimersPanel() -> Element {
                                                 if have_it {
                                                     span { class: "muted", " · have it" }
                                                 }
+                                                if troubles {
+                                                    span { class: "warn", " ⚠" }
+                                                }
                                             }
                                             td { class: "mono small-text", "{seq}" }
                                             td { class: "num", "{at}" }
                                             td { class: "num muted", "{tm:.0} °C · {nt} nt" }
                                             td { class: "num muted", "{reads}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !structures.is_empty() {
+                        div { class: "walk-structures",
+                            h4 {
+                                "{structures.len()} of these fold or pair with themselves"
+                                if serious == 0 {
+                                    span { class: "muted", " · none over a 3′ end" }
+                                } else {
+                                    span { class: "warn", " · {serious} over a 3′ end" }
+                                }
+                            }
+                            p { class: "muted small-text",
+                                "A fold away from the 3′ end costs some yield and no more. One over the 3′ end, or a pair of copies that anneal there, is what gives a blank trace — and then the stretch that primer was for stays unread, which is the thing the walk was for. Worth looking at before the order goes out."
+                            }
+                            for (name, lines) in structures.iter().cloned() {
+                                div { class: "walk-structure",
+                                    span { class: "mono small-text", "{name}" }
+                                    ul { class: "warnings structure-notes",
+                                        for line in lines {
+                                            li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
                                         }
                                     }
                                 }

@@ -88,6 +88,16 @@ impl Hairpin {
         self.pairs.last().copied()
     }
 
+    /// How many bases the loop turns through at the top of the stem.
+    ///
+    /// Worth saying alongside the stem: two base pairs over a three-base
+    /// loop holds together far warmer than two base pairs sounds like it
+    /// should, and a reader told only "2 bp stem" will reasonably not
+    /// believe the temperature printed beside it.
+    pub fn loop_len(&self) -> usize {
+        self.innermost().map_or(0, |(i, j)| j - i - 1)
+    }
+
     /// Does this structure hold down the last `reach` bases of the strand —
     /// the 3′ end a polymerase has to start from?
     pub fn covers_three_prime(&self, len: usize, reach: usize) -> bool {
@@ -662,6 +672,128 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
     Some(SelfDimer { pairs, dh, ds, dg37: thermo::dg37(dh, ds), tm, extends })
 }
 
+/// One thing worth saying about a primer, and how much it matters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    /// The sentence.
+    pub text: String,
+    /// Does this stop the polymerase, or make it copy the wrong thing?
+    ///
+    /// The distinction is the whole use of the warning. A structure away
+    /// from the 3′ end costs some yield and a scientist may well order the
+    /// primer anyway; one over the 3′ end means the reaction cannot start,
+    /// or starts on the primer itself. Drawing both the same colour wastes
+    /// the difference.
+    pub serious: bool,
+}
+
+impl Line {
+    fn serious(text: String) -> Self {
+        Self { text, serious: true }
+    }
+
+    /// Something that costs yield rather than giving the wrong answer.
+    fn costly(text: String) -> Self {
+        Self { text, serious: false }
+    }
+}
+
+/// What is worth saying to somebody about to order this primer.
+///
+/// Empty when there is nothing to say, which is **not** the same as the
+/// primer being fine — see [`WORTH_WARNING_C`]. Everything built on this
+/// has to keep that distinction: Ori reports structures it finds and stays
+/// quiet otherwise, and the quiet is not a verdict.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Concerns {
+    /// A fold back on itself, if one holds past [`WORTH_WARNING_C`].
+    pub hairpin: Option<Hairpin>,
+    /// Two copies annealed to each other, if one holds past
+    /// [`DIMER_WORTH_WARNING_C`].
+    pub dimer: Option<SelfDimer>,
+}
+
+impl Concerns {
+    /// Is there anything to say at all?
+    pub fn any(&self) -> bool {
+        self.hairpin.is_some() || self.dimer.is_some()
+    }
+
+    /// Does anything here stop the polymerase starting — a fold over the 3′
+    /// end, or a dimer with a 3′ end in it? The other kind costs yield; this
+    /// kind makes the wrong product.
+    pub fn blocks_the_three_prime_end(&self, len: usize) -> bool {
+        self.hairpin.as_ref().is_some_and(|h| h.covers_three_prime(len, EXTENDS_REACH))
+            || self.dimer.as_ref().is_some_and(|d| d.extends)
+    }
+
+    /// One sentence per concern, worst first — what it is, how warm it
+    /// survives, and *what goes wrong*, which is the part a number alone
+    /// does not carry.
+    ///
+    /// `len` is the primer's length, needed to say whether a fold sits over
+    /// the 3′ end.
+    pub fn lines(&self, len: usize) -> Vec<Line> {
+        let mut out: Vec<Line> = Vec::new();
+        if let Some(d) = &self.dimer {
+            let bp = d.paired();
+            if d.extends {
+                out.push(Line::serious(format!(
+                    "Two copies anneal to each other with a 3′ end inside the duplex \
+                     ({bp} bp, still annealed at {:.0} °C). Each copy is then a template \
+                     for the other, and the short product that makes amplifies on its own.",
+                    d.tm
+                )));
+            } else {
+                out.push(Line::costly(format!(
+                    "Two copies anneal to each other ({bp} bp, still annealed at {:.0} °C), \
+                     which ties up primer without making anything.",
+                    d.tm
+                )));
+            }
+        }
+        if let Some(h) = &self.hairpin {
+            let bp = h.pairs.len();
+            if h.covers_three_prime(len, EXTENDS_REACH) {
+                out.push(Line::serious(format!(
+                    "Folds back on itself over its own 3′ end ({bp} bp stem round a {} \
+                     base loop, still folded at {:.0} °C), so the polymerase has nothing \
+                     to start from.",
+                    h.loop_len(),
+                    h.tm
+                )));
+            } else {
+                out.push(Line::costly(format!(
+                    "Folds back on itself ({bp} bp stem round a {} base loop, still folded \
+                     at {:.0} °C), which keeps some of the primer out of the reaction.",
+                    h.loop_len(),
+                    h.tm
+                )));
+            }
+        }
+        // Worst first: something that stops the polymerase, or turns the
+        // primer into its own template, beats anything that merely costs
+        // yield. A stable sort keeps the dimer ahead of the fold within a
+        // rank, because the dimer makes a wrong product and the fold only
+        // withholds primer.
+        out.sort_by_key(|l| !l.serious);
+        out
+    }
+}
+
+/// Everything worth saying about one primer: does it fold, and do two
+/// copies of it anneal to each other, at the thresholds those two questions
+/// were each calibrated at.
+///
+/// This is the one place the thresholds are applied, so that no caller can
+/// turn Ori's silence into "this primer is fine".
+pub fn concerns(seq: &[u8], cond: crate::primer::TmConditions) -> Concerns {
+    Concerns {
+        hairpin: hairpin(seq).filter(|h| h.tm >= WORTH_WARNING_C),
+        dimer: self_dimer_at(seq, cond).filter(|d| d.tm >= DIMER_WORTH_WARNING_C),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,5 +1096,112 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 4, "only {checked} dimers were checked");
+    }
+
+    /// Silence is not a verdict. A primer people run every day has nothing
+    /// said about it, and that must not read as approval anywhere — which
+    /// is why `concerns` reports what it found and has no "clean" to
+    /// return.
+    #[test]
+    fn an_everyday_primer_has_nothing_said_about_it() {
+        use crate::primer::TmConditions;
+        let cond = TmConditions::default();
+        for (name, p) in [
+            ("M13 -20", &b"GTAAAACGACGGCCAGT"[..]),
+            ("M13 reverse", &b"CAGGAAACAGCTATGAC"[..]),
+            ("lacZ forward", &b"ATGACCATGATTACGCCAAGC"[..]),
+            ("T7", &b"TAATACGACTCACTATAGGG"[..]),
+        ] {
+            let c = concerns(p, cond);
+            assert!(!c.any(), "{name} would be flagged: {:?}", c.lines(p.len()));
+            assert!(c.lines(p.len()).is_empty());
+            assert!(!c.blocks_the_three_prime_end(p.len()));
+        }
+    }
+
+    /// And a primer that really does dimerise gets told so, in a sentence
+    /// that says what goes wrong rather than only how warm it is. The
+    /// number on its own does not tell anybody what to do.
+    #[test]
+    fn a_primer_that_dimerises_is_told_what_goes_wrong() {
+        use crate::primer::TmConditions;
+        let c = concerns(b"GGGGGGGGCCCCCCCC", TmConditions::default());
+        assert!(c.dimer.is_some(), "its own reverse complement must be flagged");
+        let lines = c.lines(16);
+        assert!(!lines.is_empty());
+        let first = &lines[0];
+        assert!(first.text.contains("3′ end"), "{first:?}");
+        assert!(first.text.contains("template"), "the consequence is missing: {first:?}");
+        assert!(first.serious, "a 3′ dimer is not a yield problem: {first:?}");
+        assert!(c.blocks_the_three_prime_end(16));
+    }
+
+    /// A short stem that holds together warm is the model's real answer,
+    /// not a slip — two base pairs round a three-base loop is genuinely
+    /// stable, and it is the case Primer3 agreed about. So the sentence has
+    /// to carry the loop as well as the stem, or the number beside it reads
+    /// as nonsense and gets disbelieved.
+    #[test]
+    fn a_short_stem_says_what_it_turns_round() {
+        use crate::primer::TmConditions;
+        let p = b"CCCATGAAGACGGTACGC";
+        let c = concerns(p, TmConditions::default());
+        let h = c.hairpin.as_ref().expect("this one folds hot");
+        assert!(h.pairs.len() <= 3, "the stem really is short: {:?}", h.pairs);
+        assert!(h.loop_len() >= 3, "and it turns through a real loop");
+        let line = &c.lines(p.len())[0];
+        assert!(
+            line.text.contains(&format!("{} base loop", h.loop_len())),
+            "the loop is not in the sentence: {}",
+            line.text
+        );
+    }
+
+    /// The worst thing comes first, because the first line is the one that
+    /// gets read. A primer with both a cold fold and a 3′ dimer must lead
+    /// with the dimer.
+    #[test]
+    fn the_worst_concern_is_stated_first() {
+        let three_prime = SelfDimer {
+            pairs: vec![(0, 15), (1, 14)],
+            dh: -10.0,
+            ds: -20.0,
+            dg37: -4.0,
+            tm: 50.0,
+            extends: true,
+        };
+        let away = Hairpin {
+            pairs: vec![(2, 9), (3, 8)],
+            dh: -10.0,
+            ds: -20.0,
+            dg37: -4.0,
+            tm: 50.0,
+        };
+        let c = Concerns { hairpin: Some(away), dimer: Some(three_prime) };
+        let lines = c.lines(16);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].text.contains("Two copies") && lines[0].serious, "{:?}", lines);
+        assert!(lines[1].text.contains("Folds back") && !lines[1].serious, "{:?}", lines);
+
+        // And the other way round: a fold over the 3′ end outranks a dimer
+        // that only ties up primer.
+        let over = Hairpin {
+            pairs: vec![(8, 15), (9, 14)],
+            dh: -10.0,
+            ds: -20.0,
+            dg37: -4.0,
+            tm: 50.0,
+        };
+        let idle = SelfDimer {
+            pairs: vec![(4, 9), (5, 8)],
+            dh: -10.0,
+            ds: -20.0,
+            dg37: -4.0,
+            tm: 50.0,
+            extends: false,
+        };
+        let c = Concerns { hairpin: Some(over), dimer: Some(idle) };
+        let lines = c.lines(16);
+        assert!(lines[0].text.contains("Folds back") && lines[0].serious, "{:?}", lines);
     }
 }

@@ -600,6 +600,17 @@ tr.peek > td { background: var(--surface-2); }
 ul.warnings { margin: 0; padding-left: 17px; display: grid; gap: 5px; font-size: 12.5px; }
 ul.warnings li { overflow-wrap: anywhere; }
 ul.warnings li::marker { color: var(--border-strong); }
+/* What a primer does to itself. Tucked under whatever it belongs to rather
+   than given a card of its own: it is a note on that primer, not a finding
+   about the molecule, and most primers have none. */
+ul.structure-notes { margin-top: 6px; }
+.primer-card ul.structure-notes { font-size: 12px; }
+.walk-structures { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+  display: grid; gap: 8px; }
+.walk-structures h4 { margin: 0; font-size: 13px; }
+.walk-structures > p { margin: 0; }
+.walk-structure { display: grid; gap: 2px; }
+.walk-structure > span { color: var(--muted); }
 code .tail { background: var(--accent-soft); color: var(--accent); border-radius: 2px; padding: 1px 2px;
   font-weight: 700; }
 .paste-fragment textarea.wide, textarea.wide { width: 100%; }
