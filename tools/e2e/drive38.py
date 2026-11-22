@@ -46,11 +46,19 @@ async def drag_select(pg, n, a, b, steps=25):
 
 async def click_a_residue(pg, aa_line, col):
     """Click column `col` of a translation line, as a reader clicks a letter."""
-    box = await aa_line.bounding_box()
     cw = await pg.evaluate(
         "parseFloat(getComputedStyle(document.querySelector('.seqview')).getPropertyValue('--cw'))"
     )
+    # Scroll *first* and measure after. Measuring first and scrolling after
+    # clicks stale coordinates, which is why the reverse-strand half of this
+    # check failed from the day it was written: the forward line was already
+    # on screen so its box was right, and bla's was not, so the click landed
+    # on a blank stretch of the same line. The app then did the right thing
+    # -- no codon under the pointer, so select the whole frame -- and the
+    # script read that as the app selecting the whole gene.
     await aa_line.scroll_into_view_if_needed()
+    await pg.wait_for_timeout(150)
+    box = await aa_line.bounding_box()
     await pg.mouse.click(box["x"] + cw * (col + 0.5), box["y"] + box["height"] / 2)
     await pg.wait_for_timeout(450)
 
