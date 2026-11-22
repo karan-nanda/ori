@@ -605,6 +605,9 @@ ul.warnings li::marker { color: var(--border-strong); }
    about the molecule, and most primers have none. */
 ul.structure-notes { margin-top: 6px; }
 .primer-card ul.structure-notes { font-size: 12px; }
+/* The pair's own note sits between the two primer cards and the product
+   line, because it belongs to neither card. */
+ul.pair-note { margin: 0 0 4px; }
 .walk-structures { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
   display: grid; gap: 8px; }
 .walk-structures h4 { margin: 0; font-size: 13px; }

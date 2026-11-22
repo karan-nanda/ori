@@ -18,6 +18,9 @@ to see for the primers people run every day.
 - a primer with a hot hairpin over its 3′ end is told that, in its own words;
 - M13 -20, M13 reverse, T7 and the lacZ pair have nothing said about them,
   and no empty box where a note would go;
+- a designed PCR **pair** is told when the two primers anneal to *each
+  other*, which is a different question from either primer's own structure
+  and the one that turns a PCR into primer-dimer;
 - a sequencing walk — the place it matters most, since a dozen primers are
   paid for in one go — flags the troubled ones in the table and writes out
   what each one does underneath, with the two counts agreeing;
@@ -102,6 +105,53 @@ async def main():
             res["everyday"][name] = await paste(pg, seq)
         # Not an empty list rendered as a box, either: no element at all.
         res["everyday_last_note_elements"] = await pg.locator("ul.structure-notes").count()
+
+        # ---- a PCR pair that anneals to itself ----
+        # No region of any sample plasmid gives one: Primer3 finds no hot
+        # cross-dimer in any of the 166 pairs Ori designs across them
+        # (tools/pair_check.py), because choosing a primer already selects
+        # against the sequences that do this. So the molecule is built to
+        # produce one. The same GC-rich motif sits at both inner ends of the
+        # region, which makes the forward primer and the reverse primer
+        # near-perfect complements of each other — the textbook
+        # primer-dimer, and a real trip through Design PCR primers rather
+        # than a unit test with the answer written in.
+        motif = "GCGTCAGGTACCGAGCTCGAAT"
+        filler = "ATTACGATTACAGGTTACAATGACATTAGCA" * 8
+        await pg.goto("http://localhost:8080/")
+        await pg.locator(".paste textarea").fill(motif + filler + motif)
+        await pg.get_by_role("button", name="Load sequence").click()
+        await pg.wait_for_timeout(1400)
+        await pg.get_by_role("button", name="Primers", exact=True).click()
+        await pg.wait_for_selector(".panel input.mono.wide", timeout=20000)
+        # One short of the full length on purpose: bare pasted bases load
+        # as a *linear* molecule, and asking for 1..len there is the region
+        # that wraps right round, which is empty rather than everything.
+        length = len(motif) * 2 + len(filler)
+        await pg.locator('.form-row input[type="number"]').nth(0).fill("1")
+        await pg.locator('.form-row input[type="number"]').nth(1).fill(str(length - 1))
+        await pg.wait_for_timeout(900)
+        res["designed_pair"] = await pg.evaluate(
+            """() => [...document.querySelectorAll('.primer-card code')]
+                 .map(c => c.textContent.trim())"""
+        )
+        res["pair_note"] = await pg.evaluate(
+            """() => [...document.querySelectorAll('ul.pair-note li')].map(li => ({
+                 text: li.textContent.trim(),
+                 serious: li.classList.contains('warn'),
+               }))"""
+        )
+        # And on a molecule whose pair does *not* dimerise, there is no note:
+        # the same silence rule, in the place a pair is reported.
+        await pg.goto("http://localhost:8080/?sample=pbr322")
+        await pg.wait_for_selector(".seq-row .strand", timeout=60000)
+        await pg.get_by_role("button", name="Primers", exact=True).click()
+        await pg.wait_for_selector(".panel input.mono.wide", timeout=20000)
+        await pg.locator('.form-row input[type="number"]').nth(0).fill("1")
+        await pg.locator('.form-row input[type="number"]').nth(1).fill("800")
+        await pg.wait_for_timeout(900)
+        res["ordinary_pair_designed"] = await pg.locator(".primer-card code").count()
+        res["ordinary_pair_note"] = await pg.locator("ul.pair-note").count()
 
         # ---- the sequencing walk: a dozen primers, paid for in one go ----
         await paste(pg, "")
@@ -196,6 +246,26 @@ async def main():
             bad.append(f"{name} is run every day and was flagged: {got}")
     if res["everyday_last_note_elements"]:
         bad.append("an empty notes list is rendered where there is nothing to say")
+
+    pn = res["pair_note"]
+    if len(res["designed_pair"]) != 2:
+        bad.append(f"the pair was not designed at all: {res['designed_pair']}")
+    elif not pn:
+        bad.append(
+            "a forward and reverse primer that are near-perfect complements of each"
+            f" other were reported as nothing: {res['designed_pair']}"
+        )
+    else:
+        if "The two primers" not in pn[0]["text"]:
+            bad.append(f"the pair note does not name the pair: {pn[0]['text']!r}")
+        if "copy each other" not in pn[0]["text"]:
+            bad.append("the pair note gives a temperature but not the consequence")
+        if not pn[0]["serious"]:
+            bad.append("a pair that copies itself is not drawn as serious")
+    if res["ordinary_pair_designed"] != 2:
+        bad.append("pBR322's ordinary pair was not designed, so its silence proves nothing")
+    elif res["ordinary_pair_note"]:
+        bad.append("an ordinary PCR pair was flagged; pair_check.py says none of them is hot")
 
     if res["walk_columns"] != 5 or res["walk_last_column"] != "Reads":
         bad.append(

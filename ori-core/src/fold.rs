@@ -367,16 +367,17 @@ pub fn hairpin(seq: &[u8]) -> Option<Hairpin> {
     })
 }
 
-/// Two copies of one primer annealed to each other.
+/// Two primers annealed to each other — two copies of one
+/// ([`self_dimer`]), or a forward and a reverse ([`cross_dimer`]).
 ///
-/// Every position is in the strand's own 5′→3′ numbering, both sides, so
+/// Every position is in its own strand's 5′→3′ numbering, both sides, so
 /// they read the way a user reads the primer they ordered. A pair
-/// `(t, p)` means base `t` of one copy against base `p` of the other —
-/// and `p` counts *down* as `t` counts up, because the copies lie
+/// `(t, p)` means base `t` of the first primer against base `p` of the
+/// second — and `p` counts *down* as `t` counts up, because the two lie
 /// antiparallel.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SelfDimer {
-    /// The base pairs, from the top strand's 5′ end onwards.
+pub struct Dimer {
+    /// The base pairs, from the first primer's 5′ end onwards.
     pub pairs: Vec<(usize, usize)>,
     /// ΔH kcal/mol and ΔS cal/(mol·K) of the whole structure.
     pub dh: f64,
@@ -391,13 +392,13 @@ pub struct SelfDimer {
     ///
     /// This is the question, not the stability. A dimer that merely ties up
     /// primer costs yield; one that pairs a 3′ end is a *template*, and the
-    /// polymerase extends the two copies into each other. That product then
+    /// polymerase extends the two primers into each other. That product then
     /// amplifies on its own for the rest of the run, and it is short, so it
     /// out-competes the thing being made.
     pub extends: bool,
 }
 
-impl SelfDimer {
+impl Dimer {
     /// How many bases are actually paired. Not the same as the span: a
     /// dimer may be several short helices with loops between them, which is
     /// how most real ones look.
@@ -487,8 +488,24 @@ pub const EXTENDS_REACH: usize = 2;
 /// `tools/dimer_check.py` measures how much silence.
 ///
 /// `None` when the two copies cannot pair at all.
-pub fn self_dimer(seq: &[u8]) -> Option<SelfDimer> {
+pub fn self_dimer(seq: &[u8]) -> Option<Dimer> {
     self_dimer_at(seq, crate::primer::TmConditions::default())
+}
+
+/// The most stable way *two different* primers anneal to each other — the
+/// forward against the reverse, which is what a PCR pair actually risks,
+/// since those two are the ones in the tube together.
+///
+/// Same search as [`self_dimer`]; the partner is simply another sequence.
+/// The first returned position is in `a`'s numbering and the second in
+/// `b`'s.
+///
+/// Worth saying what this is *not* for: a sequencing walk. Those primers
+/// never meet — one primer goes in each reaction — so a cross-dimer between
+/// two of them means nothing, and reporting one would be inventing a
+/// problem. See [`concerns_for_pair`].
+pub fn cross_dimer(a: &[u8], b: &[u8], cond: crate::primer::TmConditions) -> Option<Dimer> {
+    dimer_at(a, b, cond)
 }
 
 /// Which end of a dimer's duplex is being closed off: the one towards the
@@ -515,11 +532,15 @@ enum Side {
 /// `(0.0, 0.0)` where the strands both stop, which is a blunt end with
 /// nothing to stack.
 fn flank(s: &[u8], r: &[u8], i: usize, j: usize, side: Side) -> (f64, f64) {
-    let n = s.len();
-    // The next base along each strand, going *out* of the duplex.
+    // The next base along each strand, going *out* of the duplex. The two
+    // strands are not the same length once the primers differ, so each one
+    // is asked about its own end.
     let (t_out, b_out) = match side {
         Side::Outer => (i.checked_sub(1), j.checked_sub(1)),
-        Side::Inner => ((i + 1 < n).then_some(i + 1), (j + 1 < n).then_some(j + 1)),
+        Side::Inner => (
+            (i + 1 < s.len()).then_some(i + 1),
+            (j + 1 < r.len()).then_some(j + 1),
+        ),
     };
     // Both arrays are written in their own reading order — 5′→3′ for the
     // top, and `r` is already 3′→5′ — and position 0 faces position 0, the
@@ -544,17 +565,30 @@ fn flank(s: &[u8], r: &[u8], i: usize, j: usize, side: Side) -> (f64, f64) {
 
 /// [`self_dimer`] at stated salt and primer concentration, which matter here
 /// in a way they do not for a hairpin: two molecules have to meet.
-pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<SelfDimer> {
-    let s = dna::clean(seq);
+pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Dimer> {
+    dimer_at(seq, seq, cond)
+}
+
+/// The search behind both [`self_dimer`] and [`cross_dimer`]: the most
+/// stable way the primer `a` anneals to the primer `b`.
+///
+/// Two copies of one primer is the case where `b` is `a`, and nothing in
+/// here knows the difference — which is the reason the self-dimer search
+/// could be generalised in an afternoon rather than written twice.
+pub fn dimer_at(a: &[u8], b: &[u8], cond: crate::primer::TmConditions) -> Option<Dimer> {
+    let s = dna::clean(a);
+    let other = dna::clean(b);
     let n = s.len();
-    if n < 2 {
+    let m = other.len();
+    if n < 2 || m < 2 {
         return None;
     }
     // The partner molecule, written 3′→5′ so that it faces `s` the way
-    // `thermo::duplex` wants its bottom strand. It is the *same* sequence
-    // reversed — not reverse-complemented — because it is another copy of
-    // the same molecule, and turning it round is what reversing does.
-    let r: Vec<u8> = s.iter().rev().copied().collect();
+    // `thermo::duplex` wants its bottom strand. It is the partner's own
+    // sequence *reversed* — not reverse-complemented — because turning a
+    // molecule round is what reversing does, and complementing it would be
+    // inventing a second molecule.
+    let r: Vec<u8> = other.iter().rev().copied().collect();
 
     // How a pair was arrived at: the first of its helix, or in from an
     // earlier pair.
@@ -567,11 +601,11 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
     // partner `j` (in the reversed array `r`), as (ΔH, ΔS) *without* the
     // closing penalty at the inner end — that is added when the structure
     // is finished, so one table serves every place it could end.
-    let mut d: Vec<Vec<Option<(f64, f64, From)>>> = vec![vec![None; n]; n];
+    let mut d: Vec<Vec<Option<(f64, f64, From)>>> = vec![vec![None; m]; n];
 
     let mut best: Option<(f64, f64, usize, usize)> = None;
     for i in 0..n {
-        for j in 0..n {
+        for j in 0..m {
             if !can_pair(s[i], r[j]) {
                 continue;
             }
@@ -605,7 +639,7 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
                         t: s[k],
                         b: r[l],
                         t_on: s[(k + 1).min(n - 1)],
-                        b_on: r[(l + 1).min(n - 1)],
+                        b_on: r[(l + 1).min(m - 1)],
                     };
                     let inn = End {
                         t: s[i],
@@ -619,7 +653,7 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
             }
             d[i][j] = cell;
             // Finishing here: close the inner end and see whether this is
-            // the most stable thing the two copies do.
+            // the most stable thing the two primers do.
             if let Some((dh, ds, _)) = cell {
                 let (h1, s1) = crate::primer::terminal(s[i]);
                 let (fh, fs) = flank(&s, &r, i, j, Side::Inner);
@@ -644,7 +678,7 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
     loop {
         // Partner positions back in its own 5′→3′ numbering: `r[k]` is
         // `s[n - 1 - k]`.
-        pairs.push((i, n - 1 - j));
+        pairs.push((i, m - 1 - j));
         match d[i][j] {
             Some((_, _, From::After(k, l))) => {
                 i = k;
@@ -664,12 +698,13 @@ pub fn self_dimer_at(seq: &[u8], cond: crate::primer::TmConditions) -> Option<Se
     let span = (pairs.first()?.0, pairs.last()?.0);
     let tm = crate::primer::tm_from(dh, ds, pairs.len(), &s[span.0..=span.1], cond)?;
 
-    let last = n - 1;
+    // Either primer's own 3′ end counts, and they are not the same length
+    // once the two are different primers.
     let extends = pairs
         .iter()
-        .any(|&(t, p)| t + EXTENDS_REACH > last || p + EXTENDS_REACH > last);
+        .any(|&(t, p)| t + EXTENDS_REACH > n - 1 || p + EXTENDS_REACH > m - 1);
 
-    Some(SelfDimer { pairs, dh, ds, dg37: thermo::dg37(dh, ds), tm, extends })
+    Some(Dimer { pairs, dh, ds, dg37: thermo::dg37(dh, ds), tm, extends })
 }
 
 /// One thing worth saying about a primer, and how much it matters.
@@ -710,7 +745,7 @@ pub struct Concerns {
     pub hairpin: Option<Hairpin>,
     /// Two copies annealed to each other, if one holds past
     /// [`DIMER_WORTH_WARNING_C`].
-    pub dimer: Option<SelfDimer>,
+    pub dimer: Option<Dimer>,
 }
 
 impl Concerns {
@@ -792,6 +827,40 @@ pub fn concerns(seq: &[u8], cond: crate::primer::TmConditions) -> Concerns {
         hairpin: hairpin(seq).filter(|h| h.tm >= WORTH_WARNING_C),
         dimer: self_dimer_at(seq, cond).filter(|d| d.tm >= DIMER_WORTH_WARNING_C),
     }
+}
+
+/// What is worth saying about *the pair* — the forward primer against the
+/// reverse one, which neither primer's own [`concerns`] can see.
+///
+/// This is the structure a PCR pair is most often killed by, and it is a
+/// question about a tube rather than about a primer: it only means anything
+/// where the two are in the same reaction. A sequencing walk's primers each
+/// go in a tube of their own and never meet, so asking this of them would
+/// be inventing a problem, and Ori does not.
+///
+/// `None` when there is nothing to say, which is not the same as the pair
+/// being fine — the same rule as everywhere else here.
+pub fn concerns_for_pair(
+    a: &[u8],
+    b: &[u8],
+    cond: crate::primer::TmConditions,
+) -> Option<Line> {
+    let d = cross_dimer(a, b, cond).filter(|d| d.tm >= DIMER_WORTH_WARNING_C)?;
+    let bp = d.paired();
+    Some(if d.extends {
+        Line::serious(format!(
+            "The two primers anneal to each other with a 3′ end inside the duplex \
+             ({bp} bp, still annealed at {:.0} °C). They copy each other instead of the \
+             template, and the short product that makes amplifies on its own.",
+            d.tm
+        ))
+    } else {
+        Line::costly(format!(
+            "The two primers anneal to each other ({bp} bp, still annealed at {:.0} °C), \
+             which takes both of them out of the reaction.",
+            d.tm
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -1136,6 +1205,93 @@ mod tests {
         assert!(c.blocks_the_three_prime_end(16));
     }
 
+    /// Which primer is handed over first cannot change the answer: there is
+    /// one duplex, and calling it `(a, b)` or `(b, a)` is a choice of
+    /// description. The energy has to match and the two spans have to swap
+    /// — which is the assertion that would catch the partner's numbering
+    /// being turned round in only one of the two directions.
+    #[test]
+    fn a_pair_anneals_the_same_way_round_either_way() {
+        use crate::primer::TmConditions;
+        let cond = TmConditions::default();
+        let mut checked = 0;
+        for (a, b) in [
+            (&b"GGGGGGGG"[..], &b"CCCCCCCC"[..]),
+            (&b"ATGACCATGATTACGCCAAGC"[..], &b"GCTTGGCGTAATCATGGTCAT"[..]),
+            (&b"GTAAAACGACGGCCAGT"[..], &b"CAGGAAACAGCTATGAC"[..]),
+            (&b"TAATACGACTCACTATAGGG"[..], &b"GGGCCCTATAGTGAGTCGTATTA"[..]),
+        ] {
+            let Some(there) = cross_dimer(a, b, cond) else { continue };
+            let back = cross_dimer(b, a, cond).expect("it anneals both ways round or neither");
+            assert!(
+                (there.dh - back.dh).abs() < 1e-9 && (there.ds - back.ds).abs() < 1e-9,
+                "{:?}: ({}, {}) one way, ({}, {}) the other",
+                std::str::from_utf8(a),
+                there.dh,
+                there.ds,
+                back.dh,
+                back.ds
+            );
+            assert_eq!(there.extends, back.extends);
+            assert_eq!(there.top(), back.partner(), "the spans do not swap");
+            assert_eq!(there.partner(), back.top(), "the spans do not swap");
+            checked += 1;
+        }
+        assert!(checked >= 3, "only {checked} pairs annealed at all");
+    }
+
+    /// A forward primer and the reverse complement of its own 5′ end are
+    /// the textbook primer-dimer: the two anneal 3′ end to 3′ end and copy
+    /// each other. Neither primer's own concerns can see it, which is the
+    /// reason the pair is asked about separately.
+    #[test]
+    fn a_pair_that_copies_itself_is_told_so() {
+        use crate::primer::TmConditions;
+        let cond = TmConditions::default();
+        // The reverse primer's 3′ end is the reverse complement of the
+        // forward primer's 3′ end, so the two ends pair.
+        let fwd = b"ACGTTGCAGGGGGCCCCGG";
+        let rev = b"TTAACCGGATCCGGGGCCCCC";
+        let line = concerns_for_pair(fwd, rev, cond).expect("this pair dimerises");
+        assert!(line.serious, "a 3′-to-3′ pair is not a yield problem: {line:?}");
+        assert!(line.text.contains("The two primers"), "{}", line.text);
+        assert!(
+            line.text.contains("copy each other"),
+            "the consequence is missing: {}",
+            line.text
+        );
+        // And neither primer on its own is the one at fault here.
+        assert!(concerns_for_pair(fwd, fwd, cond) != concerns_for_pair(fwd, rev, cond));
+    }
+
+    /// The everyday pairs go in a tube together every day, so they must be
+    /// quiet — and the M13 pair especially, since it is the pair most
+    /// sequencing in the world is done with.
+    #[test]
+    fn the_everyday_pairs_are_left_alone() {
+        use crate::primer::TmConditions;
+        let cond = TmConditions::default();
+        for (name, a, b) in [
+            ("M13", &b"GTAAAACGACGGCCAGT"[..], &b"CAGGAAACAGCTATGAC"[..]),
+            (
+                "lacZ",
+                &b"ATGACCATGATTACGCCAAGC"[..],
+                &b"TTGTGAGCGGATAACAATTTC"[..],
+            ),
+            (
+                "T7/SP6",
+                &b"TAATACGACTCACTATAGGG"[..],
+                &b"ATTTAGGTGACACTATAG"[..],
+            ),
+        ] {
+            assert!(
+                concerns_for_pair(a, b, cond).is_none(),
+                "the {name} pair is run every day and was flagged: {:?}",
+                concerns_for_pair(a, b, cond)
+            );
+        }
+    }
+
     /// A short stem that holds together warm is the model's real answer,
     /// not a slip — two base pairs round a three-base loop is genuinely
     /// stable, and it is the case Primer3 agreed about. So the sentence has
@@ -1162,7 +1318,7 @@ mod tests {
     /// with the dimer.
     #[test]
     fn the_worst_concern_is_stated_first() {
-        let three_prime = SelfDimer {
+        let three_prime = Dimer {
             pairs: vec![(0, 15), (1, 14)],
             dh: -10.0,
             ds: -20.0,
@@ -1192,7 +1348,7 @@ mod tests {
             dg37: -4.0,
             tm: 50.0,
         };
-        let idle = SelfDimer {
+        let idle = Dimer {
             pairs: vec![(4, 9), (5, 8)],
             dh: -10.0,
             ds: -20.0,

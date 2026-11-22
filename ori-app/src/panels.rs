@@ -825,6 +825,15 @@ fn PrimersPanel() -> Element {
                         }
                         StructureNotes { seq: d.reverse.seq.clone(), cond }
                     }
+                    // The pair, which is a different question from either
+                    // primer: these two share a tube, and the structure
+                    // they make between them is the one that turns a PCR
+                    // into primer-dimer. Neither card above can see it.
+                    if let Some(line) = fold::concerns_for_pair(&d.forward.seq, &d.reverse.seq, cond) {
+                        ul { class: "warnings structure-notes pair-note",
+                            li { class: if line.serious { "warn" } else { "" }, "{line.text}" }
+                        }
+                    }
                     p { class: "stats",
                         span { "Product {d.product_len} bp" }
                         span { "ΔTm {(d.forward.tm - d.reverse.tm).abs():.1} °C" }
