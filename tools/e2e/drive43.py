@@ -46,12 +46,12 @@ def build(seq, target):
 
     files, at, i = [], 0, 0
     while at < n:
-        files.append(one(f"w{i}f", at, 850))
-        files.append(one(f"w{i}r", at, 850, reverse=True))
+        files.append(one(f"pbr_w{i}f", at, 850))
+        files.append(one(f"pbr_w{i}r", at, 850, reverse=True))
         at += 700
         i += 1
-    files.append(one("mut_f", target - 300, 800, swap=target))
-    files.append(one("mut_r", target - 300, 800, reverse=True, swap=target))
+    files.append(one("pbr_mutf", target - 300, 800, swap=target))
+    files.append(one("pbr_mutr", target - 300, 800, reverse=True, swap=target))
     return files
 
 

@@ -39,7 +39,9 @@ def build(seq, tag):
     while at < len(seq):
         for rev in (False, True):
             bases = mkab1.read_from(seq, at, 850, reverse=rev)
-            name = f"{tag}{i}{'r' if rev else 'f'}"
+            # `{tag}_` and not `{tag}`: see the note in drive41.py. The
+            # tag is the tube, and every read of it shares that stem.
+            name = f"{tag}_{i}{'r' if rev else 'f'}"
             mkab1.write(str(out / f"{name}.ab1"), bases, mkab1.trace_quality(len(bases)), name)
             files.append(str(out / f"{name}.ab1"))
         at += 700

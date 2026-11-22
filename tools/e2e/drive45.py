@@ -33,12 +33,23 @@ TRACES = OUT / "traces45"
 
 
 def build(seq):
+    """Traces of one construct — one tube, read right through.
+
+    The names matter and used to not. Since `colonies.rs` (2026-11-20),
+    Verify groups traces by what comes before the last underscore or dash
+    and judges each group as its own colony; a set named `v0f`, `v1f`, …
+    therefore reads as fourteen colonies off a plate, the plate view
+    replaces the single verdict, and there is no check to record. That is
+    the right behaviour and this script was the thing that was wrong: a
+    construct verified from one tube has its reads named off one stem,
+    which is what `pbr322_*` is. Each file is still its own read.
+    """
     TRACES.mkdir(parents=True, exist_ok=True)
     n, files, at, i = len(seq), [], 0, 0
     while at < n:
         for rev in (False, True):
             bases = mkab1.read_from(seq, at, 850, reverse=rev)
-            name = f"v{i}{'r' if rev else 'f'}"
+            name = f"pbr322_{i}{'r' if rev else 'f'}"
             mkab1.write(str(TRACES / f"{name}.ab1"), bases, mkab1.trace_quality(len(bases)), name)
             files.append(str(TRACES / f"{name}.ab1"))
         at += 700

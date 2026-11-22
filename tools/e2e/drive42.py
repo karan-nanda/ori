@@ -47,6 +47,10 @@ def build(seq, tet_start):
     TRACES.mkdir(parents=True, exist_ok=True)
     n = len(seq)
 
+    # One tube, one stem: since `colonies.rs` (2026-11-20) Verify groups
+    # traces by what comes before the last underscore or dash, so names
+    # without one read as a plate of separate colonies and the plate view
+    # replaces the single verdict these checks are about.
     def one(name, start, length, reverse=False, drop=None):
         bases = bytearray(mkab1.read_from(seq, start, length))
         if drop is not None:
@@ -60,16 +64,16 @@ def build(seq, tet_start):
 
     full, at, i = [], 0, 0
     while at < n:
-        full.append(one(f"w{i}f", at, 850))
-        full.append(one(f"w{i}r", at, 850, reverse=True))
+        full.append(one(f"pbr_w{i}f", at, 850))
+        full.append(one(f"pbr_w{i}r", at, 850, reverse=True))
         at += 700
         i += 1
     target = tet_start + 450
     broken = full + [
-        one("fs_f", target - 300, 800, drop=target),
-        one("fs_r", target - 300, 800, reverse=True, drop=target),
+        one("pbr_fsf", target - 300, 800, drop=target),
+        one("pbr_fsr", target - 300, 800, reverse=True, drop=target),
     ]
-    return {"full": full, "broken": broken, "partial": [one("part", 200, 900)]}, target
+    return {"full": full, "broken": broken, "partial": [one("pbr_part", 200, 900)]}, target
 
 
 async def main():
@@ -122,8 +126,13 @@ async def main():
             await pg.locator(".panel input[type=file]").set_input_files(files)
             await pg.wait_for_timeout(2500)
             verdict = " ".join((await pg.locator(".verdict").inner_text()).split())
+            # `.record-save` is shared by several buttons in this view now
+            # (download the record, add it to the history, search the
+            # library for what these reads really are), so the one wanted
+            # has to be named rather than picked by position.
+            save = pg.locator(".record-save button").filter(has_text="the record")
             async with pg.expect_download() as dl:
-                await pg.locator(".record-save button").click()
+                await save.first.click()
             d = await dl.value
             path = OUT / d.suggested_filename
             await d.save_as(str(path))

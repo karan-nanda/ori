@@ -37,6 +37,12 @@ def build_traces(seq, tet_start):
     n = len(seq)
     made = {}
 
+    # Every trace of one tube shares a stem. Since `colonies.rs`
+    # (2026-11-20), Verify groups traces by what comes before the last
+    # underscore or dash and judges each group as its own colony, so a set
+    # named `walk0f`, `walk1f`, … reads as a plate of fourteen colonies and
+    # the plate view replaces the verdict this script is about. These reads
+    # are all one construct, so they are all named `pbr_*`.
     def one(name, start, length, reverse=False, edit=None):
         bases = bytearray(mkab1.read_from(seq, start, length, reverse=False))
         if edit:
@@ -55,14 +61,14 @@ def build_traces(seq, tet_start):
         return str(path)
 
     # 1. one read: a quarter of the molecule at most.
-    made["partial"] = [one("part_f", 200, 900)]
+    made["partial"] = [one("pbr_partf", 200, 900)]
 
     # 2. right the way round, both directions.
     full = []
     step, i, at = 700, 0, 0
     while at < n:
-        full.append(one(f"walk{i}f", at, 850))
-        full.append(one(f"walk{i}r", at, 850, reverse=True))
+        full.append(one(f"pbr_w{i}f", at, 850))
+        full.append(one(f"pbr_w{i}r", at, 850, reverse=True))
         at += step
         i += 1
     made["full"] = full
@@ -71,13 +77,13 @@ def build_traces(seq, tet_start):
     #    overlap it, so the change has two independent witnesses.
     target = tet_start + 450
     made["mutant"] = full[:] + [
-        one("mut_f", target - 300, 800, edit=(target, "sub")),
-        one("mut_r", target - 300, 800, reverse=True, edit=(target, "sub")),
+        one("pbr_mutf", target - 300, 800, edit=(target, "sub")),
+        one("pbr_mutr", target - 300, 800, reverse=True, edit=(target, "sub")),
     ]
     # 4. a dropped base, which is the one that wrecks a gene quietly.
     made["frameshift"] = full[:] + [
-        one("fs_f", target - 300, 800, edit=(target, "del")),
-        one("fs_r", target - 300, 800, reverse=True, edit=(target, "del")),
+        one("pbr_fsf", target - 300, 800, edit=(target, "del")),
+        one("pbr_fsr", target - 300, 800, reverse=True, edit=(target, "del")),
     ]
     # 5. something else entirely.
     other = bytes(b"ACGT"[(i * 7 + i // 3) % 4] for i in range(700))
