@@ -248,15 +248,25 @@ Working and tested:
   opening it, so the plasmid on screen stays put. Pick the whole molecule or any feature big
   enough to be a fragment; annotations come along and end up on the product.
 
+- **Will this primer work?** A primer that folds back over its own 3′ end cannot be extended,
+  and two copies that pair with each other copy each other into primer-dimer — neither shows in
+  a melting temperature. Ori says so in the Primers tab, in sentences that carry the
+  consequence, and over a whole sequencing walk at once, which is where a dozen primers are paid
+  for before anybody runs one. It never says a primer is *clean*. See "Does this primer fold, or
+  pair with itself?".
+
 Tests:
-- `cargo test -p ori-core`: 345 pass
+- `cargo test -p ori-core`: 357 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
-- The browser tests in `tools/e2e/` all pass with no console errors.
-- Seven cross-checks against readers that aren't Ori's, none of them in `cargo test`:
+- The browser tests in `tools/e2e/` all pass with no console errors (drive52 is the newest;
+  drive5, drive6, drive8, drive15 and drive21 re-run on 2026-11-22 because they share selectors
+  with the Primers tab).
+- Cross-checks against readers and programs that aren't Ori's, none of them in `cargo test`:
   `prot_check.py`, `enzyme_check.py`, `tm_check.py`, `roundtrip_check.py`, `trace_check.py`,
-  `snapgene_check.py`, `codon_check.py`, plus `history_check.py` and `team_check.py` for the
-  files Ori writes. All pass as of 2026-11-20.
+  `snapgene_check.py`, `codon_check.py`, `thermo_check.py`, `oligo_check.py`,
+  `dimer_check.py`, plus `history_check.py` and `team_check.py` for the files Ori writes.
+  All pass as of 2026-11-22.
 
 Committed on `master` (initial commit `d685d31`, 2026-11-10). Commit after each feature.
 
@@ -586,11 +596,13 @@ origin. `enzyme_check.py` notices the pieces do not sum to the plasmid, says Bio
 with itself, and compares against its cut positions instead. Two things to take from it: the
 origin is where this class of bug lives, and the better-established tool is the one that had it.
 
-## Does this primer fold? (`thermo.rs`, `fold.rs`, 2026-11-20)
+## Does this primer fold, or pair with itself? (`thermo.rs`, `fold.rs`, 2026-11-20/22)
 
 A primer with a stable hairpin over its 3′ end cannot be extended, and nothing in its melting
-temperature says so. Ori now computes the fold. **Not shipped to the UI yet** — the engine and
-its verification are done, the self-dimer search and the UI are not.
+temperature says so. Nor does anything say that two copies of it will pair with each other and
+copy each other into primer-dimer. Ori computes both, and **both are now in the app** (2026-11-22,
+`b5c4dee`): the primer you paste into Primer check, the two primers Design PCR primers hands
+back, and every primer in a sequencing walk.
 
 ### The licence, which is the first thing to know
 
@@ -650,16 +662,77 @@ And one that is worth remembering generally: **a hairpin melts by `ΔH × 1000 /
 (Equation 11), with no concentration term, because nothing has to find a partner.
 `primer::tm` is the two-strand equation and using it for a hairpin is not a small error.
 
+### The self-dimer (`fold::self_dimer`, `575c51b`, 2026-11-22)
+
+Two copies of one primer annealing to each other. Worse than a fold: both copies are consumed,
+and if a 3′ end is inside the duplex each copy is a *template* for the other, so the short
+product they make amplifies on its own for the rest of the run. `tools/dimer_check.py` is the
+oracle check, Primer3's `calc_homodimer` the oracle, under the same licence rule as above.
+
+The measurement threw away the first model and corrected the second, which is the pattern now:
+
+1. **One contiguous duplex is not enough** — it stayed quiet on **75%** of the dimers Primer3
+   puts above 40 °C. A hot dimer is rarely one helix: `GCCCCGTGGCCGGGGGAC` dimerises as four
+   separate four-base helices with a base or two unpaired between them, and reading it as its
+   best single helix put it at 2 °C against Primer3's 41 °C. So it is a chain of helices with
+   bulges and internal loops, through the same loop rules the hairpin uses. Those now live once,
+   in `junction`, stated in **bases rather than positions** — a hairpin's partner runs back down
+   one array and a dimer's runs along another, so positions were the only thing they could not
+   share.
+2. **The ends were missing their dangling bases**, which put every dimer ~14 °C below Primer3.
+   Same correction the hairpin needed: with a base on both strands they are one terminal stack,
+   not two dangles.
+3. **An internal loop of one against one, where the two facing bases can pair, is not a loop** —
+   it is a base pair, priced identically, so the search had two descriptions of one molecule and
+   reported whichever it reached first. It reported the one pairing fewer bases: a perfect
+   16-base duplex came out as eleven pairs with five "mismatches", every one of them
+   Watson–Crick. **The energy was right the whole time and only the drawing was wrong** — a bug
+   no test on the number could see, and the reason `the_pairs_run_opposite_ways_and_are_all_real`
+   and `a_dimer_can_be_a_chain_of_helices_with_loops_between` check the structure and not the Tm.
+
+After those: nothing Primer3 calls hot is missed entirely, nothing read more than 15 °C colder,
+and where both find a dimer Ori reads **−1.7 °C** of Primer3 at the median with 80% inside 10 °C.
+
+`DIMER_WORTH_WARNING_C` is **35 °C**, measured not picked. The rule that set the hairpin
+threshold does not settle this one — *no* everyday primer is flagged at any threshold down to
+30 °C — so the tie-break is the false-alarm rate: 35 °C stays quiet on 6% of Primer3's hot dimers
+(against the 12% accepted for hairpins) and speaks up on 0.6% of arbitrary primers, where 30 °C
+buys that last 6% for six times the noise.
+
+### In the app (`b5c4dee`, `drive52.py`)
+
+`fold::concerns` is the only place the two thresholds are applied, so no caller can turn silence
+into "this primer is fine". It returns **sentences, not temperatures**: "still annealed at 68 °C"
+tells somebody who already knows what that implies, and leaves out that each copy is then a
+template for the other. Worst first, each `Line` marked `serious` (something that stops the
+polymerase or copies the wrong thing) or not (something that costs yield).
+
+- `StructureNotes` renders **nothing at all** when there is nothing to say. There is deliberately
+  no "looks fine" state to draw, and `drive52.py` checks there is not even an empty box.
+- The walk's block heading separates the two kinds — "4 of these fold or pair with themselves ·
+  none over a 3′ end" — because four cold folds and four that cannot start are the same count and
+  a different morning.
+- Printing the sentences found one that would not be believed: "2 bp stem, still folded at 50 °C"
+  reads as a slip. It is the model's real answer (two pairs round a three-base loop, the case the
+  triloop terminal stack was added for), so the sentence now carries the loop and the number has
+  something to stand on. **Print the English before shipping it** — that is the third time doing
+  so has found something.
+- The notes are a list, not a table, and the row flag went *inside* the name cell: `drive15.py`
+  and `drive21.py` reach the walk by `table.list` **last** and read a row's **last cell**. Adding
+  a table after it, or a column after Reads, would have broken both silently.
+
 ### What is left
 
-- The **self-dimer** search: two copies of a primer annealing to each other, worst when it is
-  3′ end to 3′ end, because then they extend each other into primer-dimer. Primer3's
-  `calc_homodimer` is the oracle for it.
-- The **UI**, and a browser check. The sequencing walk is where this matters most: it hands over
-  a whole set of primers at once, and a bad one is found out after they are paid for.
-- Known gaps in the model, both of which make Ori read a structure as *less* stable than it is:
-  **multibranch loops** and the **triloop/tetraloop bonus tables** (supplementary material the
-  paper does not carry). The check measures the miss rate rather than assuming them harmless.
+- The walk **designs** primers without looking at whether they fold. Four of pBR322's six do
+  (mildly, none over a 3′ end). Offering a nearby position when the first pick folds is the
+  obvious next step, and is the same shape as junction shifting in Assembly.
+- **Heterodimer**: the forward primer against the reverse one, which is what a PCR pair actually
+  risks. `calc_heterodimer` is the oracle, and `self_dimer_at` is most of the code — the partner
+  array just comes from a different sequence.
+- Known gaps in the model, all of which make Ori read a structure as *less* stable than it is:
+  **multibranch loops**, the **triloop/tetraloop bonus tables** (supplementary material the paper
+  does not carry), and, for dimers, any pairing *within* a copy while the two are annealed. The
+  checks measure the miss rate rather than assuming them harmless.
 
 ## The enzyme catalogue
 
