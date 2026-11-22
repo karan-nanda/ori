@@ -34,6 +34,7 @@
 //! code, and can't drift into saying different things about the two strands.
 
 use crate::dna;
+use crate::fold;
 use crate::plasmid::{Plasmid, Strand};
 use crate::primer::{self, Primer, TmConditions};
 
@@ -427,12 +428,27 @@ fn forward_primers(
 /// walking backwards from the latest possible position, so the walk makes as
 /// much progress as it can — whose melting temperature is within
 /// [`TM_TOLERANCE`]; failing that, whichever in the window comes closest.
+///
+/// One tie-break on top of that: a primer whose own 3′ end is held down —
+/// by a fold back on itself, or by two copies annealing there — is passed
+/// over for the next one in the window that is not. The window is already
+/// being walked, so this costs nothing but the structure search, and a
+/// primer that cannot be extended gives a blank trace and leaves the
+/// stretch it was for unread.
+///
+/// It is a **preference and never a filter**. If every position in the
+/// window is held down, the best one is still returned: an unread stretch
+/// is a worse answer than a primer that might work, and Ori does not claim
+/// the ones it returns are clean either way. The panel says what it found.
 fn pick(p: &Plasmid, must_cover: usize, target_tm: f64, cond: TmConditions) -> Option<SeqPrimer> {
     let n = p.len();
     // The latest a primer could start: a shortest primer, then the dead zone,
     // lands the read's first base exactly on the base we have to cover.
     let latest = must_cover.saturating_sub(MIN_PRIMER + DEAD_ZONE);
     let mut fallback: Option<(f64, SeqPrimer)> = None;
+    // The best-placed primer that *is* held down at its 3′ end, kept in case
+    // nothing in the window is free of one.
+    let mut blocked: Option<SeqPrimer> = None;
 
     for back in 0..SEARCH_WINDOW {
         let s = if p.circular {
@@ -461,13 +477,23 @@ fn pick(p: &Plasmid, must_cover: usize, target_tm: f64, cond: TmConditions) -> O
         }
         let off = (sp.primer.tm - target_tm).abs();
         if off <= TM_TOLERANCE {
-            return Some(sp);
+            let len = sp.primer.seq.len();
+            if !fold::concerns(&sp.primer.seq, cond).blocks_the_three_prime_end(len) {
+                return Some(sp);
+            }
+            // Good enough on temperature, but nothing can start from it.
+            // Keep the first such — it is the best placed — and look on.
+            blocked.get_or_insert(sp);
+            continue;
         }
         if fallback.as_ref().is_none_or(|(b, _)| off < *b) {
             fallback = Some((off, sp));
         }
     }
-    fallback.map(|(_, sp)| sp)
+    // A primer at the right temperature whose 3′ end is held down still
+    // beats one at the wrong temperature: the fold is a risk and the
+    // temperature is a certainty.
+    blocked.or(fallback.map(|(_, sp)| sp))
 }
 
 #[cfg(test)]
@@ -764,6 +790,101 @@ mod tests {
             assert!(sp.end > sp.start, "a linear walk shouldn't wrap");
             assert!(sp.reads_end > sp.reads_start);
             assert!(sp.reads_end <= p.len());
+        }
+    }
+
+    /// A primer the polymerase cannot start from is not a primer, so the
+    /// walk steps back rather than ordering it.
+    ///
+    /// The trap is planted at exactly the position `pick` looks at first,
+    /// and the test proves that twice over: it checks that the primer
+    /// growing from that very position *is* held down at its 3′ end — so
+    /// the old code would have ordered it — and then that the one `pick`
+    /// returns is not, and still covers the base it had to reach.
+    #[test]
+    fn a_primer_that_cannot_be_extended_is_passed_over() {
+        let cond = TmConditions::default();
+        // An arm, a loop, and the arm's reverse complement: whatever length
+        // `grow_primer` settles on, the 3′ end is in the stem.
+        let trap = b"GGGGCCGCATTTTTGCGGCCCC";
+        // Filler with no structure and no repeats, so every other position
+        // in the window grows an ordinary primer that binds once.
+        let mut seq = Vec::new();
+        let mut x: u64 = 0x5eed;
+        while seq.len() < 3000 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seq.push(b"ACGT"[(x >> 33) as usize % 4]);
+        }
+        // Plant it where the first candidate starts.
+        let must_cover = 1500;
+        let latest = must_cover - (MIN_PRIMER + DEAD_ZONE);
+        seq[latest..latest + trap.len()].copy_from_slice(trap);
+        let p = Plasmid {
+            name: "trap".into(),
+            description: String::new(),
+            seq,
+            circular: true,
+            features: vec![],
+        };
+
+        // The trap is really a trap: the primer at the ideal position has
+        // its own 3′ end held down, and is otherwise good enough to be
+        // chosen — right temperature, G/C at the end.
+        let at_latest = primer::grow_primer(&p.subseq(latest, latest + 60), 60.0, cond)
+            .expect("a primer grows there");
+        assert!(at_latest.gc_clamp);
+        assert!((at_latest.tm - 60.0).abs() <= TM_TOLERANCE, "Tm {}", at_latest.tm);
+        let len = at_latest.seq.len();
+        assert!(
+            fold::concerns(&at_latest.seq, cond).blocks_the_three_prime_end(len),
+            "the trap does not actually trap: {:?}",
+            String::from_utf8_lossy(&at_latest.seq)
+        );
+
+        // And `pick` does not take it.
+        let got = pick(&p, must_cover, 60.0, cond).expect("some primer is found");
+        assert_ne!(got.primer.seq, at_latest.seq, "the held-down primer was chosen anyway");
+        let n = p.len();
+        assert!(got.covers(must_cover, n), "stepping back lost the base it had to read");
+        assert!(
+            !fold::concerns(&got.primer.seq, cond)
+                .blocks_the_three_prime_end(got.primer.seq.len()),
+            "the one chosen instead cannot be extended either: {:?}",
+            String::from_utf8_lossy(&got.primer.seq)
+        );
+    }
+
+    /// Stepping back must not cost coverage — the preference is a
+    /// tie-break inside a window that was already being walked, not a
+    /// filter that can empty it.
+    ///
+    /// Two claims, and the first is the one that matters: pBR322 is still
+    /// read end to end (`both_strands_of_pbr322_are_read_end_to_end` and
+    /// the other walk tests say so on the same code path). The second is
+    /// that on a real molecule nothing the walk hands over is held down at
+    /// its 3′ end, which is the outcome the preference exists for.
+    #[test]
+    fn a_real_walk_hands_over_nothing_that_cannot_start() {
+        let cond = TmConditions::default();
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let w = walk_both(&p, 60.0, cond);
+        assert!(w.is_complete(), "the walk stopped covering the molecule");
+        for sp in &w.primers {
+            if sp.owned.is_some() {
+                continue;
+            }
+            let len = sp.primer.seq.len();
+            assert!(
+                !fold::concerns(&sp.primer.seq, cond).blocks_the_three_prime_end(len),
+                "{} at {} cannot be extended: {:?}",
+                String::from_utf8_lossy(&sp.primer.seq),
+                sp.position(),
+                fold::concerns(&sp.primer.seq, cond)
+                    .lines(len)
+                    .iter()
+                    .map(|l| l.text.clone())
+                    .collect::<Vec<_>>()
+            );
         }
     }
 
