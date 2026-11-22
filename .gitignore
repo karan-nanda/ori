@@ -8,3 +8,11 @@ __pycache__/
 
 # Built installers (tools/build_installer.py).
 /dist
+
+# What the browser checks leave behind as they run: screenshots, files the
+# app was asked to export, records it downloaded, fixtures mkdna.py and
+# friends generate. Every one is rebuilt by the run that needs it, and they
+# were being swept into commits by a stray `git add -A`. Only the scripts
+# themselves are kept — nothing else in there has ever been tracked.
+/tools/e2e/*
+!/tools/e2e/*.py
