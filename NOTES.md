@@ -259,9 +259,10 @@ Tests:
 - `cargo test -p ori-core`: 362 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
-- The browser tests in `tools/e2e/` all pass with no console errors (drive52 is the newest;
-  drive5, drive6, drive8, drive15 and drive21 re-run on 2026-11-22 because they share selectors
-  with the Primers tab).
+- The browser tests in `tools/e2e/`: **52 of 52 pass**, run together by `python runall.py`
+  (2026-11-22). Run them that way — the first full run in a while found **seven** that had been
+  failing silently, six of them for days and one since the day it was written. Do not edit any
+  Rust while it runs: `dx serve` rebuilds underneath it and fails whichever script is in flight.
 - Cross-checks against readers and programs that aren't Ori's, none of them in `cargo test`:
   `prot_check.py`, `enzyme_check.py`, `tm_check.py`, `roundtrip_check.py`, `trace_check.py`,
   `snapgene_check.py`, `codon_check.py`, `thermo_check.py`, `oligo_check.py`,
@@ -2445,10 +2446,21 @@ the previous one's timer.
 ## Gotchas
 
 - **A check that is not run is not a check.** On 2026-11-22 the whole `tools/e2e` suite was run
-  for the first time in a while and **five scripts had been failing silently** — drive41, 42,
-  43, 45 and 48 — each broken by a commit two days earlier that nobody re-ran them after, while
-  NOTES.md went on saying they all passed. Run the ones that touch what you changed, and say in
-  the commit which ones you ran.
+  together for the first time in a while and **seven scripts had been failing silently** —
+  drive41, 42, 43, 45 and 48, each broken by a commit two days earlier that nobody re-ran them
+  after; drive29, which needs `pywin32`; and drive38, which had never passed its second half.
+  NOTES.md said all along that they passed. `python runall.py` runs the lot, so there is no
+  longer an excuse; run the ones that touch what you changed before committing, and say in the
+  commit which ones you ran.
+- **Do not edit source while the suite runs.** `dx serve` watches the tree and rebuilds, and a
+  rebuild mid-run fails whichever script is in flight for no reason to do with that script.
+  Three "failures" in the first run were exactly this, and chasing them wasted the time the
+  suite was meant to save.
+- **Measure a browser element *after* scrolling it into view, not before.** drive38 took a
+  bounding box and then scrolled, so it clicked stale coordinates — and only in the half of the
+  check where the element was off screen, which is why it looked like a reverse-strand bug in
+  Ori for three days. When a check accuses the app, confirm the app is wrong before believing
+  it: `codon_at` was right for all 861 positions, which is what pointed at the script.
 - **Traces of one tube must share a name stem.** `colonies.rs` groups uploaded traces by
   everything before the **last underscore or dash** and judges each group as its own colony,
   replacing the single verdict with the plate when there is more than one. A script naming its
