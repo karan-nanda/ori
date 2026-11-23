@@ -256,7 +256,7 @@ Working and tested:
   primer is *clean*. See "Does this primer fold, or pair with itself?".
 
 Tests:
-- `cargo test -p ori-core`: 362 pass
+- `cargo test -p ori-core`: 363 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
 - The browser tests in `tools/e2e/`: **52 of 52 pass**, run together by `python runall.py`
