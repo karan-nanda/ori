@@ -5,6 +5,7 @@ use ori_core::digest;
 use ori_core::excise;
 use ori_core::fold;
 use ori_core::enzymes::{Enzyme, Overhang};
+use ori_core::pcr;
 use ori_core::primer::{self, TmConditions};
 use ori_core::sequencing;
 
@@ -593,6 +594,174 @@ pub(crate) fn StructureNotes(seq: Vec<u8>, cond: TmConditions) -> Element {
     }
 }
 
+/// What the primers in the tube will make on the molecule on screen.
+///
+/// Deliberately *below* the designing section rather than inside it: the
+/// primers checked here are usually not the ones Ori just designed. They are
+/// the ones already in the freezer, and the question is being asked because a
+/// gel came out wrong.
+///
+/// Two things on screen are load-bearing, and both were added after reading
+/// the output rather than the code. The **annealing temperature** is an
+/// input, because it is what decides which sites fire and only the user knows
+/// it; it is pre-filled with the one a person would have set for these very
+/// primers, so the common case needs no thought. And the **sites found**
+/// count is shown even when there is no product, because "no product" and
+/// "this primer is for another plasmid" are different problems and that
+/// number is what tells them apart.
+#[component]
+fn PcrProducts(pair: Option<(String, String)>) -> Element {
+    let ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let cond = TmConditions::default();
+    let mut one = use_signal(String::new);
+    let mut two = use_signal(String::new);
+    // None means "whatever these primers imply", which is what the field
+    // shows until somebody types over it. Kept as an override rather than a
+    // value so that changing a primer moves the temperature with it.
+    let mut set_at = use_signal(|| None::<f64>);
+
+    // An empty box is not a primer, but it must not shift the other one's
+    // number: `lines` names them "primer 1" and "primer 2" to match the
+    // labels on screen, so the positions are kept and the blanks ignored.
+    let primers: Vec<Vec<u8>> = [one.read().clone(), two.read().clone()]
+        .iter()
+        .map(|s| ori_core::dna::clean(s.as_bytes()))
+        .collect();
+    let any = primers.iter().any(|s| !s.is_empty());
+    let usual = pcr::usual_anneal(&primers, cond);
+    let at = set_at.read().unwrap_or(usual);
+    let out = any.then(|| pcr::amplify(&p, &primers, cond, at));
+
+    rsx! {
+        h3 { "What will this PCR make?" }
+        p { class: "muted small-text",
+            "The primers you have, against the molecule on screen. Ori finds every place each one anneals by its 3′ end — on either strand, and whether or not it was designed for this plasmid — then reports every product the pair would make. Two products is the answer that explains a gel with two bands."
+        }
+        div { class: "form-row",
+            label {
+                "Primer 1 "
+                input {
+                    class: "mono",
+                    placeholder: "5′→3′",
+                    value: "{one}",
+                    oninput: move |e| one.set(e.value()),
+                }
+            }
+            label {
+                "Primer 2 "
+                input {
+                    class: "mono",
+                    placeholder: "5′→3′",
+                    value: "{two}",
+                    oninput: move |e| two.set(e.value()),
+                }
+            }
+        }
+        div { class: "form-row",
+            label {
+                "Anneals at "
+                input {
+                    r#type: "number",
+                    class: "small",
+                    step: "0.5",
+                    value: "{at:.0}",
+                    oninput: move |e| set_at.set(e.value().parse().ok()),
+                }
+                " °C"
+            }
+            if any && set_at.read().is_some() && (at - usual).abs() > 0.4 {
+                button {
+                    class: "ghost",
+                    onclick: move |_| set_at.set(None),
+                    "Use {usual:.0} °C, the usual for these"
+                }
+            }
+            if let Some((f, r)) = pair.clone() {
+                button {
+                    class: "ghost",
+                    onclick: move |_| {
+                        one.set(f.clone());
+                        two.set(r.clone());
+                        set_at.set(None);
+                    },
+                    "Check the pair above"
+                }
+            }
+        }
+        match out {
+            None => rsx! {
+                p { class: "muted small-text",
+                    "Paste one primer, or two. One on its own is a real question: a primer that anneals twice, facing itself, amplifies without a partner."
+                }
+            },
+            Some(out) => {
+                let lines = out.lines(&[]);
+                let (head, rest) = lines
+                    .split_first()
+                    .map(|(h, r)| (h.clone(), r.to_vec()))
+                    .unwrap_or_default();
+                let class = match out.products.len() {
+                    1 => "ok",
+                    0 => "bad",
+                    // Several bands still gives you yours, so it is a caution
+                    // rather than a failure — the same use of amber the
+                    // sequencing verdict makes.
+                    _ => "unsure",
+                };
+                rsx! {
+                    div { class: "verdict {class}", strong { "{head}" } }
+                    if !rest.is_empty() {
+                        // Its own class as well as the shared one: the
+                        // structure notes of a *primer* are rendered with
+                        // `ul.structure-notes` too, and drive52.py reads
+                        // those across the page.
+                        ul { class: "structure-notes pcr-notes",
+                            for (i , line) in rest.iter().enumerate() {
+                                li { key: "{i}", "{line}" }
+                            }
+                        }
+                    }
+                    for (i , band) in out.products.iter().chain(&out.faint).enumerate() {
+                        {
+                            let (start, end, len) = (band.start, band.end, band.len());
+                            let seq = String::from_utf8_lossy(&band.seq).into_owned();
+                            let cold = !band.primes_at(out.anneal);
+                            let anneal = out.anneal;
+                            rsx! {
+                                div { class: "hit pcr-band", key: "{i}",
+                                    span {
+                                        onclick: move |_| ori.select(Sel::Region {
+                                            start,
+                                            end,
+                                            label: format!("PCR product, {len} bp"),
+                                        }),
+                                        "{len} bp · {fmt_range(start, end)}"
+                                        if cold {
+                                            span { class: "muted", " · only below {anneal:.0} °C" }
+                                        }
+                                    }
+                                    button {
+                                        class: "ghost",
+                                        onclick: move |_| copy_to_clipboard(&seq),
+                                        "Copy product"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p { class: "stats pcr-stats",
+                        span { class: if out.hits.is_empty() { "warn" } else { "" },
+                            "{out.hits.len()} site(s) found"
+                        }
+                        span { "at {out.anneal:.0} °C" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The three halves — thirds — of the Primers tab: designing what to
 /// sequence, reading back what came of it, and comparing the result with
 /// another sequence somebody already has. A view switch rather than more
@@ -663,6 +832,13 @@ fn PrimersPanel() -> Element {
         }
     };
 
+    // Taken before the design is rendered, since rendering consumes it.
+    let designed_pair = design.as_ref().ok().map(|d| {
+        (
+            String::from_utf8_lossy(&d.forward.seq).into_owned(),
+            String::from_utf8_lossy(&d.reverse.seq).into_owned(),
+        )
+    });
     let saved = ori.saved_primers.read().clone();
 
     rsx! {
@@ -847,6 +1023,9 @@ fn PrimersPanel() -> Element {
                 p { class: "muted small-text", "Select a feature on the map, or type a region (1-based, inclusive)." }
             },
         }
+        // What the pair in the tube will actually make, which is a
+        // question about the template rather than about the primers.
+        PcrProducts { pair: designed_pair }
         h3 { "Sequence the whole thing" }
         p { class: "muted small-text",
             "A set of primers spaced so that every base is read by something — what you order to prove a construct is the construct. Each one is checked for binding exactly once, since a primer with two sites gives a mixed trace. Both strands designs a second set facing the other way, so every base is read by two traces that had to agree."

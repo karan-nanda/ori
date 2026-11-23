@@ -329,6 +329,14 @@ table.list tr.unique .name { color: var(--unique); }
 .stats span + span { border-left: 1px solid var(--border); }
 .hit { font-size: 13px; padding: 4px 0; cursor: pointer; }
 .hit:hover { color: var(--accent); }
+/* A PCR product carries a button, so the row is a strip rather than a line
+   of text — and only the half that selects the product is clickable, since
+   a row that looks clickable everywhere but copies on one end is a trap. */
+.pcr-band { display: flex; justify-content: space-between; align-items: center;
+  gap: 10px; cursor: default; }
+.pcr-band:hover { color: inherit; }
+.pcr-band > span { cursor: pointer; }
+.pcr-band > span:hover { color: var(--accent); }
 .primer-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 11px 13px;
   margin: 10px 0; background: var(--bg); }
 .primer-card code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }

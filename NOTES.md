@@ -254,13 +254,20 @@ Working and tested:
   melting temperature. Ori says so in the Primers tab — in sentences that carry the consequence,
   over a whole sequencing walk at once, and for a designed pair as a pair. It never says a
   primer is *clean*. See "Does this primer fold, or pair with itself?".
+- **What will this PCR make?** The primers in the freezer against the molecule on screen: every
+  place each one anneals by its 3′ end, every product the pair would make, and the size of the
+  band to expect — at a stated annealing temperature, which is an input because it is what
+  decides which sites fire. Two products is the answer that explains a gel with two bands, and it
+  names the primer that anneals twice rather than leaving somebody to work it out. A verdict about
+  the **template**, which is the half neither the primer's Tm nor its folding can see. See "What
+  will this PCR make?".
 
 Tests:
-- `cargo test -p ori-core`: 363 pass
+- `cargo test -p ori-core`: 384 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
-- The browser tests in `tools/e2e/`: **52 of 52 pass**, run together by `python runall.py`
-  (2026-11-22). Run them that way — the first full run in a while found **seven** that had been
+- The browser tests in `tools/e2e/`: **53 of 53 pass**, run together by `python runall.py`
+  (drive53 and its neighbours re-run 2026-11-23). Run them that way — the first full run in a while found **seven** that had been
   failing silently, six of them for days and one since the day it was written. Do not edit any
   Rust while it runs: `dx serve` rebuilds underneath it and fails whichever script is in flight.
 - Cross-checks against readers and programs that aren't Ori's, none of them in `cargo test`:
@@ -319,9 +326,15 @@ roughly in the order it decides a trial:
   tool on the market does it: they all verify one colony at a time and leave the decision — which
   is the whole job — on the bench. What is still missing against SnapGene's own list is Sanger
   assembly into contigs, which was a means to the question Ori now answers directly.
+- **The everyday PCR question is answered** (2026-11-23, `pcr.rs`): what band will I see, and
+  why did I get two or none. It is the third verdict-shaped answer after sequencing and
+  comparison, and it completes the set around a primer — Tm (what to order), structure (will it
+  work), and now the template (what it will make). The gap it closes is the one a user hits
+  before any of the others: a PCR that went wrong is where most days go wrong.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
   to do with the product, and deals close on it. **This is the next thing worth doing**, and
-  resisting the urge to build another feature instead is the whole discipline here.
+  resisting the urge to build another feature instead is the whole discipline here. It has now
+  been deferred past five features, which is worth noticing.
 - **Syncing could be a watched folder rather than a download and an upload.** Pure ergonomics —
   the merge underneath is already right — so it is worth less than the paperwork above. The File
   System Access API (`showDirectoryPicker`, a handle kept in IndexedDB) is the route, and the
@@ -839,6 +852,118 @@ pBR322 is still read end to end.
   **multibranch loops**, the **triloop/tetraloop bonus tables** (supplementary material the paper
   does not carry), and, for dimers, any pairing *within* a copy while the two are annealed. The
   checks measure the miss rate rather than assuming them harmless.
+
+## What will this PCR make? (`pcr.rs`, 2026-11-23)
+
+Two primers and a template is the most ordinary thing anybody does with a plasmid, and the two
+questions that follow are always the same: **what size band should I see**, and — on the day it
+goes wrong — **why did I get two bands, or none**. Ori could already design a pair for a region
+(`primer::design_pcr`) and say whether a primer folds or dimerises (`fold`). Neither answers the
+question above, because both are about the primers and this one is about the **template**: a
+primer binds where the template lets it, not where it was designed to.
+
+`pcr::amplify` takes the primers somebody already has, finds every place each one anneals on
+either strand (through `primer::find_annealed_sites`, so a tailed primer anneals by its 3′ end
+like a real one), and reports every product the set would make. One product is the answer
+somebody wanted. Two is the answer they needed.
+
+### The threshold that cannot exist, and the measurement that proved it
+
+The first design had a constant: a site primes if the stretch that is really annealed melts above
+`PRIMES_AT`, which looked obvious at 50 °C — a routine anneal is 55–60 °C, so a stretch that has
+melted by 50 is not being extended. Two measurements killed it.
+
+- The **M13 reverse primer**, which half the plasmids in the world are checked with, has only
+  **46 °C** of annealed stretch on pUC19. At 50 °C Ori called everybody's first PCR faint.
+- Sweeping every exact stretch of pBR322 by length: ten-base stretches reach **49 °C** when they
+  are GC-rich, and twenty-base stretches drop to **37 °C** when they are not. The two populations
+  — "a real primer site" and "a short accidental match" — overlap completely.
+
+So no constant on the site alone can be right, because what decides it is not a property of the
+site: it is **the annealing temperature the reaction is run at**, which is the user's to set and
+Ori's to be told. `amplify` therefore takes it, and every verdict is stated *at* a temperature.
+
+`usual_anneal` guesses the one a person would have set: the coolest primer's Tm less `MARGIN_C`
+(5 °C), off the *whole* primer, because that is the number read off an order sheet when the
+programme is written. Its consequence is the point — **the pair you ordered always primes at the
+temperature it returns, by construction** — so every extra band Ori reports is a band from a site
+nobody designed, never your own pair being second-guessed. Products within `MARGIN_C` below the
+anneal are kept separately in `Pcr::faint`, which is the touchdown-or-gradient answer: the band
+that appears only on those runs is exactly the band somebody is trying to account for.
+
+What specificity actually comes from, measured the same way: at 20 °C the M13 pair on pUC19 gives
+**no extra bands at all**, because those two 17-mers have no other exact ten-base 3′ match
+anywhere on the plasmid. `MIN_ANNEAL` is doing the specificity and the temperature is deciding
+which found sites fire — two mechanisms, two jobs, and
+`the_annealing_temperature_decides_what_is_a_band` says so rather than leaving it to be assumed.
+
+### The guard is a measurement, not an opinion
+
+`a_designed_pair_is_never_reported_as_two_bands` designs 48 pairs across both sample plasmids and
+requires each to give **exactly one band and no marginal ones**. The count is asserted exactly, so
+the first false band fails it. A tool that cries "two bands!" at a clean pair gets turned off, and
+then the one time it was right nobody is listening.
+
+### What it refuses to do
+
+- **Judge the primers.** Folding and dimerising stay in `fold`, which the Primers tab already
+  asks. The two halves of "why is the lane empty" are deliberately computed by different modules:
+  a template with perfect sites still gives an empty lane if the two primers prefer each other.
+- **Promise a band.** Yield depends on the enzyme, the programme and the template amount, none of
+  which Ori knows. What it can say is which products *can* form and which out-competes the rest —
+  `Pcr::favoured`, the shortest, which is a consequence of how PCR works rather than a guess at
+  yield. Every cycle copies the short product in the time the long one needs part of a pass, so a
+  second band that is *smaller* than the intended one is worse news than a larger one.
+- **Pretend a long product is a product.** Past `MAX_PRODUCT` (10 kb — a property of an afternoon,
+  not of DNA) a pairing is reported as the distance it is: "the primers face each other, but
+  11.6 kb apart" is the answer when somebody has aimed two primers the wrong way round a circle.
+
+### Topology, again
+
+`Nothing::FacingAway` can only happen on a **linear** molecule. On a circle two opposed primers
+always face each other one way round, so the failure is a distance rather than a direction — and
+the same two primers that make nothing on a line make 1.9 kb of pBR322 through the origin.
+`facing_away_only_happens_on_a_linear_molecule` asserts both halves, because the difference
+between them is the whole of what topology means to a PCR.
+
+### Reading the sentences found four bugs no assertion about numbers would have
+
+The rule from [ori-verify-the-artifact] again, and it earned its keep: with every biological test
+passing, the output read
+
+- `1001 to 1000` for a product that goes right round the molecule (a site-directed mutagenesis —
+  the ordinary case, printed as if it were a mistake);
+- a product through the origin that did not say it wrapped;
+- `(17 and 17 bases of primer annealed)` recited about a primer that is *entirely* annealed,
+  because the clause fired on length alone rather than on there being a tail at all;
+- and the two-band case, whose two product lines both read "tetF forwards, tetR back" — identical,
+  with the fact that mattered (one primer annealing twice) in neither. `Pcr::doubles` now names it
+  and where: "tetF anneals at 2 places: 1001 forward and 2401 forward."
+
+`reads_as_english` asserts those sentences whole, so the wording cannot rot quietly.
+
+### In the app (`drive53.py`)
+
+The section sits in the Primers tab **below** Design PCR primers rather than inside it, because
+the primers being checked are usually not the ones Ori just designed — they are the ones in the
+freezer, and the question is being asked because a gel came out wrong. "Check the pair above"
+bridges the two in one click.
+
+Two things on screen are load-bearing and both were added after reading the output:
+
+- **the annealing temperature is an input**, pre-filled with `usual_anneal` so the common case
+  needs no thought, with a button back to it after a change;
+- **the site count is shown even when there is no product**, because "no product" and "this primer
+  is for another plasmid" are different problems and that number is what tells them apart.
+
+`drive53.py` checks the half no unit test can: that the question can be asked from the screen,
+that the temperature really is the control in both directions (75 °C loses the band and says which
+anneal would bring it back; the button restores it), and that **Copy product** puts the real
+product on the clipboard — read back out of it and compared against the molecule, not merely
+counted. Two of its assertions were wrong at first in the same way and are worth remembering:
+`ul.structure-notes` and `p.stats` are rendered by the *design* card too, so the new ones carry
+`pcr-notes` and `pcr-stats`; and the wrong-plasmid case first put M13 forward in box 1 against
+pBR322, which does not bind either, so it passed for the wrong reason.
 
 ## The enzyme catalogue
 
