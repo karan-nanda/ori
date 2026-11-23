@@ -29,6 +29,7 @@ pub mod plasmid;
 pub mod primer;
 pub mod privacy;
 pub mod record;
+pub mod screen;
 pub mod sequencing;
 pub mod silent;
 pub mod snapgene;
