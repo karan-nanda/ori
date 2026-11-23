@@ -254,6 +254,11 @@ Working and tested:
   melting temperature. Ori says so in the Primers tab — in sentences that carry the consequence,
   over a whole sequencing walk at once, and for a designed pair as a pair. It never says a
   primer is *clean*. See "Does this primer fold, or pair with itself?".
+- **Which digest tells these apart?** Tick two or more constructs in the Library and Ori names
+  the single enzyme whose gel separates them — judged as a gel rather than as a list of sizes, so
+  4.0 kb against 4.3 kb is one band, a doublet is one band, and an uncut lane is the last answer
+  offered rather than the first, because an empty lane is what a failed digest looks like too. The
+  enzyme it names loads into the Digest tab with one press. See "Which digest tells these apart?".
 - **What will this PCR make?** The primers in the freezer against the molecule on screen: every
   place each one anneals by its 3′ end, every product the pair would make, and the size of the
   band to expect — at a stated annealing temperature, which is an input because it is what
@@ -263,11 +268,12 @@ Working and tested:
   will this PCR make?".
 
 Tests:
-- `cargo test -p ori-core`: 384 pass
+- `cargo test -p ori-core`: 397 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
-- `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-20)
-- The browser tests in `tools/e2e/`: **53 of 53 pass**, run together by `python runall.py`
-  (drive53 and its neighbours re-run 2026-11-23). Run them that way — the first full run in a while found **seven** that had been
+- `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
+- The browser tests in `tools/e2e/`: **54 of 54 pass**, run together by `python runall.py`
+  (drive53, drive54 and their neighbours re-run 2026-11-23). Run them that way — the first
+  full run in a while found **seven** that had been
   failing silently, six of them for days and one since the day it was written. Do not edit any
   Rust while it runs: `dx serve` rebuilds underneath it and fails whichever script is in flight.
 - Cross-checks against readers and programs that aren't Ori's, none of them in `cargo test`:
@@ -964,6 +970,102 @@ counted. Two of its assertions were wrong at first in the same way and are worth
 `ul.structure-notes` and `p.stats` are rendered by the *design* card too, so the new ones carry
 `pcr-notes` and `pcr-stats`; and the wrong-plasmid case first put M13 forward in box 1 against
 pBR322, which does not bind either, so it passed for the wrong reason.
+
+## Which digest tells these apart? (`screen.rs`, 2026-11-23)
+
+Every editor shows the digest of one plasmid. The decision in front of somebody is a comparison
+across several — two constructs differing by a swapped promoter, or the one on screen against the
+other one on the bench — and it is taken with a catalogue and a guess: **which enzyme do I put in
+the tube so that one gel answers the question.**
+
+`screen::tell_apart` walks the 249 distinct cut behaviours and ranks the ones whose lanes a gel
+could be read apart. It lives in the Library tab, under "Tell apart", because that is where
+several constructs are; every other panel in Ori is about the one on screen.
+
+### A gel is not a list of numbers
+
+The naive version is to digest everything and keep the enzymes whose fragment lists differ, and it
+is wrong in the way that matters. 4.0 kb and 4.3 kb are different numbers and the same band. 180 bp
+is a number and not a band at all. So the judgement runs through the same `digest::migration`
+curve the gel on screen is drawn with:
+
+- a fragment is a **band** only inside `SMALLEST`..`LARGEST` (250 bp to 20 kb); outside it,
+  everything piles up at one end of the gel where nothing is resolved;
+- two bands are **two** bands only if they run `RESOLVES` apart — 4% of the gel, which on the
+  log-scale migration curve is a factor of 1.19 in size. At 1 kb that is 200 bp; at 5 kb it is a
+  whole kilobase. The second figure is the one the list-of-sizes answer gets wrong every time;
+- and a **doublet is one band**, because two fragments of nearly the same size are read as one
+  brighter band. Otherwise "the band counts differ" becomes a difference nobody can see, which is
+  the same mistake one level in.
+
+### Three things the ranking says, all of which I had the wrong way round first
+
+1. **An uncut lane is the last answer, not the first.** Cut against not cut is the most obvious
+   difference a gel can show, and it was ranked top to begin with for exactly that reason. It is
+   also precisely what a dead enzyme, a wrong buffer or a forgotten tube looks like. Two lanes
+   that both plainly digested carry their own evidence that the reaction worked; an empty lane
+   carries none. It is still offered when nothing better exists — with the caveat in the sentence
+   (*"run a lane you know cuts beside it"*), not in a comment.
+2. **A band count beats a shifted band**, because counting bands does not depend on reading a
+   ladder, and so survives a gel that ran badly.
+3. **Crowding counts the fragments nobody can see.** An 18-cut digest of pBR322 shows three bands
+   and fifteen fragments piled at the bottom. Judged on its visible bands alone it ranked as the
+   cleanest answer available; on the bench it is a smear with three bands over it. `crowding()`
+   counts bands *plus* hidden fragments.
+
+The payoff is visible in the answers: for pBR322 against pUC19 the top answer went from "Acc65I —
+it cuts one and not the other" to "AccI — 2.8 kb and 1.6 kb against 2.7 kb", which is a gel that
+proves it ran.
+
+### What it refuses to do
+
+- **Suggest a double digest.** 249 behaviours are some 31,000 pairs, each needing a digest of
+  every construct, and a single enzyme nearly always exists — 178 of them separate pBR322 from
+  pUC19. If none does, that is said rather than worked around.
+- **Rank a partial answer above a complete one.** With three constructs, "tells A from B" is not
+  an answer to "tell these apart", and offering it first invites somebody to run it and believe
+  the result. Partial answers are kept, last, and labelled with the pairs they leave together.
+- **Pretend it can separate identical molecules.** Two constructs that are the same sequence — or
+  the same sequence written from another start point, which `compare` already recognises — have
+  the same gel under every enzyme. That is reported as `Screen::same`, because "no enzyme
+  distinguishes them" invites a hunt for one.
+- **Say what a gel will measure.** The sizes are what the digest gives.
+
+`Screen::examined` exists for one distinction that was otherwise impossible: with every list
+empty, "nothing distinguishes these" and "nothing was asked" are the same value, and the first
+deserves a sentence while the second deserves silence.
+
+### Reading it found the two bugs
+
+As with `pcr.rs` the same day, the bugs were in the output rather than in the arithmetic. A merged
+doublet was reported under `hidden`, so a lane claimed a fragment "too small to see" that was
+1,240 bases long **and the band sizes no longer added up to the plasmid**. Bands now carry how
+many fragments run in them, print "(a doublet)", and `a_doublet_is_one_band_and_says_so` asserts
+the arithmetic closes to within the slack a doublet implies. The other was the uncut-lane ranking
+above, which only looked wrong once the recommendation was read as a sentence.
+
+### In the app (`drive54.py`)
+
+Tick two or more constructs and press the button; it is computed on a press rather than on every
+render, since a few hundred digests plus a comparison per pair is not a per-keystroke cost. The
+answer carries a line per construct, up to four alternatives, and a button that loads the named
+enzyme into the Digest tab.
+
+That last button is what `drive54.py` is really for: **the gel it points at has to be the gel you
+get**. The check reads the band numbers drawn beside the gel's own bands — `text.gel-size`, the
+artifact — and compares them with the sizes the answer promised for that construct. It also pins
+that the answer dies when a construct is unticked or the tab is switched, so a gel can never be
+shown for a set nobody asked about (the panel-state mistake NOTES.md already records twice).
+
+Two things the check could not do from the UI, both worth knowing:
+
+- **Two identical constructs cannot be added by button.** Adding the one on screen twice is
+  recognised as the same construct, which is right. So the twin goes in as a *file* — written out
+  of `samples/pBR322.gb` as a FASTA under another name — which is also how it really happens:
+  somebody is sent a construct they already have.
+- The library renames to what a GenBank LOCUS line can hold, so pBR322 is in there as
+  `SYNPBR322`. The script asserted the pretty names at first and failed for a reason that had
+  nothing to do with what it was checking; it now reads the names out of the library.
 
 ## The enzyme catalogue
 

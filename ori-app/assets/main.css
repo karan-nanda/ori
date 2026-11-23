@@ -655,6 +655,14 @@ table.list td.mono { overflow-wrap: anywhere; white-space: normal; font-family: 
 /* --- history --- */
 /* Two lists behind one tab rather than an eighth tab, which would not fit
    the tab bar (see NOTES.md). */
+/* --- which digest tells these apart --- */
+/* The tick column is a column so the names line up under it; a tick drawn
+   inside the name cell shifts every name by its own width. */
+table.list td.tick { width: 1%; padding-right: 2px; color: var(--muted); }
+tr.active td.tick { color: var(--accent); }
+/* One sentence per line rather than a list: each of these is a statement
+   about the gel, and bullets made them read as options to choose between. */
+.screen-line { margin: 4px 0; font-size: 13px; }
 .view-switch { display: flex; gap: 0; margin: 2px 0 4px; }
 .view-switch button { background: none; border: none; border-bottom: 2px solid transparent;
   color: var(--muted); padding: 6px 12px 7px; font-size: 13.5px; cursor: pointer; }
