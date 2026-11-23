@@ -272,7 +272,7 @@ Tests:
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
 - The browser tests in `tools/e2e/`: **54 of 54 pass**, run together by `python runall.py`
-  (drive53, drive54 and their neighbours re-run 2026-11-23). Run them that way — the first
+  **the whole suite run end to end on 2026-11-23**, after pcr.rs and screen.rs. Run them that way — the first
   full run in a while found **seven** that had been
   failing silently, six of them for days and one since the day it was written. Do not edit any
   Rust while it runs: `dx serve` rebuilds underneath it and fails whichever script is in flight.
