@@ -459,6 +459,12 @@ fn TellApartView(names: Vec<String>) -> Element {
     // walk in the Primers tab is: an answer about a set nobody asked about
     // is worse than no answer. See the panel-state gotcha in NOTES.md.
     let mut answer = use_signal(|| None::<(Vec<String>, screen::Screen)>);
+    // The same question asked of a PCR instead of a digest: the primers are
+    // already decided — a stock pair out of the freezer — so there is
+    // nothing to choose and the answer is one set of lanes.
+    let mut by_pcr = use_signal(|| None::<(Vec<String>, screen::PcrScreen)>);
+    let mut one = use_signal(String::new);
+    let mut two = use_signal(String::new);
     let chosen = picked.read().clone();
     let open_now = ori.plasmid.read().as_ref().map(|p| p.name.clone());
 
@@ -495,7 +501,9 @@ fn TellApartView(names: Vec<String>) -> Element {
                                         None => v.push(toggle.clone()),
                                     }
                                     drop(v);
+                                    // Both answers belong to the set that was ticked.
                                     answer.set(None);
+                                    by_pcr.set(None);
                                 },
                                 td { class: "tick", {if on { "☑" } else { "☐" }} }
                                 td { class: "name", "{name}" }
@@ -513,6 +521,7 @@ fn TellApartView(names: Vec<String>) -> Element {
                 class: "primary",
                 disabled: !enough,
                 onclick: move |_| {
+                    by_pcr.set(None);
                     let want = picked.read().clone();
                     let lib = ori.library.read();
                     let here = ori.plasmid.read().clone();
@@ -538,6 +547,87 @@ fn TellApartView(names: Vec<String>) -> Element {
                 {if enough { "Which digest tells them apart?".to_string() } else {
                     format!("Pick {} more", 2 - chosen.len().min(2))
                 }}
+            }
+        }
+        // Or ask it of a PCR. Below the digest button rather than beside it:
+        // choosing an enzyme is the answer Ori can work out on its own, and
+        // this one needs the primers somebody already has.
+        details { class: "pcr-screen",
+            summary { "…or with a PCR I already have primers for" }
+            p { class: "muted small-text",
+                "A colony screen: one pair of primers, every candidate. Ori says what band each would give — and whether a gel could tell them apart, which is the thing worth knowing before the plate goes in."
+            }
+            div { class: "form-row",
+                label {
+                    "Primer 1 "
+                    input {
+                        class: "mono",
+                        placeholder: "5′→3′",
+                        value: "{one}",
+                        oninput: move |e| one.set(e.value()),
+                    }
+                }
+                label {
+                    "Primer 2 "
+                    input {
+                        class: "mono",
+                        placeholder: "5′→3′",
+                        value: "{two}",
+                        oninput: move |e| two.set(e.value()),
+                    }
+                }
+            }
+            button {
+                class: "primary",
+                disabled: !enough || one.read().trim().is_empty(),
+                onclick: move |_| {
+                    answer.set(None);
+                    let want = picked.read().clone();
+                    let lib = ori.library.read();
+                    let here = ori.plasmid.read().clone();
+                    let found: Vec<(String, ori_core::plasmid::Plasmid)> = want
+                        .iter()
+                        .filter_map(|n| {
+                            lib.get(n)
+                                .cloned()
+                                .or_else(|| {
+                                    here.as_ref().filter(|p| &p.name == n).map(|p| (**p).clone())
+                                })
+                                .map(|p| (n.clone(), p))
+                        })
+                        .collect();
+                    drop(lib);
+                    let set: Vec<ori_core::plasmid::Plasmid> =
+                        found.iter().map(|(_, p)| p.clone()).collect();
+                    let names: Vec<String> = found.into_iter().map(|(n, _)| n).collect();
+                    let primers: Vec<Vec<u8>> = [one.read().clone(), two.read().clone()]
+                        .iter()
+                        .map(|s| ori_core::dna::clean(s.as_bytes()))
+                        .collect();
+                    let cond = ori_core::primer::TmConditions::default();
+                    let at = ori_core::pcr::usual_anneal(&primers, cond);
+                    by_pcr.set(Some((names, screen::by_pcr(&set, &primers, cond, at))));
+                },
+                "What would this PCR show?"
+            }
+        }
+        if let Some((names, out)) = by_pcr.read().clone() {
+            {
+                let lines = out.lines(&names);
+                let (head, rest) = lines
+                    .split_first()
+                    .map(|(h, r)| (h.clone(), r.to_vec()))
+                    .unwrap_or_default();
+                // Amber rather than red when the screen cannot separate
+                // them: nothing is wrong, the screen just will not answer
+                // the question — and the lanes below say what would.
+                let class = if out.separates_all() { "ok" } else { "unsure" };
+                rsx! {
+                    div { class: "verdict {class}", strong { "{head}" } }
+                    for (i , line) in rest.iter().enumerate() {
+                        p { key: "{i}", class: "screen-line", "{line}" }
+                    }
+                }
             }
         }
         if let Some((names, out)) = answer.read().clone() {

@@ -41,6 +41,8 @@
 
 use crate::digest::{self, migration, migration_supercoiled};
 use crate::enzymes::{self, Enzyme};
+use crate::pcr;
+use crate::primer::TmConditions;
 use crate::plasmid::Plasmid;
 
 /// How far apart two bands must run to be read as two, as a fraction of the
@@ -86,6 +88,9 @@ pub struct Band {
 /// One lane: what this enzyme does to one construct.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lane {
+    /// Largest first, which is how a gel is read top-down — and a trap
+    /// worth naming, since `bands[0]` is therefore the *biggest* band and
+    /// a test that reaches for the small one by index gets the other.
     pub bands: Vec<Band>,
     /// Fragments too small or too large to be a band, which are reported
     /// but never counted as a difference.
@@ -506,6 +511,240 @@ fn join(parts: &[String]) -> String {
     }
 }
 
+/// Will this colony PCR tell me which construct I have?
+///
+/// The commonest screen in the building, and a different question from the
+/// one above: not *which enzyme should I choose* — the primers are already
+/// decided, usually a stock pair sitting in the freezer — but **what will
+/// each candidate give, and will I be able to tell them apart when it does.**
+/// An insert-bearing construct at 1.2 kb against an empty vector at 300 bp is
+/// a screen worth running. The same two at 1.0 and 1.1 kb is a morning spent
+/// proving nothing, and the only honest moment to learn that is before the
+/// plate goes in.
+///
+/// It reuses this module's gel entirely — [`Band`], [`Lane`], [`RESOLVES`],
+/// doublets, the invisible fragments — because a PCR product on an agarose
+/// gel is read by exactly the same eye as a digest fragment. What it does not
+/// reuse is [`Choice`]: there is no enzyme to choose, so the answer is one
+/// set of lanes and a verdict about them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PcrScreen {
+    /// One lane per construct, in the order they were given.
+    pub lanes: Vec<Lane>,
+    /// What each construct gives, kept so the UI can say where a product
+    /// comes from and offer its sequence.
+    pub products: Vec<Vec<pcr::Product>>,
+    /// Pairs this PCR would leave looking the same.
+    pub together: Vec<(usize, usize)>,
+    /// Pairs that are the same sequence, which no screen can separate.
+    pub same: Vec<(usize, usize)>,
+    /// The temperature the answer is for, carried for the same reason
+    /// [`pcr::Pcr`] carries it: every verdict here is conditional on it.
+    pub anneal: f64,
+    pub examined: usize,
+}
+
+impl PcrScreen {
+    /// Does it answer the question?
+    pub fn separates_all(&self) -> bool {
+        self.together.is_empty()
+    }
+
+    /// Constructs this PCR gives nothing at all.
+    ///
+    /// Worth its own accessor because it is both the most useful result and
+    /// the least safe one — see the sentence it produces.
+    ///
+    /// **Nothing at all**, not merely nothing on the gel: a lane whose only
+    /// product is too small to see is [`PcrScreen::unseen`], which is a
+    /// different problem with a different fix. Collapsing the two was a real
+    /// bug — the M13 pair makes a 103 bp product on pUC19, which is under
+    /// [`SMALLEST`], and the lane reported "nothing" while a product was
+    /// sitting there. The gel verdict was right (an empty lane and an
+    /// invisible band look the same) and the sentence was not, which is
+    /// exactly the half a browser gets to see.
+    pub fn blank(&self) -> Vec<usize> {
+        (0..self.lanes.len())
+            .filter(|&i| self.lanes[i].bands.is_empty() && self.lanes[i].hidden == 0)
+            .collect()
+    }
+
+    /// Constructs whose only products are outside what a gel resolves.
+    ///
+    /// The lane looks empty and is not: the primers are too close together,
+    /// or too far apart, and the fix is to move one rather than to doubt the
+    /// reaction.
+    pub fn unseen(&self) -> Vec<usize> {
+        (0..self.lanes.len())
+            .filter(|&i| self.lanes[i].bands.is_empty() && self.lanes[i].hidden > 0)
+            .collect()
+    }
+
+    /// The verdict, then what it rests on.
+    pub fn lines(&self, names: &[String]) -> Vec<String> {
+        let name = |i: usize| -> String {
+            names.get(i).cloned().unwrap_or_else(|| format!("construct {}", i + 1))
+        };
+        let mut out = Vec::new();
+        if self.examined < 2 {
+            return out;
+        }
+        for &(a, b) in &self.same {
+            out.push(format!(
+                "{} and {} are the same sequence, so no screen can tell them apart.",
+                name(a),
+                name(b)
+            ));
+        }
+        if self.separates_all() && self.same.is_empty() {
+            out.push(format!(
+                "This PCR tells them apart at {:.0} °C: every construct gives a \
+                 different band.",
+                self.anneal
+            ));
+        } else if !self.together.is_empty() {
+            let pairs: Vec<String> = self
+                .together
+                .iter()
+                .map(|&(a, b)| format!("{} and {}", name(a), name(b)))
+                .collect();
+            out.push(format!(
+                "This PCR will not tell you which you have: {} give bands a gel would \
+                 read as the same.",
+                join(&pairs)
+            ));
+        }
+        // What to expect in each lane, which is the part somebody writes on
+        // the side of the gel before running it.
+        for (i, lane) in self.lanes.iter().enumerate() {
+            if lane.bands.is_empty() {
+                out.push(if lane.hidden == 0 {
+                    format!("{}: nothing.", name(i))
+                } else {
+                    format!(
+                        "{}: nothing a gel would show — {} product{} outside {}–{}.",
+                        name(i),
+                        lane.hidden,
+                        if lane.hidden == 1 { "" } else { "s" },
+                        size(SMALLEST),
+                        size(LARGEST)
+                    )
+                });
+                continue;
+            }
+            let sizes: Vec<String> = lane
+                .bands
+                .iter()
+                .map(|b| match b.fragments {
+                    1 => size(b.bp),
+                    n => format!("{} ({n} products in one band)", size(b.bp)),
+                })
+                .collect();
+            let mut s = format!("{}: {}", name(i), join(&sizes));
+            if lane.hidden > 0 {
+                s.push_str(&format!(
+                    ", plus {} product{} too small or too large to see",
+                    lane.hidden,
+                    if lane.hidden == 1 { "" } else { "s" }
+                ));
+            }
+            s.push('.');
+            out.push(s);
+        }
+        // The caveat, and it is the same one an uncut lane carries in a
+        // digest: an empty lane is also what a failed reaction looks like.
+        // It matters more here, because "no band means the insert is absent"
+        // is how colony screens are actually read and a PCR fails for a
+        // dozen ordinary reasons a digest does not.
+        let unseen = self.unseen();
+        if !unseen.is_empty() {
+            let who: Vec<String> = unseen.iter().map(|&i| name(i)).collect();
+            out.push(format!(
+                "{} would make a product the gel cannot show, which is a lane you \
+                 cannot read either way. Move one primer further out.",
+                join(&who)
+            ));
+        }
+        let blank = self.blank();
+        if !blank.is_empty() {
+            let who: Vec<String> = blank.iter().map(|&i| name(i)).collect();
+            out.push(format!(
+                "Reading {} by an empty lane is reading it by the thing a failed PCR \
+                 also looks like. Run a pair you know amplifies on the same colony, \
+                 or pick primers that give both a band.",
+                join(&who)
+            ));
+        }
+        out
+    }
+}
+
+/// What a set of primers would give on each of several constructs, and
+/// whether a gel could tell the results apart.
+///
+/// `anneal` is the annealing temperature, as for [`pcr::amplify`] — pass
+/// [`pcr::usual_anneal`] for the one a person would set.
+pub fn by_pcr(
+    constructs: &[Plasmid],
+    primers: &[Vec<u8>],
+    cond: TmConditions,
+    anneal: f64,
+) -> PcrScreen {
+    let n = constructs.len();
+    if n < 2 {
+        return PcrScreen { anneal, examined: n, ..Default::default() };
+    }
+    let mut lanes = Vec::new();
+    let mut products = Vec::new();
+    for p in constructs {
+        let out = pcr::amplify(p, primers, cond, anneal);
+        lanes.push(lane_of_products(&out.products));
+        products.push(out.products);
+    }
+    let mut same = Vec::new();
+    let mut together = Vec::new();
+    for i in 0..n {
+        for j in i + 1..n {
+            let how = crate::compare::compare(&constructs[i], &constructs[j].seq);
+            if how.relation.is_same_molecule() {
+                same.push((i, j));
+                continue;
+            }
+            if compare_lanes(&lanes[i], &lanes[j]).is_none() {
+                together.push((i, j));
+            }
+        }
+    }
+    PcrScreen { lanes, products, together, same, anneal, examined: n }
+}
+
+/// A lane of PCR products, read by the same rules as a lane of fragments.
+///
+/// No product is an **empty** lane rather than a band, which is where this
+/// differs from an uncut digest: uncut plasmid is a band in the wrong place,
+/// and a PCR that makes nothing is nothing.
+fn lane_of_products(products: &[pcr::Product]) -> Lane {
+    let mut bands: Vec<Band> = Vec::new();
+    let mut hidden = 0;
+    for p in products {
+        let bp = p.len();
+        if (SMALLEST..=LARGEST).contains(&bp) {
+            bands.push(Band { bp, at: migration(bp), supercoiled: false, fragments: 1 });
+        } else {
+            hidden += 1;
+        }
+    }
+    bands.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+    let mut merged: Vec<Band> = Vec::new();
+    for b in bands {
+        match merged.last_mut() {
+            Some(m) if (b.at - m.at).abs() < RESOLVES => m.fragments += 1,
+            _ => merged.push(b),
+        }
+    }
+    Lane { bands: merged, hidden, uncut: false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,5 +1108,215 @@ mod reads_as_english {
             "the bands account for {accounted} of {} bases",
             p.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod by_pcr_tests {
+    //! The colony screen: one pair of primers, several candidates.
+
+    use super::*;
+    use crate::dna;
+
+    fn load(name: &str) -> Plasmid {
+        let path = format!("{}/../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+        Plasmid::parse(&std::fs::read(path).unwrap(), name).unwrap()
+    }
+
+    fn names(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An insert and an empty vector, screened with primers that sit either
+    /// side of the insertion point — which is how a colony screen is really
+    /// designed. The two bands must come out as the two sizes somebody would
+    /// write on the gel, and the verdict must be that the screen works.
+    #[test]
+    fn an_insert_against_an_empty_vector() {
+        let empty = load("pUC19.gb");
+        // 900 bases dropped in at 420, between the two priming sites.
+        let mut filled = empty.clone();
+        let insert: Vec<u8> = (0..900)
+            .map(|i: usize| b"ACGT"[(i * 7 + i / 5 + i % 3) % 4])
+            .collect();
+        filled.replace(420, 420, &insert).unwrap();
+        assert_eq!(filled.len(), empty.len() + 900);
+
+        let fwd = empty.subseq(300, 322);
+        let rev = dna::revcomp(&empty.subseq(600, 622));
+        let primers = [fwd, rev];
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[empty, filled], &primers, cond, at);
+
+        assert!(out.separates_all(), "{:?}", out.lines(&[]));
+        assert_eq!(out.lanes[0].bands.len(), 1);
+        assert_eq!(out.lanes[1].bands.len(), 1);
+        assert_eq!(out.lanes[0].bands[0].bp, 322);
+        assert_eq!(out.lanes[1].bands[0].bp, 322 + 900);
+        assert!(out.blank().is_empty());
+        let text = out.lines(&names(&["empty", "with insert"])).join(" ");
+        assert!(text.contains("tells them apart"), "{text}");
+        assert!(text.contains("empty: 322 bp."), "{text}");
+        assert!(text.contains("with insert: 1.2 kb."), "{text}");
+        // No empty lane, so no caveat about one.
+        assert!(!text.contains("failed PCR"), "{text}");
+    }
+
+    /// **The answer worth paying for**: a screen that cannot work, said
+    /// before the plate goes in. A 120-base insert between the same primers
+    /// moves the band from 322 to 442 bp — different numbers, and on a gel
+    /// the same band at that size.
+    #[test]
+    fn a_screen_that_cannot_work_is_said_so_before_it_is_run() {
+        let empty = load("pUC19.gb");
+        let mut filled = empty.clone();
+        let insert: Vec<u8> = (0..60).map(|i: usize| b"ACGT"[(i * 3 + i % 5) % 4]).collect();
+        filled.replace(420, 420, &insert).unwrap();
+
+        let primers = [empty.subseq(300, 322), dna::revcomp(&empty.subseq(600, 622))];
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[empty, filled], &primers, cond, at);
+
+        assert_eq!(out.lanes[0].bands[0].bp, 322);
+        assert_eq!(out.lanes[1].bands[0].bp, 382);
+        assert_eq!(out.together, vec![(0, 1)], "{:?}", out.lines(&[]));
+        let text = out.lines(&names(&["empty", "short insert"])).join(" ");
+        assert!(text.contains("will not tell you which you have"), "{text}");
+        assert!(text.contains("empty and short insert"), "{text}");
+        // And it still says what each lane gives, because the next question
+        // is "what would work", and that starts from these numbers.
+        assert!(text.contains("empty: 322 bp."), "{text}");
+        assert!(text.contains("short insert: 382 bp."), "{text}");
+    }
+
+    /// Insert-specific primers: one construct amplifies and the other gives
+    /// nothing. That separates them, and the caveat has to be said — reading
+    /// a colony by an empty lane is reading it by the thing a failed PCR
+    /// looks like, which is how colony screens actually go wrong.
+    #[test]
+    fn an_empty_lane_separates_them_and_is_told_what_it_cannot_prove() {
+        let empty = load("pUC19.gb");
+        let mut filled = empty.clone();
+        // Deterministic but not periodic. The arithmetic filler used at
+        // first repeats every eighty-odd bases, which planted a second
+        // priming site and gave the lane a second product — a reminder that
+        // a made-up sequence is a sequence, and this module reads sequences.
+        let mut x: u64 = 0xA17E;
+        let insert: Vec<u8> = (0..900)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"ACGT"[(x >> 33) as usize % 4]
+            })
+            .collect();
+        filled.replace(420, 420, &insert).unwrap();
+
+        // Both primers inside the insert, so the empty vector has no site.
+        let primers = [
+            filled.subseq(500, 522),
+            dna::revcomp(&filled.subseq(1000, 1022)),
+        ];
+        let want = 1022 - 500;
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[empty, filled], &primers, cond, at);
+
+        assert_eq!(out.blank(), vec![0]);
+        assert!(out.separates_all(), "{:?}", out.lines(&[]));
+        assert_eq!(out.lanes[1].bands.len(), 1, "{:?}", out.lines(&[]));
+        assert_eq!(out.lanes[1].bands[0].bp, want);
+        let text = out.lines(&names(&["empty", "with insert"])).join(" ");
+        assert!(text.contains("empty: nothing."), "{text}");
+        assert!(text.contains(&format!("with insert: {want} bp")), "{text}");
+        assert!(text.contains("the thing a failed PCR also looks like"), "{text}");
+        assert!(text.contains("pair you know amplifies"), "{text}");
+    }
+
+    /// The bug a browser found. The M13 pair makes 103 bases on pUC19 —
+    /// a real product, under [`SMALLEST`], and so not a band. The lane said
+    /// "nothing", which is the one thing it is not: there is a product, and
+    /// the fix is to move a primer rather than to suspect the reaction.
+    ///
+    /// The verdict is unchanged and correct — an invisible band and an empty
+    /// lane look identical on a gel, so this pair cannot tell pUC19 from
+    /// pBR322. It is the sentence under it that was wrong.
+    #[test]
+    fn a_product_too_small_to_see_is_not_nothing() {
+        let u = load("pUC19.gb");
+        let p = load("pBR322.gb");
+        let primers = [b"GTAAAACGACGGCCAGT".to_vec(), b"CAGGAAACAGCTATGAC".to_vec()];
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[u, p], &primers, cond, at);
+
+        // There is a product, and it is not a band.
+        assert_eq!(out.products[0].len(), 1);
+        assert_eq!(out.products[0][0].len(), 103);
+        assert!(out.lanes[0].bands.is_empty());
+        assert_eq!(out.lanes[0].hidden, 1);
+        assert_eq!(out.unseen(), vec![0]);
+        assert_eq!(out.blank(), vec![1]);
+        // And the gel really cannot be read, which is the honest verdict.
+        assert_eq!(out.together, vec![(0, 1)]);
+
+        let text = out.lines(&names(&["pUC19", "pBR322"])).join(" ");
+        assert!(text.contains("pUC19: nothing a gel would show"), "{text}");
+        assert!(text.contains("250 bp–20.0 kb"), "{text}");
+        assert!(text.contains("Move one primer further out"), "{text}");
+        // pBR322 really has nothing, and keeps the other caveat.
+        assert!(text.contains("pBR322: nothing."), "{text}");
+        assert!(text.contains("the thing a failed PCR also looks like"), "{text}");
+    }
+
+    /// Two products in one lane are two bands, and the gel's own rules apply
+    /// to them: a construct that gives 1.2 kb and 1.25 kb shows one band, so
+    /// a screen resting on that difference does not work.
+    #[test]
+    fn the_gels_own_rules_apply_to_products_too() {
+        let p = load("pBR322.gb");
+        // One primer planted twice, 1,200 and 1,250 bases from the reverse
+        // site: two products a gel reads as one band.
+        let motif = p.subseq(1000, 1022);
+        let mut seq = p.seq.clone();
+        seq[1050..1072].copy_from_slice(&motif);
+        let twin = Plasmid { seq, ..p.clone() };
+        let primers = [motif, dna::revcomp(&twin.subseq(2250, 2272))];
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[p.clone(), twin.clone()], &primers, cond, at);
+        // The doctored construct makes two products; they co-migrate.
+        let made = pcr::amplify(&twin, &primers, cond, at);
+        assert_eq!(made.products.len(), 2, "{:?}", made.bands());
+        assert_eq!(out.lanes[1].bands.len(), 1, "two co-migrating products are two bands");
+        assert_eq!(out.lanes[1].bands[0].fragments, 2);
+        let text = out.lines(&names(&["pBR322", "doctored"])).join(" ");
+        assert!(text.contains("products in one band"), "{text}");
+    }
+
+    /// One construct, or none, is not a screen.
+    #[test]
+    fn fewer_than_two_is_not_a_question() {
+        let p = load("pBR322.gb");
+        let cond = TmConditions::default();
+        let out = by_pcr(std::slice::from_ref(&p), &[p.subseq(0, 22)], cond, 55.0);
+        assert!(out.lines(&[]).is_empty());
+        assert_eq!(out.examined, 1);
+        assert!(by_pcr(&[], &[], cond, 55.0).lines(&[]).is_empty());
+    }
+
+    /// Two copies of one construct are the same sequence, and that is said
+    /// rather than reported as a screen that failed.
+    #[test]
+    fn the_same_construct_twice() {
+        let p = load("pUC19.gb");
+        let primers = [p.subseq(300, 322), dna::revcomp(&p.subseq(600, 622))];
+        let cond = TmConditions::default();
+        let at = pcr::usual_anneal(&primers, cond);
+        let out = by_pcr(&[p.clone(), p.clone()], &primers, cond, at);
+        assert_eq!(out.same, vec![(0, 1)]);
+        let text = out.lines(&names(&["mine", "the copy"])).join(" ");
+        assert!(text.contains("are the same sequence"), "{text}");
+        assert!(!text.contains("will not tell you which"), "{text}");
     }
 }

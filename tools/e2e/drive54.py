@@ -18,6 +18,12 @@ the gel it tells you to run.
 - a construct compared with itself is reported as the same sequence, with no
   enzyme offered, which is the one answer a search for a difference must not
   turn into a hunt;
+- **and the same question asked of a PCR**: one pair of primers against both
+  constructs, which is the colony screen everybody runs. The answer says what
+  band each gives, says nothing where there is nothing, and carries the caveat
+  an empty lane earns — a failed PCR looks the same. Asking it must also put
+  the digest answer away, since two verdicts on screen are two answers to one
+  question;
 - and the section fits the side pane, which clips rather than scrolls.
 
     uv run --no-project --with playwright python drive54.py
@@ -32,6 +38,39 @@ import sys
 import tempfile
 
 from playwright.async_api import async_playwright
+
+
+def bases_of(sample):
+    """The sequence out of one of the sample GenBank files."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    text = io.open(os.path.join(here, "..", "..", "samples", sample), encoding="utf-8").read()
+    lines = text.splitlines()
+    start = next(i for i, l in enumerate(lines) if l.strip().startswith("ORIGIN"))
+    out = []
+    for line in lines[start + 1:]:
+        if line.startswith("//"):
+            break
+        out.append("".join(c for c in line if c.isalpha()))
+    return "".join(out).upper()
+
+
+def revcomp(seq):
+    return seq[::-1].translate(str.maketrans("ACGT", "TGCA"))
+
+
+# A pair taken out of pUC19 itself, 622 bases apart: it amplifies there and
+# nowhere on pBR322.
+#
+# The M13 pair was the obvious choice and is the wrong one, which is worth
+# recording: its product on pUC19 is 103 bp, under the 250 bp a 1% gel shows,
+# so the honest answer is that the screen cannot be read — correct, and not
+# what this part of the script is for. (It did find a real bug on the way: the
+# lane reported "nothing" when there was a product too small to see. That case
+# is pinned in `screen`'s own tests now.)
+_PUC = bases_of("pUC19.gb")
+PUC_F = _PUC[300:322]
+PUC_R = revcomp(_PUC[900:922])
+PUC_PRODUCT = 622
 
 
 async def rows(pg):
@@ -64,8 +103,22 @@ async def answer(pg):
 
 
 async def tick(pg, name):
+    """Toggle a construct."""
     await pg.locator(".library table.list tbody tr", has_text=name).first.click()
     await pg.wait_for_timeout(400)
+
+
+async def ensure_ticked(pg, name):
+    """Tick it if it is not ticked already.
+
+    `tick` toggles, which is what a click does — so a step that assumes a
+    construct is unticked turns one off instead, and the button it then
+    wants is rightly disabled. That is how this script first failed.
+    """
+    row = pg.locator(".library table.list tbody tr", has_text=name).first
+    if (await row.locator("td.tick").text_content() or "").strip() != "☑":
+        await row.click()
+        await pg.wait_for_timeout(400)
 
 
 def sample_as_fasta(name):
@@ -187,6 +240,35 @@ async def main():
         await tick(pg, second)
         res["after_unticking"] = await answer(pg)
 
+        # ---- the same question, asked of a PCR ----
+        # A stock pair that sits in pUC19's backbone: it amplifies there, and
+        # on pBR322 it does nothing, because the primers are not in it. Two
+        # different answers, and one of them is an empty lane — so the caveat
+        # about empty lanes has to appear.
+        await pg.get_by_role("button", name="Tell apart").click()
+        await pg.wait_for_timeout(300)
+        await ensure_ticked(pg, first)
+        await ensure_ticked(pg, second)
+        await pg.locator(".pcr-screen summary").click()
+        await pg.wait_for_timeout(300)
+        await pg.locator('.pcr-screen .form-row label:has-text("Primer 1") input').fill(PUC_F)
+        await pg.locator('.pcr-screen .form-row label:has-text("Primer 2") input').fill(PUC_R)
+        await pg.wait_for_timeout(400)
+        # Read the boxes back before pressing. A screen computed from one
+        # primer gives two empty lanes and a verdict that reads as a real
+        # answer, so "the primers went in" has to be asserted rather than
+        # assumed — which is how this script first failed.
+        res["primers_entered"] = await pg.evaluate(
+            """() => [...document.querySelectorAll('.pcr-screen input.mono')].map(i => i.value)"""
+        )
+        await pg.get_by_role("button", name=re.compile("What would this PCR show")).click()
+        await pg.wait_for_timeout(2500)
+        res["pcr"] = await answer(pg)
+        # Asking one question must put the other answer away: two verdicts on
+        # screen, one about a digest and one about a PCR, is two answers to
+        # one question.
+        res["verdicts_on_screen"] = await pg.locator(".verdict").count()
+
         # ---- a construct against a copy of itself, read in from a file ----
         twin = sample_as_fasta("pbr322_again")
         # "Add a file…" lives in the Constructs view, not this one.
@@ -272,6 +354,28 @@ async def main():
         bad.append("the answer outlived the tab switch, so it could describe another set")
     if res["after_unticking"]["verdict"]:
         bad.append("unticking a construct left the old answer on screen")
+
+    if res["primers_entered"] != [PUC_F, PUC_R]:
+        bad.append(f"the primer boxes hold {res['primers_entered']}")
+    pcr = res["pcr"]
+    if not pcr["verdict"]:
+        bad.append("the PCR screen said nothing")
+    elif "tells them apart" not in pcr["verdict"]:
+        bad.append(f"the M13 pair should separate pUC19 from pBR322: {pcr['verdict']!r}")
+    if pcr["colour"] != "ok":
+        bad.append(f"a PCR that separates them is drawn {pcr['colour']!r}")
+    lanes = " ".join(pcr["lines"])
+    if "nothing" not in lanes:
+        bad.append(f"pBR322 gives no product and the lanes do not say so: {pcr['lines']}")
+    if f"{PUC_PRODUCT} bp" not in lanes:
+        bad.append(f"pUC19's {PUC_PRODUCT} bp band is not in the lanes: {pcr['lines']}")
+    if "failed PCR" not in lanes:
+        bad.append(f"an empty lane was reported without what it cannot prove: {pcr['lines']}")
+    if res["verdicts_on_screen"] != 1:
+        bad.append(
+            f"{res['verdicts_on_screen']} verdicts on screen at once: asking about a PCR"
+            " left the digest answer up"
+        )
 
     if len(res.get("twins", [])) < 2:
         bad.append(f"could not get two copies of pBR322 into the library: {res['library_after_copy']}")
