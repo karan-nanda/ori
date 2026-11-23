@@ -6,9 +6,13 @@
 //! ```
 //!
 //! Out, tab-separated: the file, where the primer came from (`walk` or
-//! `pcr`), the primer, its length, the hairpin's Tm or `-`, whether that
-//! fold sits over the 3′ end, the self-dimer's Tm or `-`, and whether a
-//! 3′ end is inside that duplex.
+//! `pcr`), the primer, its length, the primer's own Tm, the hairpin's Tm
+//! or `-`, whether that fold sits over the 3′ end, the self-dimer's Tm or
+//! `-`, and whether a 3′ end is inside that duplex.
+//!
+//! The primer's own Tm is in there because a fold's temperature means
+//! nothing on its own: 59 °C competes with annealing in a primer that
+//! anneals at 60 °C and is already melted in one that anneals at 72 °C.
 //!
 //! **The temperatures here are unfiltered** — `fold::concerns` is not
 //! asked, because the point of this dump is to sweep the threshold
@@ -55,11 +59,12 @@ fn main() {
             let d = fold::self_dimer_at(&seq, cond);
             writeln!(
                 out,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 name,
                 source,
                 String::from_utf8_lossy(&seq),
                 len,
+                primer::tm(&seq, cond).map_or("-".to_string(), |t| format!("{t:.1}")),
                 h.as_ref().map_or("-".to_string(), |h| format!("{:.1}", h.tm)),
                 h.as_ref()
                     .is_some_and(|h| h.covers_three_prime(len, fold::EXTENDS_REACH)),

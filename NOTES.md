@@ -670,8 +670,34 @@ genuinely warm, not borderline. A 21-mer chosen for a 60 °C Tm out of a GC-rich
 saying so is correct. What an absolute threshold cannot say is the thing that would settle it: a
 fold at 59 °C matters in a primer annealing at 60 °C and is irrelevant in one annealing at 72 °C.
 **The right comparison is the fold's Tm against the primer's own annealing temperature, not
-against a constant.** That is a model change rather than a calibration — `concerns` would have to
-be told the target Tm — so it is written down here rather than done.
+against a constant.** It needs no new parameter, which was the first thing assumed wrong about it:
+both numbers come out of the sequence `concerns` is already handed, `primer::tm` for one and the
+fold search for the other. So it was measured instead of argued about — `designdump` now prints
+the primer's own Tm beside the fold's:
+
+| mild fold reported when | notes on the 385 designs | folds over a 3′ end kept |
+|---|---|---|
+| ≥ 50 °C (shipped) | 127 (33%) | 35 of 35 |
+| ≥ the primer's own Tm | 72 (19%) | 35 of 35 |
+| ≥ own Tm − 5 | 98 (25%) | 35 of 35 |
+| ≥ own Tm − 10 | 131 (34%) | 35 of 35 |
+
+On pBR322's walk the relative rule is the difference between seven notes and three, and the three
+it keeps are the folds at 61.7, 61.4 and 69.4 °C — each one *above* the Tm of the primer carrying
+it, which is the case where the primer is more interested in itself than in the template.
+
+Two things the measurement says that are worth having before anyone picks this up:
+
+- **It barely matters for Ori's own designs**, and not for the reason it looks like. Every design
+  targets 60 °C, so the 385 primers span only 50.9–62.2 °C with a median of 60.0 — against that
+  population "the primer's own Tm" *is* an absolute threshold near 60 °C. Where the relative rule
+  earns its keep is the primer somebody **pastes into Primer check**, which Ori did not design and
+  which may anneal anywhere.
+- **The margin is the whole decision, and there is no oracle for it.** Primer3 does not model an
+  annealing temperature either, so nothing here can be compared against anything: at own Tm − 5 a
+  fold at 65 °C in a 75 °C assembly primer with its tail goes quiet, and whether that is right is
+  a judgement about the bench and not a number this measurement can produce. That is why the rule
+  is sitting here measured and unbuilt rather than shipped at a guessed margin.
 
 `tools/thermo_check.py` is the other half: 2,475 duplexes, 2,430 holding a single internal
 mismatch, all agreeing with Biopython to 5e-5 °C.
