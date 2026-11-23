@@ -41,22 +41,54 @@
 use crate::dna;
 use crate::thermo::{self, Loop};
 
-/// Where a fold is worth speaking up about, °C.
+/// Where a fold that merely costs yield is worth speaking up about, °C.
 ///
-/// **Calibrated, not chosen.** `tools/oligo_check.py` folds 6,641 primers
-/// out of the sample plasmids and compares every one with Primer3, then
-/// sweeps this threshold. At 40 °C Ori would flag the lacZ reverse primer,
-/// which people run every day and which Primer3 finds no hairpin in at all;
-/// a screen that fires on those gets switched off. 45 °C is the lowest
-/// threshold at which none of the everyday primers is flagged. At that
-/// setting Ori stays quiet on 12% of the hairpins Primer3 puts above 40 °C,
-/// and speaks up on 4.9% of primers where Primer3 finds nothing hot.
+/// **Calibrated, not chosen**, and raised from 45 °C to 50 °C on
+/// 2026-11-22 once there was something to measure it against that 45 °C
+/// had not been measured against: the primers Ori itself designs.
 ///
-/// That 12% is affordable only because **Ori never tells anybody a primer
+/// `tools/oligo_check.py` folds 6,641 oligos sliced out of the sample
+/// plasmids, compares every one with Primer3 and sweeps this threshold.
+/// The rule it set 45 °C by was the everyday primers — the lowest
+/// threshold at which none of the ones people run daily is flagged, since
+/// at 40 °C the lacZ reverse primer is and Primer3 finds no hairpin in it
+/// at all. But nobody orders a sliced-out oligo. `designdump` prints the
+/// 385 primers Ori really hands somebody, out of walks and PCR designs
+/// over every sample, and **45 °C put a fold note on 59% of them**. Three
+/// notes in five is decoration, and decoration is read past — the same
+/// failure as a screen that cries wolf, arrived at from the other end.
+///
+/// 50 °C brings that to 33%. The price is the miss rate against Primer3,
+/// which goes from 12% of its hot hairpins to 30%, and the false-alarm
+/// rate falls with it, from 4.9% of oligos to 1.7%.
+///
+/// That 30% is affordable only because **Ori never tells anybody a primer
 /// is clean.** It reports folds it finds and says nothing otherwise, so
 /// missing one costs silence rather than a wrong answer. Nothing built on
 /// this may turn that silence into "this primer is fine".
-pub const WORTH_WARNING_C: f64 = 45.0;
+///
+/// It is affordable *also* only because the kind of fold that does more
+/// than cost yield is not held to it — see
+/// [`OVER_THREE_PRIME_WARNING_C`].
+pub const WORTH_WARNING_C: f64 = 50.0;
+
+/// Where a fold **over the primer's own 3′ end** is worth speaking up
+/// about, °C — lower than [`WORTH_WARNING_C`], deliberately.
+///
+/// These two are not the same question. A fold anywhere else withholds
+/// some of the primer and costs yield; a fold over the 3′ end leaves the
+/// polymerase nothing to start from, so the primer does not work at all.
+/// Raising the threshold on the first kind buys quiet. Raising it on the
+/// second buys quiet about the reaction failing.
+///
+/// So the sweep is read separately for them. Over the 385 primers Ori
+/// designs, holding this at 45 °C while the other goes to 50 °C costs
+/// **nothing measurable in noise** — the note rate goes 59% → 33%, against
+/// 30% if this were raised too — and keeps every one of the 35 folds that
+/// sit over a 3′ end. Letting it follow the other threshold up would throw
+/// away 11 of those 35, which is a third of the only kind of fold that
+/// decides whether a primer works.
+pub const OVER_THREE_PRIME_WARNING_C: f64 = 45.0;
 
 /// The largest loop searched. Longer ones are possible but vanishingly
 /// unlikely to be the most stable thing a primer does, and bounding this is
@@ -741,7 +773,9 @@ impl Line {
 /// quiet otherwise, and the quiet is not a verdict.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Concerns {
-    /// A fold back on itself, if one holds past [`WORTH_WARNING_C`].
+    /// A fold back on itself, if one holds past [`WORTH_WARNING_C`] — or
+    /// past the lower [`OVER_THREE_PRIME_WARNING_C`], where it sits over
+    /// the 3′ end.
     pub hairpin: Option<Hairpin>,
     /// Two copies annealed to each other, if one holds past
     /// [`DIMER_WORTH_WARNING_C`].
@@ -824,7 +858,17 @@ impl Concerns {
 /// turn Ori's silence into "this primer is fine".
 pub fn concerns(seq: &[u8], cond: crate::primer::TmConditions) -> Concerns {
     Concerns {
-        hairpin: hairpin(seq).filter(|h| h.tm >= WORTH_WARNING_C),
+        // Which threshold a fold is held to depends on where it sits: over
+        // the 3′ end it decides whether the primer works, anywhere else it
+        // only costs yield. See the two constants.
+        hairpin: hairpin(seq).filter(|h| {
+            let warn = if h.covers_three_prime(seq.len(), EXTENDS_REACH) {
+                OVER_THREE_PRIME_WARNING_C
+            } else {
+                WORTH_WARNING_C
+            };
+            h.tm >= warn
+        }),
         dimer: self_dimer_at(seq, cond).filter(|d| d.tm >= DIMER_WORTH_WARNING_C),
     }
 }
@@ -1186,6 +1230,34 @@ mod tests {
             assert!(c.lines(p.len()).is_empty());
             assert!(!c.blocks_the_three_prime_end(p.len()));
         }
+    }
+
+    /// The same temperature is worth saying over a 3′ end and not worth
+    /// saying anywhere else, because the two folds do different things to
+    /// the reaction. Both of these are primers Ori itself designed, and
+    /// both fold just over 45 °C — under the threshold a fold that only
+    /// costs yield is held to, over the one for a fold that stops the
+    /// polymerase starting.
+    #[test]
+    fn a_fold_over_the_three_prime_end_is_worth_saying_at_a_lower_temperature() {
+        use crate::primer::TmConditions;
+        let cond = TmConditions::default();
+
+        // 45.6 °C, and it closes over the last bases.
+        let blocked = &b"CGTTTTCCGGGACGCCGG"[..];
+        let c = concerns(blocked, cond);
+        let h = c.hairpin.as_ref().expect("the fold over the 3′ end is reported");
+        assert!((45.0..50.0).contains(&h.tm), "{} °C", h.tm);
+        assert!(c.blocks_the_three_prime_end(blocked.len()));
+        assert!(c.lines(blocked.len())[0].serious);
+
+        // 45.3 °C, and it does not. Nothing is said: Ori is quiet, which
+        // is not the same as calling it clean.
+        let elsewhere = &b"GGCCGAGCGCAGAAGTGG"[..];
+        let raw = hairpin(elsewhere).expect("it does fold");
+        assert!((45.0..50.0).contains(&raw.tm), "{} °C", raw.tm);
+        assert!(!raw.covers_three_prime(elsewhere.len(), EXTENDS_REACH));
+        assert!(concerns(elsewhere, cond).hairpin.is_none());
     }
 
     /// And a primer that really does dimerise gets told so, in a sentence

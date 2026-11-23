@@ -31,11 +31,23 @@ from Bio import SeqIO
 root = Path(__file__).resolve().parent.parent
 
 HOT = 40.0        # a structure still folded at 40 °C competes with annealing
-# Where Ori speaks up. Chosen off the sweep this script prints, as the
-# lowest threshold at which no primer in everyday use is flagged: at 40 °C
-# the lacZ reverse primer is, and a screen that fires on the things people
-# run every day is a screen that gets switched off. See fold.rs.
-WARN = 45.0
+# Where Ori speaks up about a fold that only costs yield. The sweep below
+# first set this at 45 °C, as the lowest threshold at which no primer in
+# everyday use is flagged — at 40 °C the lacZ reverse primer is, and a
+# screen that fires on the things people run every day gets switched off.
+#
+# It is 50 °C since 2026-11-22, and the reason is not in this script: the
+# oligos swept here are sliced out of a plasmid and nobody orders them.
+# `cargo run -p ori-core --example designdump` prints the primers Ori
+# really hands somebody, and 45 °C put a note on 59% of those. See
+# fold::WORTH_WARNING_C. A fold over the 3′ end is held to the old 45 °C
+# still (fold::OVER_THREE_PRIME_WARNING_C), because that one decides
+# whether the primer works at all; this script does not split the two, so
+# its miss column is the pessimistic reading of both.
+WARN = 50.0
+# And where it speaks up about a fold sitting over the 3′ end, which is a
+# different question with a different cost: that primer does not work.
+WARN_THREE_PRIME = 45.0
 MISS_BY = 15.0    # reading this much colder than Primer3 is a miss, not noise
 LENGTHS = (18, 20, 22, 25)
 
@@ -190,14 +202,23 @@ if misses:
     problems.append(
         f"{len(misses)} primers have a hairpin above {HOT:.0f} °C that the search does not find at all"
     )
+# The miss rate is guarded at the *lower* of Ori's two thresholds, the one
+# a fold over the 3′ end is held to, because that is the kind that decides
+# whether the primer works at all. Staying quiet about a fold that only
+# costs yield is a choice this calibration makes deliberately — at 50 °C it
+# is 30% of Primer3's hot hairpins, up from 12% at 45 °C — and guarding
+# that number would be guarding against the decision rather than against a
+# regression. See fold::WORTH_WARNING_C and fold::OVER_THREE_PRIME_WARNING_C.
 missed_at_warn = sum(
     1 for p in primers
-    if (theirs(p) or -999) >= HOT and (mine.get(p) or {}).get("tm", float("-inf")) < WARN
+    if (theirs(p) or -999) >= HOT
+    and (mine.get(p) or {}).get("tm", float("-inf")) < WARN_THREE_PRIME
 )
 if missed_at_warn > found_hot * 0.20:
     problems.append(
-        f"at {WARN:.0f} °C Ori would stay quiet on {missed_at_warn} of Primer3's {found_hot}"
-        f" hot primers ({100 * missed_at_warn / found_hot:.0f}%), which is worse than when this was measured (12%)"
+        f"at {WARN_THREE_PRIME:.0f} °C Ori would stay quiet on {missed_at_warn} of Primer3's"
+        f" {found_hot} hot primers ({100 * missed_at_warn / found_hot:.0f}%), which is worse"
+        " than when this was measured (12%)"
     )
 
 print()

@@ -635,11 +635,43 @@ wrong answer. Nothing built on this may turn that silence into "this primer is f
 
 `tools/oligo_check.py` folds 6,641 primers from the samples and refs and compares each with
 Primer3. **No hot hairpin is missed entirely.** Where both find a fold (4,098), Ori reads
-+4.8 °C of Primer3 at the median and 82% agree within 10 °C. `WORTH_WARNING_C` is 45 °C, taken
-off the sweep the check prints: the lowest threshold at which no everyday primer is flagged,
-because at 40 °C the lacZ reverse primer is and Primer3 finds no hairpin in it. At 45 °C Ori
-stays quiet on 12% of what Primer3 flags above 40 °C and speaks up on 4.9% where it finds
-nothing.
++4.8 °C of Primer3 at the median and 82% agree within 10 °C.
+
+### The threshold, and the measurement that was missing from it (2026-11-22)
+
+`WORTH_WARNING_C` was 45 °C, taken off the sweep the check prints: the lowest threshold at which
+no everyday primer is flagged, because at 40 °C the lacZ reverse primer is and Primer3 finds no
+hairpin in it. **That sweep was over the wrong population.** The 6,641 oligos are sliced out of
+the plasmids at a fixed stride, and nobody orders those. The primers people see are the ones Ori
+designs, and the new `designdump` example prints all 385 of them — every walk and PCR design over
+every sample — with the raw temperature of the worst fold in each. **45 °C put a fold note on 59%
+of them.** Three notes in five is decoration, and decoration is read past: the same failure as a
+screen that cries wolf, reached from the other end.
+
+So there are now two thresholds, because there are two questions:
+
+| | fold anywhere | fold over the 3′ end |
+|---|---|---|
+| what it costs | some of the primer, so some yield | the primer does not work at all |
+| threshold | `WORTH_WARNING_C` **50 °C** | `OVER_THREE_PRIME_WARNING_C` **45 °C** |
+
+Splitting them is what makes the raise affordable. Over the 385 designed primers it takes the note
+rate from 59% to 33% and **keeps every one of the 35 folds that sit over a 3′ end**; letting the
+3′-end case follow the other one up to 50 °C would buy 33% → 30% by throwing away 11 of those 35,
+a third of the only kind of fold that decides whether a primer works. Against Primer3 the mild
+threshold now stays quiet on 30% of its hot hairpins rather than 12%, and the false-alarm rate
+falls with it from 4.9% to 1.7%. `oligo_check.py` guards the miss rate at **45 °C**, not at 50 —
+the 30% is a decision, and a test that fails on it would be testing the decision rather than
+watching for a regression.
+
+**It does not fix the pBR322 walk, and that is the finding.** Seven of its twelve primers carried
+a note at 45 °C and seven still do, because their folds are at 57, 59, 59, 61, 61 and 69 °C —
+genuinely warm, not borderline. A 21-mer chosen for a 60 °C Tm out of a GC-rich plasmid folds, and
+saying so is correct. What an absolute threshold cannot say is the thing that would settle it: a
+fold at 59 °C matters in a primer annealing at 60 °C and is irrelevant in one annealing at 72 °C.
+**The right comparison is the fold's Tm against the primer's own annealing temperature, not
+against a constant.** That is a model change rather than a calibration — `concerns` would have to
+be told the target Tm — so it is written down here rather than done.
 
 `tools/thermo_check.py` is the other half: 2,475 duplexes, 2,430 holding a single internal
 mismatch, all agreeing with Biopython to 5e-5 °C.
