@@ -42,7 +42,7 @@ args = ap.parse_args()
 out_root = Path(args.out)
 out_root.mkdir(parents=True, exist_ok=True)
 
-# drive, drive2, …, drive53 — in that order rather than alphabetically, so
+# drive, drive2, …, drive55 — in that order rather than alphabetically, so
 # the output reads the way the scripts were written.
 scripts = sorted(HERE.glob("drive*.py"), key=lambda p: (len(p.stem), p.stem))
 if args.only:

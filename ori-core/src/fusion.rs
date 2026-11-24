@@ -84,6 +84,15 @@ pub struct Fusion {
     /// Top-strand position of the first base of the first stop codon reached,
     /// if one is reached at all.
     pub stop: Option<usize>,
+    /// Whether that stop codon is inside the upstream part itself — its own
+    /// terminator rather than something in the junction.
+    ///
+    /// Worth its own flag because it changes which answer is the true one. A
+    /// stop in the gap or in the downstream part may be an artefact of a wrong
+    /// frame; a stop inside the upstream part is in the frame we are reading
+    /// by definition, so it is real, and it is in the way of everything after
+    /// it. Nothing done to the junction will help while it is there.
+    pub terminator: bool,
     /// Residues of the fusion before the downstream part begins, so a linker
     /// between the two is counted here rather than with what follows it.
     pub up_residues: usize,
@@ -111,6 +120,11 @@ impl Fusion {
     /// at 812" about a codon that will not exist once the frame is fixed
     /// would send somebody to edit the wrong base.
     pub fn fix(&self) -> Option<Fix> {
+        // Before the frame: the upstream part's own terminator is in the way
+        // of everything, and it is real whatever the frame is.
+        if let (true, Some(at)) = (self.terminator, self.stop) {
+            return Some(Fix::DropStop(at));
+        }
         if self.shift != 0 {
             return Some(Fix::Add(3 - self.shift));
         }
@@ -125,9 +139,52 @@ impl Fusion {
         (self.shift != 0).then_some(Fix::Remove(self.shift))
     }
 
+    /// The protein either side of the junction: up to `flank` residues of
+    /// what comes before the downstream part, a `|`, and up to `flank` after,
+    /// with an ellipsis where it has been cut.
+    ///
+    /// This is the thing a person actually checks, and a whole fusion protein
+    /// is hundreds of residues of which all but a dozen are beside the point.
+    /// Out of frame the residues after the bar are the wrong frame's own,
+    /// which is the claim made visible rather than asserted.
+    pub fn junction(&self, flank: usize) -> String {
+        let (before, after) = self.protein.split_at(self.up_residues.min(self.protein.len()));
+        let (a, b) = (&before[before.len() - flank.min(before.len())..], &after[..flank.min(after.len())]);
+        format!(
+            "{}{a}|{b}{}",
+            if before.len() > flank { "\u{2026}" } else { "" },
+            if after.len() > flank { "\u{2026}" } else { "" }
+        )
+    }
+
     /// The answer in a sentence, for a panel or a test to read.
     pub fn line(&self) -> String {
+        // Two parts a long way apart are usually not a junction at all, and
+        // "add one base at the junction" is daft advice about a gap of six
+        // hundred bases. Said once, at the end, whatever the verdict was: the
+        // arithmetic above is still right, and this is what makes it useful.
+        let far = if self.gap > MAX_GAP {
+            format!(
+                " They are {} bases apart, which is no linker — check these are the two parts you meant.",
+                self.gap
+            )
+        } else {
+            String::new()
+        };
+        self.verdict() + &far
+    }
+
+    /// The verdict itself, without the remark about distance.
+    fn verdict(&self) -> String {
         let (up, down) = (&self.up, &self.down);
+        if self.terminator {
+            let at = self.stop.map(|a| a + 1).unwrap_or(0);
+            return format!(
+                "{up} ends in its own stop codon, at {at}: this file says it is a finished \
+                 protein, so nothing after it is translated. Remove that stop codon to read \
+                 into {down}."
+            );
+        }
         if self.shift != 0 {
             let add = 3 - self.shift;
             // How far the wrong frame gets before it hits a stop. Counted
@@ -135,14 +192,26 @@ impl Fusion {
             // that are the ones somebody designed and are still right — a
             // total would read as if the nonsense were the whole protein.
             let past = self.protein.len().saturating_sub(self.up_residues);
-            let ends = if past == 0 {
-                format!("stops at the end of {up}")
-            } else {
-                format!("stops {past} residue{} past the end of {up}", plural(past))
+            // A wrong frame usually hits a stop within a few codons, which is
+            // why one base costs the whole protein. Usually, not always: a
+            // stretch can be stop-free in more than one frame, and then the
+            // translation reads straight through and makes a protein that is
+            // simply not the one drawn. Saying it "stops" there would be
+            // inventing a stop codon.
+            let ends = match (self.stop, past) {
+                (None, _) => format!(
+                    "the protein reads straight through {down} in the wrong frame, so none of \
+                     {down}'s own codons are made"
+                ),
+                (Some(_), 0) => format!("the protein runs into the wrong frame and stops at the end of {up}"),
+                (Some(_), n) => format!(
+                    "the protein runs into the wrong frame and stops {n} residue{} past the end of {up}",
+                    plural(n)
+                ),
             };
             return format!(
-                "{down} is {} base{} out of frame with {up}: the protein runs into the wrong \
-                 frame and {ends}. Add {add} base{} at the junction, or remove {}.",
+                "{down} is {} base{} out of frame with {up}: {ends}. Add {add} base{} at the \
+                 junction, or remove {}.",
                 self.shift,
                 plural(self.shift),
                 plural(add),
@@ -251,9 +320,11 @@ pub fn check(p: &Plasmid, up: &Feature, down: &Feature) -> Option<Fusion> {
 
     let mut protein = String::new();
     let mut stop = None;
+    let mut terminator = false;
     for (i, codon) in seq.as_chunks::<3>().0.iter().enumerate() {
         if dna::is_stop(codon) {
             stop = Some(at[i * 3]);
+            terminator = i * 3 + 3 <= up_len - offset;
             break;
         }
         protein.push(dna::translate_codon(codon) as char);
@@ -274,6 +345,7 @@ pub fn check(p: &Plasmid, up: &Feature, down: &Feature) -> Option<Fusion> {
         shift,
         protein,
         stop,
+        terminator,
         up_residues,
         down_residues: down_residues.min(down_whole),
         down_whole,
@@ -671,6 +743,91 @@ mod tests {
         assert!(p.features.iter().all(|f| f.kind != "CDS"));
         assert!(fusions(&p).is_empty());
     }
+
+    /// What the junction looks like, which is the only part of a 400-residue
+    /// fusion anybody reads.
+    #[test]
+    fn the_junction_is_what_a_person_checks() {
+        let p = made(&[("6xHis", HIS), ("insert", INSERT)]);
+        let f = check(&p, &p.features[0], &p.features[1]).unwrap();
+        assert_eq!(f.junction(4), "\u{2026}HHHH|GEAA\u{2026}");
+        assert_eq!(f.junction(40), "MHHHHHH|GEAAAKFER", "nothing to cut, so no ellipses");
+
+        let q = made(&[("6xHis", HIS), ("", "G"), ("insert", INSERT)]);
+        let g = check(&q, &q.features[0], &q.features[1]).unwrap();
+        assert_eq!(g.junction(40), "MHHHHHH|G", "the wrong frame, one residue and a stop");
+    }
+
+    /// Out of frame and no stop codon to show for it. A stretch can be
+    /// stop-free in more than one frame — `GCA` repeated reads `AGC` shifted —
+    /// and then the molecule makes a protein rather than nothing: the wrong
+    /// one, with none of the downstream part's own codons in it.
+    ///
+    /// The fixture for the browser check landed here by accident, carving its
+    /// parts out of a stop-free reading frame, and caught the sentence
+    /// claiming the protein "stops" at a stop codon that does not exist.
+    #[test]
+    fn a_wrong_frame_can_be_stop_free_and_the_sentence_must_not_invent_a_stop() {
+        let p = made(&[("tag", HIS), ("", "G"), ("insert", &"GCA".repeat(9))]);
+        let f = check(&p, &p.features[0], &p.features[1]).unwrap();
+        assert_eq!(f.shift, 1);
+        assert_eq!(f.stop, None, "nothing in this frame stops");
+        assert!(!f.works());
+        assert_eq!(f.fix(), Some(Fix::Add(2)));
+        let line = f.line();
+        assert!(line.contains("reads straight through insert in the wrong frame"), "{line}");
+        assert!(line.contains("none of insert's own codons are made"), "{line}");
+        assert!(!line.contains("stops"), "{line}");
+    }
+
+    /// The answer a browser found. Asked about pBR322's `tet` and `ROP`, the
+    /// module said ROP was two bases out of frame and offered to add one at
+    /// the junction — arithmetic that is correct and advice that is absurd:
+    /// `tet` ends in its own stop codon six hundred bases earlier, and
+    /// nothing done to a junction will make a protein read through a
+    /// terminator.
+    ///
+    /// So a stop inside the upstream part is the answer, ahead of the frame.
+    /// It is also the one stop codon that cannot be an artefact of the frame
+    /// being read, since it is in that frame by definition.
+    #[test]
+    fn a_part_that_terminates_itself_says_so_before_anything_about_frame() {
+        // Two real genes, far apart, the first with its own terminator and
+        // the second out of frame with it: all three things at once.
+        let p = made(&[("tet", "ATGGGTGAAGCTTAA"), ("", &"GGCA".repeat(20)), ("rop", INSERT)]);
+        let f = check(&p, &p.features[0], &p.features[1]).unwrap();
+        assert!(f.terminator, "the stop is tet's own last codon");
+        assert_eq!(f.stop, Some(12));
+        assert_ne!(f.shift, 0, "and it is also out of frame, which is not the answer");
+        assert_eq!(f.fix(), Some(Fix::DropStop(12)));
+
+        let line = f.line();
+        assert!(line.starts_with("tet ends in its own stop codon, at 13:"), "{line}");
+        assert!(line.contains("Remove that stop codon to read into rop"), "{line}");
+        assert!(!line.contains("out of frame"), "{line}");
+        // And it says they are nowhere near each other, which is the other
+        // half of why the old answer was absurd.
+        assert!(line.contains("80 bases apart, which is no linker"), "{line}");
+    }
+
+    /// The distance remark is a remark, not a verdict: it is added to whatever
+    /// the answer was, and only when the two parts are further apart than a
+    /// linker could be.
+    #[test]
+    fn far_apart_is_said_once_at_the_end() {
+        let near = made(&[("tag", HIS), ("", "GGC"), ("insert", INSERT)]);
+        let f = check(&near, &near.features[0], &near.features[1]).unwrap();
+        assert!(f.works());
+        assert!(!f.line().contains("no linker"), "{}", f.line());
+
+        let far = made(&[("tag", HIS), ("", &"GGCGCA".repeat(20)), ("insert", INSERT)]);
+        let g = check(&far, &far.features[0], &far.features[1]).unwrap();
+        assert_eq!(g.gap, 120);
+        assert!(g.works(), "120 bases is a whole number of codons, so it does read through");
+        let line = g.line();
+        assert!(line.contains("read as one protein"), "{line}");
+        assert!(line.ends_with("120 bases apart, which is no linker \u{2014} check these are the two parts you meant."), "{line}");
+    }
 }
 
 /// The sentences, verbatim.
@@ -708,8 +865,13 @@ mod reads_as_english {
         );
         assert_eq!(
             line(&[("6xHis", HIS), ("", "GG"), ("insert", INSERT)]),
-            "insert is 2 bases out of frame with 6xHis: the protein runs into the wrong frame and \
-             stops 9 residues past the end of 6xHis. Add 1 base at the junction, or remove 2."
+            // Two bases out and nothing stops it: the shifted frame over
+            // these bases happens to be stop-free, so the molecule makes a
+            // protein — the wrong one. The first draft of this sentence said
+            // it stopped, at a stop codon nobody could have found.
+            "insert is 2 bases out of frame with 6xHis: the protein reads straight through insert \
+             in the wrong frame, so none of insert's own codons are made. Add 1 base at the \
+             junction, or remove 2."
         );
         assert_eq!(
             line(&[("insert", INSERT), ("", "TAA"), ("6xHis", "CATCATCATCATCATCAT")]),

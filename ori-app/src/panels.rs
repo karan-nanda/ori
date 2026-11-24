@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use ori_core::digest;
 use ori_core::excise;
 use ori_core::fold;
+use ori_core::fusion;
 use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::pcr;
 use ori_core::primer::{self, TmConditions};
@@ -113,6 +114,7 @@ fn FeaturesPanel() -> Element {
                 }
             }
         }
+        Fusions {}
         h3 { "Open reading frames" }
         div { class: "panel-controls",
             label { class: "check",
@@ -1390,6 +1392,138 @@ fn PrimerViewSwitch(view: Signal<PrimerView>) -> Element {
                 title: "Compare this construct with another sequence",
                 onclick: move |_| view.set(PrimerView::Compare),
                 "Compare"
+            }
+        }
+    }
+}
+
+/// Will two parts of this molecule read as one protein?
+///
+/// Shown under the feature list because that is where the parts are. It says
+/// nothing at all unless the molecule has two coding parts, which is most
+/// files: a panel that announces it has nothing to say is noise on every
+/// plasmid that was never a fusion.
+///
+/// Two ways in, matching the two in `ori_core::fusion`: the fusions the file
+/// itself says were intended, answered without being asked, and a pair you
+/// name. An answer you asked for is kept with the molecule it was computed on
+/// (its fingerprint), so editing a base does not leave a verdict on screen
+/// about bases that have changed — the same rule as every other answer in
+/// Ori.
+#[component]
+fn Fusions() -> Element {
+    let ori = use_ori();
+    let mut up = use_signal(|| 0usize);
+    let mut down = use_signal(|| 0usize);
+    let mut asked = use_signal(|| None::<(u32, fusion::Fusion)>);
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+
+    let coding: Vec<usize> = (0..p.features.len())
+        .filter(|&i| p.features[i].kind.eq_ignore_ascii_case("CDS"))
+        .filter(|&i| p.features[i].strand != ori_core::plasmid::Strand::None)
+        .collect();
+    if coding.len() < 2 {
+        return rsx! {};
+    }
+    let stamp = ori_core::dna::fingerprint(&p.seq);
+    let found = fusion::fusions(&p);
+    let mine = asked.read().clone().filter(|(s, _)| *s == stamp).map(|(_, f)| f);
+
+    rsx! {
+        h3 { "Will these read as one protein?" }
+        p { class: "muted small-text",
+            "A tag in front of an insert makes the protein somebody designed only if the bases between them are a whole number of codons and no stop codon is in the way. Ori does not guess which parts you meant to join: it answers the pairs this file says were meant to join — a part that does not end in a stop codon, in front of another part — and any pair you name."
+        }
+        for (i , f) in found.iter().enumerate() {
+            FusionCard { key: "{i}", f: f.clone() }
+        }
+        if found.is_empty() {
+            p { class: "muted small-text",
+                "Every coding part here ends in its own stop codon, so this file says they are separate proteins. Name two below to ask anyway."
+            }
+        }
+        div { class: "form-row fusion-pick",
+            label {
+                "First "
+                select {
+                    onchange: move |e| {
+                        if let Ok(v) = e.value().parse::<usize>() { up.set(v) }
+                    },
+                    for &i in &coding {
+                        option { key: "{i}", value: "{i}", selected: *up.read() == i,
+                            "{part_name(&p.features[i])}"
+                        }
+                    }
+                }
+            }
+            label {
+                "then "
+                select {
+                    onchange: move |e| {
+                        if let Ok(v) = e.value().parse::<usize>() { down.set(v) }
+                    },
+                    for &i in &coding {
+                        option { key: "{i}", value: "{i}", selected: *down.read() == i,
+                            "{part_name(&p.features[i])}"
+                        }
+                    }
+                }
+            }
+            button {
+                class: "primary",
+                disabled: *up.read() == *down.read(),
+                onclick: {
+                    let p = p.clone();
+                    move |_| {
+                        let (a, b) = (*up.read(), *down.read());
+                        asked.set(fusion::check(&p, &p.features[a], &p.features[b]).map(|f| (stamp, f)));
+                    }
+                },
+                "Read these two"
+            }
+        }
+        if let Some(f) = mine {
+            FusionCard { f }
+        }
+    }
+}
+
+/// A feature as an option in the pair picker: its name and where it is, since
+/// a vector often carries two features with the same label.
+fn part_name(f: &ori_core::plasmid::Feature) -> String {
+    let label = if f.label.trim().is_empty() { f.kind.clone() } else { f.label.trim().to_string() };
+    format!("{label} · {}", fmt_range(f.start, f.end))
+}
+
+/// One answer: the verdict, the junction as protein, and the one thing to do
+/// about it.
+///
+/// The button selects the bases to change rather than describing them. A stop
+/// codon to remove is three bases somewhere in four thousand, and "remove the
+/// stop codon at 2,814" leaves the person counting; selecting it means Delete
+/// is the next keystroke. Out of frame, it selects the junction itself, which
+/// is where the bases have to go.
+#[component]
+fn FusionCard(f: fusion::Fusion) -> Element {
+    let ori = use_ori();
+    let class = if f.works() { "ok" } else { "bad" };
+    let line = f.line();
+    let junction = f.junction(12);
+    let fix = f.fix();
+    rsx! {
+        div { class: "verdict {class}", strong { "{line}" } }
+        div { class: "hit fusion-junction",
+            span { class: "mono", "{junction}" }
+            if let Some(fusion::Fix::DropStop(at)) = fix {
+                button {
+                    class: "ghost",
+                    onclick: move |_| ori.select(Sel::Region {
+                        start: at,
+                        end: at + 3,
+                        label: "the stop codon in the way".into(),
+                    }),
+                    "Select the stop codon"
+                }
             }
         }
     }

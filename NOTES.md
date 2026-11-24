@@ -271,6 +271,11 @@ Working and tested:
   names the primer that anneals twice rather than leaving somebody to work it out. A verdict about
   the **template**, which is the half neither the primer's Tm nor its folding can see. See "What
   will this PCR make?".
+- **will these two parts read as one protein?** (`fusion.rs`) The frame across a junction and
+  any stop codon in the way, for the pair you name or the pairs the file itself says were meant
+  to join. It refuses to guess which parts you meant — a CDS annotated with its own terminator is
+  a finished protein, so a plasmid's own genes are never reported as broken fusions. See "Will
+  these two parts read as one protein?".
 - **a security write-up a buyer's reviewer can check** (`SECURITY.md`): where data lives, that
   nothing leaves the machine and what enforces it, the audit trail's one real limit, the supply
   chain, and the three things still open. Its claims are compared against the code by a test, so
@@ -278,10 +283,10 @@ Working and tested:
   write-up a reviewer reads".
 
 Tests:
-- `cargo test -p ori-core`: 405 pass
+- `cargo test -p ori-core`: 426 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
-- The browser tests in `tools/e2e/`: **54 of 54 pass**, run together by `python runall.py`
+- The browser tests in `tools/e2e/`: **55 of 55 pass**, run together by `python runall.py`
   **the whole suite run end to end on 2026-11-23**, after pcr.rs and screen.rs. Run them that way — the first
   full run in a while found **seven** that had been
   failing silently, six of them for days and one since the day it was written. Do not edit any
@@ -1116,6 +1121,101 @@ Two things the check could not do from the UI, both worth knowing:
 - The library renames to what a GenBank LOCUS line can hold, so pBR322 is in there as
   `SYNPBR322`. The script asserted the pretty names at first and failed for a reason that had
   nothing to do with what it was checking; it now reads the names out of the library.
+
+## Will these two parts read as one protein? (`fusion.rs`, 2026-11-23)
+
+A tagged construct lives or dies on two things a map cannot show, and both are arithmetic on
+annotations the file already carries — so this needed no database and no new sequence data, which
+is why it could be built at all (see the Gateway note under "Next steps" for the one that could
+not).
+
+- **Frame.** The bases between the two parts have to be a whole number of codons. A restriction
+  site added to a primer is three, four or six bases, and only three and six keep frame — which is
+  the real reason a six-cutter is the forgiving choice for a fusion junction.
+- **A stop codon in the way.** In frame and still dead: an insert amplified with its native stop
+  codon, cloned in front of a C-terminal tag, makes exactly the protein you asked for and none of
+  the tag. Every base right, the map right, the western blank.
+
+### What it refuses to do, which is the whole design
+
+**It does not guess what you meant to fuse.** Two CDS features on the same strand are usually two
+proteins. A tool that cried "out of frame" about a plasmid's resistance marker would be switched
+off within a day, and it would be right to switch it off. So there are two ways in:
+
+- `check(p, up, down)` answers about a pair *you* name. Always an answer, never a guess, because
+  you did the naming.
+- `candidates(p)` offers only the pairs where the file itself says a fusion was intended: same
+  strand, within `MAX_GAP` (30 bases, ten codons) in reading order, and **the upstream part does
+  not end in a stop codon**.
+
+That last rule does all the work, and it is the file's own statement rather than ours: a CDS
+annotated with its terminator is a finished protein saying so. It holds on real annotation —
+every CDS on pBR322 (tet, ROP, bla, one of them reversed) ends in a stop, so nothing there is
+offered, which `a_real_plasmid_is_three_proteins_and_no_fusions` pins.
+
+Its blind spot is named rather than papered over. An insert that *does* carry its stop codon in
+front of a tag is the second failure above, and nothing in the file says whether that stop was
+deliberate. Asked directly, `check` says so; unasked, `candidates` does not raise it, because the
+same evidence describes every ordinary pair of genes on every plasmid.
+
+### Three things the arithmetic had to be told
+
+1. **A region that starts where it ends is the whole molecule** to `region_len`, which is right
+   for a feature going all the way round a circle and wrong for a junction. Two parts abutting is
+   the commonest junction there is, and it was coming back as a gap of the entire plasmid.
+2. **The frame is the answer even when a stop is also there** — but only when that stop is in the
+   junction. A stop found past the end of the upstream part in a wrong frame is an *artefact* of
+   that frame: it will not exist once the frame is fixed, so naming it sends somebody to edit a
+   base that is not the problem. A stop *inside* the upstream part is the opposite: it is in the
+   frame being read by definition, so it is real, and it is in front of everything. Hence
+   `Fusion::terminator`, and the terminator answered ahead of the frame.
+3. **A made-up plasmid needs a backbone.** With nothing but the two parts on it, each abuts the
+   other on a circle — the tag follows the insert as truly as the insert follows the tag — so
+   every pair was a candidate in both directions. The fixtures carry 300 bases of backbone now,
+   like a plasmid.
+
+### Reading the sentences found the rest
+
+Printing six verdicts and reading them, which is becoming the most productive twenty minutes of
+every feature here:
+
+- "the protein runs into nonsense and **stops after 8 residues**" about a protein whose first
+  seven residues are exactly what somebody ordered. The count is past the end of the upstream
+  part now.
+- **"stops" when nothing stops it.** A stretch can be stop-free in more than one frame — `GCA`
+  repeated reads `AGC` shifted — and then the molecule makes a protein rather than nothing: the
+  wrong one, with none of the downstream part's codons in it. The sentence was claiming a stop
+  codon nobody could have found. The fixture for the browser check landed in exactly that case by
+  accident, carving its parts out of tet's stop-free frame, and caught it.
+- And the one the browser found: asked about pBR322's `tet` and `ROP`, it said ROP was two bases
+  out of frame and offered to **add one base at the junction** — arithmetic correct, advice
+  absurd. `tet` ends in its own stop codon six hundred bases earlier, and the two are 638 bases
+  apart. Both halves are fixed: the terminator is the answer, and any verdict about parts further
+  apart than `MAX_GAP` now ends with "they are N bases apart, which is no linker — check these are
+  the two parts you meant."
+
+### In the app (`drive55.py`)
+
+Under the feature list, because that is where the parts are, and **silent unless the molecule has
+two coding parts** — a panel that announces it has nothing to say is noise on every plasmid that
+was never a fusion.
+
+Each answer shows the junction as protein (`…LALYALMQFLCA|PVLGALSDRFGR…`, twelve residues either
+side of the bar), which is the only part of a 400-residue fusion anybody reads, and out of frame
+the residues after the bar are the wrong frame's own — the claim made visible rather than
+asserted.
+
+**The stop codon it names is the stop codon it selects.** "Select the stop codon" selects those
+three bases on the molecule, so Delete is the next keystroke rather than a hunt through four
+thousand bases for position 492. `drive55.py` checks that by reading the base counts the details
+pane shows for the selection and comparing them with the codon the answer named — the artifact,
+not the markup, the same rule as the gel in `drive54.py`.
+
+The fixtures (`mkfusion.py`) are pBR322 with two extra CDS features and **not one base changed**,
+carved out of tet's own reading frame: real DNA, invented annotation, the same bargain as
+`mkstuck.py`. The third one's stop codon is found by searching the sequence for a stop with
+clean flanks rather than chosen, which is how the position in the verdict (492) is the molecule's
+and not mine.
 
 ## The enzyme catalogue
 
