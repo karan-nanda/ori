@@ -714,3 +714,13 @@ tr.active td.tick { color: var(--accent); }
 .fusion-pick { margin: 10px 0; }
 .fusion-pick label { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 140px; }
 .fusion-pick select { min-width: 0; width: 100%; font-size: 12.5px; }
+
+/* --- the ordering check --- */
+/* Each line names a stretch and selects it, so the whole line is the target
+   rather than a word in it. */
+.order-trouble { cursor: pointer; }
+.order-trouble > span { display: block; }
+.order-limits { margin: 8px 0 2px; }
+.order-limits summary { cursor: pointer; }
+.order-limits .form-row { margin-top: 6px; }
+.order-limits input.small { width: 56px; }

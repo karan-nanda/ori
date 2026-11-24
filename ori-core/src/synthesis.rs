@@ -272,16 +272,47 @@ fn windows(seq: &[u8], limits: &Limits) -> Vec<Trouble> {
             Some(Trouble::Window { end: e, high: h, .. }) if *h == high && *e >= start => {
                 *e = end;
             }
+            // A new span of the other kind starts where the last one left
+            // off, rather than where its window begins. Windows overlap, so
+            // without this a rich stretch with a poor dip in it comes back as
+            // 6–663 rich, 625–675 poor and 650–1191 rich: three spans
+            // covering some of the same bases twice and reading like three
+            // separate problems. Each base belongs to the first window that
+            // complained about it, and the spans tile.
+            Some(Trouble::Window { end: e, .. }) if *e > start => {
+                let from = *e;
+                if end > from {
+                    out.push(Trouble::Window { start: from, end, gc: 0.0, high });
+                }
+            }
             _ => out.push(Trouble::Window { start, end, gc: 0.0, high }),
         }
     }
+    // A tiled span shorter than one window is not a finding: the smallest
+    // thing that can be too rich or too poor *is* a window, so a 12-base span
+    // is the remainder left when a dip's window was clipped against the
+    // region it sits inside. Reporting "664 to 675 is 42% GC over 12 bases"
+    // claims something about twelve bases that was never measured about them.
+    // Dropped, and the region either side closes over it — which is the
+    // truthful summary: the region is rich, dip and all.
+    let mut kept: Vec<Trouble> = vec![];
+    for t in out {
+        let Trouble::Window { start, end, high, .. } = t else { continue };
+        if end - start < w {
+            continue;
+        }
+        match kept.last_mut() {
+            Some(Trouble::Window { end: e, high: h, .. }) if *h == high && *e >= start => *e = end,
+            _ => kept.push(Trouble::Window { start, end, gc: 0.0, high }),
+        }
+    }
     // Each span's own GC, now that its extent is known.
-    for t in &mut out {
+    for t in &mut kept {
         if let Trouble::Window { start, end, gc, .. } = t {
             *gc = dna::gc_fraction(&seq[*start..*end]);
         }
     }
-    out
+    kept
 }
 
 /// Direct repeats of at least `limits.repeat` bases, longest first.
@@ -627,5 +658,60 @@ mod tests {
         let gene = check(&pbr.feature_seq(tet), Limits::default());
         assert!(gene.clean(), "an ordinary gene should pass: {:?}", gene.troubles);
         assert!(gene.verdict().contains("1191 bases at 62% GC"), "{}", gene.verdict());
+    }
+
+    /// Spans tile rather than overlap.
+    ///
+    /// Windows overlap by their nature, so a GC-rich gene with one poorer dip
+    /// in it came back as three spans two of which covered the same bases —
+    /// 6–663 rich, 625–675 poor, 650–1191 rich — which reads like three
+    /// problems in a row when it is one region, one dip, and the rest of the
+    /// region. Found by reading the real output for `tet` in a browser, not
+    /// by a count going wrong.
+    #[test]
+    fn spans_never_cover_the_same_base_twice() {
+        let load = |name: &str| {
+            let path = format!("{}/../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+            crate::plasmid::Plasmid::parse(&std::fs::read(path).unwrap(), name).unwrap()
+        };
+        let p = load("pBR322.gb");
+        let tet = p.features.iter().find(|f| f.label == "tet").unwrap();
+        // The narrow limits somebody would set from a strict quote, which is
+        // what makes a real gene produce several spans at all.
+        let limits = Limits { window_gc: (0.45, 0.55), ..Limits::default() };
+        let c = check(&p.feature_seq(tet), limits);
+
+        let spans: Vec<(usize, usize, bool)> = c
+            .troubles
+            .iter()
+            .filter_map(|t| match t {
+                Trouble::Window { start, end, high, .. } => Some((*start, *end, *high)),
+                _ => None,
+            })
+            .collect();
+        assert!(spans.len() >= 2, "this gene should give more than one span: {spans:?}");
+
+        let mut sorted = spans.clone();
+        sorted.sort();
+        for pair in sorted.windows(2) {
+            assert!(
+                pair[1].0 >= pair[0].1,
+                "{:?} and {:?} describe some of the same bases",
+                pair[0],
+                pair[1]
+            );
+        }
+        // And none of them is shorter than a window, because nothing shorter
+        // than a window was ever measured.
+        for &(start, end, _) in &sorted {
+            assert!(end - start >= 50, "a {}-base span is a tiling remainder", end - start);
+        }
+        // Neighbouring spans are of different kinds, or they would have been
+        // merged into one.
+        for pair in sorted.windows(2) {
+            if pair[1].0 == pair[0].1 {
+                assert_ne!(pair[0].2, pair[1].2, "two spans of one kind, touching: {sorted:?}");
+            }
+        }
     }
 }

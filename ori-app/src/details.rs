@@ -8,6 +8,7 @@ use ori_core::plasmid::{Feature, Strand};
 use ori_core::primer::{self, TmConditions};
 use ori_core::silent;
 use ori_core::stats;
+use ori_core::synthesis;
 
 use crate::{Sel, Tab, copy_to_clipboard, file_stem, fmt_range, resolve, sel_key, strand_symbol, use_ori};
 
@@ -17,6 +18,13 @@ const MAX_SHOWN_BP: usize = 3000;
 /// temperature are the interesting numbers — i.e. one you might order as an
 /// oligo rather than hold as a duplex.
 const OLIGO_BP: usize = 60;
+
+/// Shortest selection the ordering check says anything about.
+///
+/// Nobody orders a hundred bases from a gene synthesis company — that is an
+/// oligo, and its own panel already covers it — and a check that complains
+/// about a short selection is one nobody reads twice.
+const ORDER_BP: usize = 100;
 
 /// Weight at the scale it belongs to: a primer in g/mol, a plasmid in MDa.
 fn fmt_mw(mw: f64) -> String {
@@ -564,6 +572,7 @@ pub fn Details() -> Element {
                 CodonBlock { feature: f.clone(), seq: seq.clone() }
                 SilentSiteBlock { feature: f, seq: seq.clone() }
             }
+            OrderBlock { seq: seq.clone(), start: rs }
             h3 { "Sequence" }
             pre { class: "sequence",
                 for (pos , line) in shown {
@@ -825,4 +834,155 @@ enum Op {
     Replace,
     Delete,
     Flip,
+}
+
+/// Will a vendor make this as written?
+///
+/// Under the selection, because the thing somebody orders is a stretch they
+/// have selected — an insert, a gene, a whole construct. Silent under
+/// [`ORDER_BP`]: a check that complains about a ten-base selection is a check
+/// nobody reads twice, and nobody orders ten bases from a synthesis company.
+///
+/// The limits are shown and editable rather than applied from behind the
+/// curtain. `ori_core::synthesis` can only say what *usually* holds an order
+/// up — every vendor's numbers differ and move — so a panel that hid them
+/// would be claiming an authority the module is careful not to take.
+#[component]
+fn OrderBlock(seq: Vec<u8>, start: usize) -> Element {
+    let ori = use_ori();
+    let mut limits = use_signal(synthesis::Limits::default);
+    let lim = *limits.read();
+    if seq.len() < ORDER_BP {
+        return rsx! {};
+    }
+    let out = synthesis::check(&seq, lim);
+    let class = if out.impossible() {
+        "bad"
+    } else if out.clean() {
+        "ok"
+    } else {
+        // Reviewed is not refused: it costs time and sometimes money, which
+        // is a caution rather than a failure.
+        "unsure"
+    };
+
+    rsx! {
+        h3 { "Ordering this" }
+        div { class: "verdict {class} order-verdict", strong { "{out.verdict()}" } }
+        for (i , t) in out.troubles.iter().enumerate() {
+            {
+                let line = t.line();
+                let (s, e) = t.at();
+                let (from, to) = (start + s, start + e);
+                rsx! {
+                    div { class: "hit order-trouble", key: "{i}",
+                        span {
+                            onclick: move |_| {
+                                if to > from {
+                                    ori.select(Sel::Region {
+                                        start: from,
+                                        end: to,
+                                        label: "a stretch a vendor would query".into(),
+                                    });
+                                }
+                            },
+                            "{line}"
+                        }
+                    }
+                }
+            }
+        }
+        details { class: "order-limits",
+            summary { class: "muted small-text", "Limits" }
+            p { class: "muted small-text",
+                "Every supplier's numbers differ and change; these are the middle of what the common ones publish for standard synthesis. Set them from the quote in front of you."
+            }
+            div { class: "form-row",
+                label {
+                    "GC in any "
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        min: "10",
+                        step: "10",
+                        value: "{lim.window}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<usize>() {
+                                limits.write().window = v.max(10);
+                            }
+                        },
+                    }
+                    " bases: "
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        step: "5",
+                        value: "{lim.window_gc.0 * 100.0:.0}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<f64>() {
+                                limits.write().window_gc.0 = v / 100.0;
+                            }
+                        },
+                    }
+                    "–"
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        step: "5",
+                        value: "{lim.window_gc.1 * 100.0:.0}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<f64>() {
+                                limits.write().window_gc.1 = v / 100.0;
+                            }
+                        },
+                    }
+                    "%"
+                }
+            }
+            div { class: "form-row",
+                label {
+                    "Longest run, A/T "
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        min: "1",
+                        value: "{lim.run_at}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<usize>() {
+                                limits.write().run_at = v.max(1);
+                            }
+                        },
+                    }
+                }
+                label {
+                    "G/C "
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        min: "1",
+                        value: "{lim.run_gc}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<usize>() {
+                                limits.write().run_gc = v.max(1);
+                            }
+                        },
+                    }
+                }
+                label {
+                    "Longest repeat "
+                    input {
+                        r#type: "number",
+                        class: "small",
+                        min: "8",
+                        value: "{lim.repeat}",
+                        onchange: move |e| {
+                            if let Ok(v) = e.value().parse::<usize>() {
+                                limits.write().repeat = v.max(8);
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
 }

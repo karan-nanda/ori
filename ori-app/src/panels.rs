@@ -712,7 +712,12 @@ fn PcrProducts(pair: Option<(String, String)>) -> Element {
                     _ => "unsure",
                 };
                 rsx! {
-                    div { class: "verdict {class}", strong { "{head}" } }
+                    // Its own class as well as the shared one, for the same
+                    // reason `pcr-notes` has: a check reading `.verdict`
+                    // across the page finds whichever card is first in the
+                    // DOM, and drive53 started reading the *ordering* verdict
+                    // in the details pane the day that was added.
+                    div { class: "verdict pcr-verdict {class}", strong { "{head}" } }
                     if !rest.is_empty() {
                         // Its own class as well as the shared one: the
                         // structure notes of a *primer* are rendered with

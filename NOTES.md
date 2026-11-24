@@ -276,6 +276,11 @@ Working and tested:
   to join. It refuses to guess which parts you meant — a CDS annotated with its own terminator is
   a finished protein, so a plasmid's own genes are never reported as broken fusions. See "Will
   these two parts read as one protein?".
+- **will a vendor make this?** (`synthesis.rs`) Under any selection over 100 bases: the GC
+  windows, homopolymers, direct repeats and non-bases that hold a synthesis order up, each one
+  selectable, against limits that are the user's own and printed in the verdict. It says what
+  usually gets reviewed, never what a vendor will accept, and it rewrites nothing. See "Will a
+  vendor make this as written?".
 - **restriction cloning keeps the vector's annotations** (`ligate.rs`). The product used to be a
   nameless circle; it now carries the genes of both pieces, moved to where they ended up and
   reversed with an insert that goes in backwards, and anything the digest cut through is marked as
@@ -287,10 +292,10 @@ Working and tested:
   write-up a reviewer reads".
 
 Tests:
-- `cargo test -p ori-core`: 432 pass
+- `cargo test -p ori-core`: 445 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
-- The browser tests in `tools/e2e/`: **55 of 55 pass**, run together by `python runall.py`
+- The browser tests in `tools/e2e/`: **56 of 56 pass**, run together by `python runall.py`
   **the whole suite run end to end on 2026-11-23**, after pcr.rs and screen.rs. Run them that way — the first
   full run in a while found **seven** that had been
   failing silently, six of them for days and one since the day it was written. Do not edit any
@@ -1125,6 +1130,103 @@ Two things the check could not do from the UI, both worth knowing:
 - The library renames to what a GenBank LOCUS line can hold, so pBR322 is in there as
   `SYNPBR322`. The script asserted the pretty names at first and failed for a reason that had
   nothing to do with what it was checking; it now reads the names out of the library.
+
+## Will a vendor make this as written? (`synthesis.rs`, 2026-11-23)
+
+The step after codon optimisation, and the one that costs a week. You design a construct, paste it
+into an ordering form, and three days later it comes back as "complex sequence — requires review",
+or quietly as a quote for twice the price and twice the time. What tripped it is almost always one
+of four things, every one of them visible in the sequence before it was ever sent:
+
+- **a window of extreme GC** — and the window is the point: a sequence can sit at a comfortable
+  50% overall while a hundred bases inside it are at 85%, and it is the window a vendor reads.
+  The same hundred bases are what a polymerase will fight afterwards, so it is worth knowing
+  whoever makes it;
+- **a long homopolymer**, which every polymerase in the process slips on, and the limit for G and
+  C is lower than for A and T;
+- **a long direct repeat**, which is where an assembly recombines — and a vendor assembling from
+  oligos cares about this more than anybody;
+- **a base that is not a base.** An `N` cannot be synthesised at all: somebody has to decide what
+  it is first. That outranks everything else and is the one verdict with no threshold behind it.
+
+### The limits are the user's, and the verdict says so
+
+This module cannot tell you a vendor will accept a sequence, and does not try. Limits differ
+between suppliers, move between their service tiers and change without notice, so they are
+**inputs with typical defaults** — the same shape as the annealing temperature in `pcr.rs`, a
+control you set from the quote in front of you rather than a number Ori pretends to know. No
+vendor is named anywhere in the module, because a named vendor's numbers would be stale before
+anybody read them.
+
+The verdict prints the numbers it applied: *"4 things here would be reviewed by a vendor working
+to 45–55% GC, runs of 10/6 and repeats under 10 bases."* An answer that hid them would be claiming
+an authority this has no right to, and the panel shows the same limits as editable boxes for the
+same reason — a setting that the user cannot see is not a setting.
+
+It also **does not rewrite anything**. Flattening a GC window by changing codons is `optimize`'s
+and `silent`'s business; doing it here would be editing somebody's gene because a threshold they
+did not choose said so.
+
+### Reporting it as a person would read it
+
+Three rules, each of which exists because the obvious version is unreadable:
+
+1. **A 300-base rich stretch is one span, not 250 overlapping windows**, and a 60-base repeat is
+   one repeat, not the forty 20-base ones inside it.
+2. **Rich and poor are never merged into each other.** A sequence can fall from too rich to too
+   poor with no acceptable window between, and one span covering both describes neither — the fix
+   for each is the opposite of the fix for the other.
+3. **Spans tile; they never cover the same base twice.** Windows overlap by nature, so a GC-rich
+   gene with one poorer dip came back as 6–663 rich, 625–675 poor and 650–1191 rich: three spans,
+   two of them describing some of the same bases, reading like three problems where there is one
+   region and a dip. Each base now belongs to the first window that complained about it. And a
+   tiled span shorter than one window is dropped, because nothing shorter than a window was ever
+   measured — *"664 to 675 is 42% GC over 12 bases"* claims something about twelve bases that no
+   measurement was made about.
+
+That last one was found by reading the real output for `tet` in a browser. No count was wrong; the
+numbers were all correct and the three sentences together said something false.
+
+### What it says about real molecules
+
+One line each, which is the test of whether it is worth having. pBR322 and pUC19 are both queried
+on **exactly the same 63 bases** — the AT-rich unwinding element of the pMB1 origin they share, at
+21% GC. The two spans are byte-for-byte identical, which is the evidence that what is being found
+is that element rather than a threshold firing on noise: a check that picked a different stretch
+in each would be measuring nothing in particular. And `tet`, a real 1,191-base gene, comes back
+with nothing to say at all, which is the other half of the claim — a check that complains about
+ordinary sequence is one nobody reads twice.
+
+Both test fixtures are generated by an LCG rather than cycled from a motif. The first draft cycled
+a 50-base string, which is a direct repeat every fifty bases: the filler was the very thing the
+module exists to find, and four tests failed on their own scaffolding. The same trap caught
+`screen.rs`'s fixtures, and it is worth stating as a rule — **a made-up sequence is still a
+sequence, and these modules read sequences.**
+
+### In the app (`drive56.py`)
+
+Under the selection in the details pane, because the thing somebody orders is a stretch they have
+selected: an insert, a gene, a whole construct. Silent under 100 bases — nobody orders eighty
+bases from a synthesis company, and that is what the oligo panel above it is for.
+
+Each line selects the bases it names, so "10 bases at 705 are repeated exactly at 819" is one
+click away from being on screen. `drive56.py` checks that by parsing the length out of the
+sentence and comparing it with the base counts the details pane then shows for the selection —
+the artifact, not the markup. It also tightens the repeat limit to an absurd 10 bases and narrows
+the GC range to 45–55% to prove the limits really are a control and not decoration, since a
+setting nobody can move is a decoration.
+
+**And it broke an older check, which is what the full suite is for.** The ordering card is a
+`div.verdict` in the details pane, and `drive53.py` read `document.querySelector('.verdict')` to
+find the *PCR* verdict on the other side of the screen. From the moment this panel existed, the
+first `.verdict` in the DOM was the ordering one, and drive53 failed with four complaints about a
+sentence that had nothing to do with PCR. Nothing in the PCR feature had changed.
+
+The fix is the one `pcr-notes` and `pcr-stats` already exist for: the card carries `pcr-verdict`
+as well, and the check reads that. The lesson is older than either — **a check that reaches across
+the whole page for a generic class is a check that will be broken by the next card somebody adds**
+— and so is the reason it was caught at all: the suite is run end to end, not script by script.
+
 
 ## The product keeps the vector's annotations (`ligate.rs`, 2026-11-23)
 

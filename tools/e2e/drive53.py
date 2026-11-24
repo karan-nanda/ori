@@ -48,7 +48,7 @@ async def answer(pg):
     it, the bands, and the site count."""
     return await pg.evaluate(
         """() => {
-             const v = document.querySelector('.verdict');
+             const v = document.querySelector('.pcr-verdict');
              const cls = c => v && v.classList.contains(c);
              return {
                verdict: v ? v.textContent.trim() : null,
@@ -150,7 +150,7 @@ async def main():
         res["fits_the_pane"] = await pg.evaluate(
             """() => {
                  const pane = document.querySelector('.panel');
-                 const v = document.querySelector('.verdict');
+                 const v = document.querySelector('.pcr-verdict');
                  if (!pane || !v) return null;
                  const p = pane.getBoundingClientRect(), b = v.getBoundingClientRect();
                  return {
