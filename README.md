@@ -50,6 +50,10 @@ Coordinates are 0-based half-open internally and shown 1-based to users. Cut-sit
 
 Free options already exist (SnapGene Viewer, Benchling for academics, ApE). Ori's angle: no install, no account, nothing uploaded, open source, fast.
 
+## Security
+
+[SECURITY.md](SECURITY.md) answers what a buyer's security review asks: where data lives, what leaves the machine (nothing — enforced by a Content-Security-Policy, not promised), what the audit trail does and does not prove, and the three things still open. MIT licensed ([LICENSE](LICENSE)).
+
 ## Roadmap
 
 - [ ] **Auto-annotate common features** (AmpR, ori, lacZα, promoters, tags…). Many public GenBank files ship unannotated (NCBI's pUC19 record has none). This is the biggest gap.

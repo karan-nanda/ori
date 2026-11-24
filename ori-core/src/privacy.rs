@@ -171,4 +171,76 @@ mod tests {
         assert!(!p.contains(";;") && !p.ends_with(';'));
         assert_eq!(p.matches("; ").count(), directives().len() - 1);
     }
+
+    /// `SECURITY.md` is what a buyer's reviewer reads before a team is allowed
+    /// to use Ori, and it is the one document in the repository that is worse
+    /// than useless once it has drifted: a policy quoted from memory, a
+    /// dependency list from last month, a "no unsafe code" line written before
+    /// the block that proves it wrong. A reviewer cannot tell a stale claim
+    /// from a false one, and neither can a buyer's lawyer.
+    ///
+    /// So the claims that can go stale silently are compared against the code
+    /// here. This is the same discipline as the rest of the file — the promise
+    /// is kept by something that fails, not by prose — applied to the prose
+    /// itself. What it cannot check is judgement: that the limits admitted in
+    /// the write-up are still the right limits to admit.
+    #[test]
+    fn the_write_up_matches_the_code() {
+        let doc = include_str!("../../SECURITY.md");
+
+        // The policy, verbatim. Transcribing it by hand is exactly how a
+        // write-up ends up describing a policy the program does not serve.
+        let csp = content_security_policy();
+        assert!(doc.contains(&csp), "SECURITY.md does not quote the policy the page serves:\n{csp}");
+
+        // Every crate the biology names is named in the write-up, so adding
+        // one to `ori-core` forces its supply-chain section to be rewritten
+        // rather than quietly outgrown.
+        let manifest = include_str!("../Cargo.toml");
+        let deps = manifest.split("[dependencies]").nth(1).expect("no [dependencies]");
+        for line in deps.lines().take_while(|l| !l.starts_with('[')) {
+            let Some(name) = line.split_once(" =").map(|(n, _)| n.trim()) else { continue };
+            if name.is_empty() || name.starts_with('#') {
+                continue;
+            }
+            assert!(
+                doc.contains(name),
+                "`{name}` is a dependency of the biology and SECURITY.md does not mention it"
+            );
+        }
+
+        // "Ori's own code contains no `unsafe`." Checked by reading it, since
+        // the day that stops being true is the day the sentence has to go.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut looked = 0;
+        // Spelled out of pieces so the test does not find itself: the file it
+        // is written in is one of the files it reads, which is as it should be.
+        let keyword = ["un", "safe"].concat();
+        let blocks: Vec<String> = [" {", " fn", " impl"].iter().map(|t| format!("{keyword}{t}")).collect();
+        for crate_dir in ["ori-core/src", "ori-app/src"] {
+            let dir = root.join(crate_dir);
+            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                looked += 1;
+                for (n, line) in text.lines().enumerate() {
+                    // The word itself appears in prose about an experiment
+                    // being unsafe, and in the policy's own `'unsafe-eval'`.
+                    // A block, a function or an impl is what matters.
+                    for b in &blocks {
+                        assert!(
+                            !line.contains(b),
+                            "{}:{} has `{b}`, and SECURITY.md says Ori's own code has none",
+                            path.display(),
+                            n + 1
+                        );
+                    }
+                }
+            }
+        }
+        assert!(looked > 40, "only read {looked} source files; the walk is not finding them");
+    }
 }

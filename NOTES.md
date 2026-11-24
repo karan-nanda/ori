@@ -104,10 +104,12 @@ Step 6 as well: the desktop window opens at a size that holds the layout, with O
 no stray menu, and `dx bundle` makes an MSI that installs as **"Ori"** — checked by reading the
 MSI, not by installing it (the C: rule). See "The installer".
 
-Nothing is half-finished and the tree is clean. **Next:** the desktop list is done. What a buyer
-would still trip on: the installer is **unsigned** (Windows SmartScreen warns on first run), the
-security write-up doesn't describe the desktop app yet, and the paperwork from the top of "Next
-steps" (support contact, disclosure policy) is still open.
+Nothing is half-finished and the tree is clean. **Next:** the desktop list is done. The security
+write-up now exists and covers the desktop app — `SECURITY.md`, 2026-11-23, see "The write-up a
+reviewer reads". What a buyer would still trip on is down to decisions nobody can make in code:
+the installer is **unsigned** (Windows SmartScreen warns on first run), and there is no published
+security contact or disclosure policy. Both are named as open items in the write-up itself rather
+than left for a reviewer to notice.
 
 Four things those four features turned up, all older than them, and the first is the one that
 would have embarrassed us: **Biopython could not read a single GenBank file Ori had ever
@@ -269,9 +271,14 @@ Working and tested:
   names the primer that anneals twice rather than leaving somebody to work it out. A verdict about
   the **template**, which is the half neither the primer's Tm nor its folding can see. See "What
   will this PCR make?".
+- **a security write-up a buyer's reviewer can check** (`SECURITY.md`): where data lives, that
+  nothing leaves the machine and what enforces it, the audit trail's one real limit, the supply
+  chain, and the three things still open. Its claims are compared against the code by a test, so
+  it cannot drift. Plus the `LICENSE` file the manifests had been claiming all along. See "The
+  write-up a reviewer reads".
 
 Tests:
-- `cargo test -p ori-core`: 403 pass
+- `cargo test -p ori-core`: 405 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
 - The browser tests in `tools/e2e/`: **54 of 54 pass**, run together by `python runall.py`
@@ -341,9 +348,13 @@ roughly in the order it decides a trial:
   work), and now the template (what it will make). The gap it closes is the one a user hits
   before any of the others: a PCR that went wrong is where most days go wrong.
 - **The paperwork**: single sign-on, a security questionnaire, a support contact. Dull, nothing
-  to do with the product, and deals close on it. **This is the next thing worth doing**, and
-  resisting the urge to build another feature instead is the whole discipline here. It has now
-  been deferred past five features, which is worth noticing.
+  to do with the product, and deals close on it. Deferred past six features, and then **the
+  questionnaire half was done** (2026-11-23, `SECURITY.md` and `LICENSE`; see "The write-up a
+  reviewer reads"). What is left of this item is not writing but deciding: a code-signing
+  certificate, a named security contact with a response time, and whether SSO or signed revisions
+  are ever built — which is really the question of whether Ori keeps the no-server property.
+  Those three are written down as open items in the write-up, which is the most a repository can
+  do about them.
 - **Syncing could be a watched folder rather than a download and an upload.** Pure ergonomics —
   the merge underneath is already right — so it is worth less than the paperwork above. The File
   System Access API (`showDirectoryPicker`, a handle kept in IndexedDB) is the route, and the
@@ -1785,9 +1796,13 @@ windows of one person is rarer and wants a lock file when it matters.
 `ori-core/src/privacy.rs`. The promise on the welcome screen was true only because no code
 happened to break it. Now the browser keeps it: the app puts a `Content-Security-Policy` meta tag
 in the head (`App` in `main.rs`), built from `privacy::directives()`, and every host outside the
-page's origin is listed in `OUTSIDE_HOSTS` with the reason beside it. Today that is four sources,
-all for protein scoring: jsDelivr (the runtime, the only one allowed to serve scripts) and the
-Hugging Face hub plus the two storage families it redirects downloads to.
+page's origin is listed in `OUTSIDE_HOSTS` with the reason beside it. **Today that list is
+empty** — it held four sources, all for protein scoring (jsDelivr for the runtime, the Hugging
+Face hub and the two storage families it redirects downloads to), until the model started
+shipping with Ori on 2026-11-18. The page may contact its own origin and nothing else, and
+`the_page_contacts_nothing_but_itself` fails if a host comes back without someone deciding it
+should. The paragraphs below were written while those four hosts were still there; the
+reasoning they give is why a host would be listed rather than silently admitted, and it stands.
 
 What the policy is and isn't — say this to a reviewer rather than letting them assume more:
 
@@ -1817,6 +1832,64 @@ look like:
   requests that got past the renderer ever hit.
 - **Listen on the page, not the context.** The context also sees the browser's own download
   bubble (`edge://downloads-hub/...`), dozens of requests that are nothing to do with Ori.
+
+### The write-up a reviewer reads (`SECURITY.md`, 2026-11-23)
+
+The item at the top of "Next steps" that had been deferred past six features, half done: the
+security questionnaire, plus the `LICENSE` file the manifest had been claiming for a fortnight
+without it existing — which is the kind of thing a buyer's lawyer finds in four seconds.
+
+The thing to understand about this document is **who it is for**. Not a user, and not us: a
+reviewer in somebody else's IT or security team who has a questionnaire to fill in and no
+interest in plasmids. Most of that questionnaire asks how a service protects data it holds, and
+Ori holds none, so the honest answer to two thirds of it is one line — which is a *strength*, and
+is wasted unless somebody writes it down in the form the question was asked in. Hence the table
+at the top: their question on the left, the answer on the right, and the long sections below only
+for the ones that do not dissolve that way.
+
+Three deliberate choices in it:
+
+- **The two limits are stated before anyone asks.** The audit trail's "who" is a name the user
+  typed and Ori verifies against nothing, because there is no server to verify it against; and
+  there is no identity-provider integration, no tenant, nothing to appear in an application
+  inventory. Both are consequences of the no-server shape rather than oversights, and a reviewer
+  who finds a limit themselves after being told everything was fine stops believing the rest of
+  the document. Saying it first is also the only way to make the trade visible: SSO and signed
+  revisions are each the first server Ori would ever need, which would end the property that
+  makes the rest of the write-up short.
+- **"Do you support SSO" is three questions**, and splitting them is what makes the answer
+  useful. Can you control who opens it — yes, with the controls you already run. Can you
+  deprovision someone — yes, by revoking folder access, and no account is left holding a copy.
+  Can you see it in your IdP's inventory — no, and here is what that would cost.
+- **No contact was invented.** The first draft said to report vulnerabilities through the
+  repository's GitHub security advisories. There is no GitHub remote: `git remote -v` prints
+  nothing. A security document that invents its own reporting channel is the exact failure it
+  exists to prevent, so it now says there is no published channel yet, names it as an open item,
+  and says to report to whoever handed you the copy.
+
+**The claims are held by a test, because a stale security write-up is worse than none.** A
+reviewer cannot tell a stale claim from a false one, and neither can a lawyer.
+`privacy::the_write_up_matches_the_code` reads `SECURITY.md` with `include_str!` and checks
+three things against the code: the Content-Security-Policy quoted in it is byte-for-byte what
+`content_security_policy()` serves; every crate named under `[dependencies]` in
+`ori-core/Cargo.toml` appears somewhere in the document, so adding one to the biology forces the
+supply-chain section to be rewritten rather than quietly outgrown; and Ori's own source really
+contains no `unsafe` block, function or impl, read off disk rather than remembered. Both halves
+were proved to bite before being trusted — a wildcard host spliced into the quoted policy, and an
+`unsafe impl` appended to `dna.rs` — which is the same rule as everywhere else here: verify the
+artifact, not the markup.
+
+One trap in writing that test: it has to spell the keyword out of pieces (`["un", "safe"].concat()`),
+because the file the test lives in is one of the files it reads, and the first run failed on its
+own assertion message. Which is as it should be — `privacy.rs` is not exempt from the claim it
+makes.
+
+What the test cannot check is judgement: whether the limits it admits are still the right limits
+to admit. That stays a thing to re-read, not a thing to run.
+
+And the section above this one had drifted exactly the way the test now prevents — it still said
+`OUTSIDE_HOSTS` held "four sources, all for protein scoring" five days after the list went
+empty. Fixed while writing the document that cites it.
 
 ## Writing .dna
 
