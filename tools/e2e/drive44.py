@@ -12,7 +12,14 @@ What it holds Ori to is the three things the bench asks before a ligation:
 - it is the length the row promised, and a circle;
 - the warnings are true — a single-enzyme digest must say the insert can go
   in either way round and that the vector can re-close empty, because that
-  is what the plate will look like.
+  is what the plate will look like;
+- **and the product is a plasmid somebody can work with afterwards**: the
+  vector's own genes came across with it, not only the insert. Until
+  2026-11-23 the product was a nameless circle with one feature on it —
+  pBR322 went in with bla, tet and its origin annotated and came out with
+  none of them, which left every later question about the construct
+  unanswerable. Where the digest cut through one of those genes, the notice
+  says which.
 
     uv run --no-project --with playwright python drive44.py <dir>
 """
@@ -149,6 +156,13 @@ async def main():
         "the insert is annotated in the product": any(
             res["chosen"].split(" · ")[0] in f for f in res["features"]
         ),
+        # The vector's own annotations have to survive the cloning. A product
+        # with one feature on it is not a plasmid anybody can work with, and
+        # it is what this gave back until the pieces started carrying them.
+        "the vector's own genes came across": any(
+            re.search(r"\b(bla|tet|ROP)\b", f) for f in res["features"]
+        ),
+        "the product is not a nameless circle": len(res["features"]) > 3,
         # The warnings have to be true, not decorative.
         "a one-enzyme digest warns about both orientations": (
             ("either way round" in notes and "re-close" in notes) if one_enzyme else True

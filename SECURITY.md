@@ -171,7 +171,7 @@ by tests that fail when they do:
   the desktop app, so the offline claim is checked by failing the network rather than by trusting
   the policy.
 
-As of 2026-11-23: 426 tests in `ori-core`, 30 in `ori-app`, and 55 end-to-end browser scripts
+As of 2026-11-23: 432 tests in `ori-core`, 30 in `ori-app`, and 55 end-to-end browser scripts
 driving the real application.
 
 ## What Ori does not claim

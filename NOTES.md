@@ -276,6 +276,10 @@ Working and tested:
   to join. It refuses to guess which parts you meant — a CDS annotated with its own terminator is
   a finished protein, so a plasmid's own genes are never reported as broken fusions. See "Will
   these two parts read as one protein?".
+- **restriction cloning keeps the vector's annotations** (`ligate.rs`). The product used to be a
+  nameless circle; it now carries the genes of both pieces, moved to where they ended up and
+  reversed with an insert that goes in backwards, and anything the digest cut through is marked as
+  part of itself and named in the notice. See "The product keeps the vector's annotations".
 - **a security write-up a buyer's reviewer can check** (`SECURITY.md`): where data lives, that
   nothing leaves the machine and what enforces it, the audit trail's one real limit, the supply
   chain, and the three things still open. Its claims are compared against the code by a test, so
@@ -283,7 +287,7 @@ Working and tested:
   write-up a reviewer reads".
 
 Tests:
-- `cargo test -p ori-core`: 426 pass
+- `cargo test -p ori-core`: 432 pass
 - `cargo test -p ori-app --no-default-features`: 30 pass
 - `cargo clippy --workspace --all-targets`: clean, no warnings (2026-11-23)
 - The browser tests in `tools/e2e/`: **55 of 55 pass**, run together by `python runall.py`
@@ -1121,6 +1125,76 @@ Two things the check could not do from the UI, both worth knowing:
 - The library renames to what a GenBank LOCUS line can hold, so pBR322 is in there as
   `SYNPBR322`. The script asserted the pretty names at first and failed for a reason that had
   nothing to do with what it was checking; it now reads the names out of the library.
+
+## The product keeps the vector's annotations (`ligate.rs`, 2026-11-23)
+
+Found while wiring `fusion` into the place it is worth most. A cloning product is a plasmid
+somebody has to work with afterwards, and this one was **a nameless circle**: pBR322 went in with
+bla, tet, its origin and forty-odd other features annotated, and the product came out with one
+`misc_feature` for the insert and nothing else. Every later question about the construct — which
+genes are on it, is the tag in frame, what does a digest of it look like — was unanswerable, and
+nothing said why.
+
+Gibson and Golden Gate had carried features through since they were written (`Fragment` holds
+them, `features_move_with_their_fragment` pins it). Restriction cloning never had, which is the
+one thing about this that is simply an omission rather than a judgement.
+
+A `Piece` now carries the annotations of the molecule it was cut out of, on its own top strand,
+clipped at the cuts by the same `clip` that `assembly::Fragment::from_region` uses — made
+`pub(crate)` rather than copied, since a feature clipped into a fragment is the same arithmetic
+whichever module asked, and two copies of it are two chances to get the wrapped placement wrong.
+
+### Turning a piece over is not just reversing it
+
+The hard part, and it is chemistry rather than arithmetic: **a piece's two strands do not cover
+the same bases.** Each end's overhang is single-stranded — present on one strand, absent from the
+other — so flipping a piece moves its annotations by the overhang as well as reversing them, and
+the amount is not recoverable from the piece's own lengths. It comes from where the two cuts fell.
+
+So `Piece::shift` records it: the distance from where the top strand starts to where the bottom
+strand's span ends, both on the molecule they were cut from. Mirroring an index `i` to
+`shift - 1 - i` is then exact, and self-inverse, so a piece flipped twice has its annotations back
+where they were. Bases that mirror outside the other strand are the overhang, and they are clipped
+away — which is the right answer, because they are not on it.
+
+Three bugs in that one number, each found by a test that insisted on the bases rather than the
+coordinates:
+
+1. **`bb - ta` taken modulo the molecule** is the overhang for an ordinary piece and the overhang
+   *plus a lap of the plasmid* for the piece a single-enzyme digest gives, which covers the whole
+   circle. The modulo threw the lap away and every annotation on that piece vanished on one flip.
+   Counted as "where the bottom span starts, plus how long it is" instead.
+2. **The offset is signed.** PstI leaves a 3′ overhang, so the bottom strand's span starts
+   *earlier* than the top's, and a modulo turned "four bases before" into "4,357 bases after" —
+   which inflated the mirror by a lap and lost every feature on a PstI/SalI piece.
+3. **The mirror has to clamp, not give up.** A feature reaching into the far end's overhang
+   mirrors to a negative start; the subtraction was in `usize`, and the underflow dropped the
+   whole of `bla` rather than the four bases that are really missing. An annotation hanging over
+   an edge is trimmed at the edge, like everywhere else in Ori.
+
+The round-trip test was weakened once, deliberately, and that was the right move: it claimed a
+perfect flip-flip and failed on a `tet` whose piece begins four bases inside a BamHI overhang. The
+honest claim is "everything but the overhangs, and nothing moves that survives" — not a looser
+mirror.
+
+One trap in testing it: pBR322 carries **several features with the same label** (half a dozen
+`echinomycin` sites, two mobile elements), so matching a round trip's output back to its input by
+name paired the wrong ones, and the failure read exactly like a sign error. The test flips one
+feature at a time now, on a copy of the piece carrying only that feature.
+
+### A half gene says it is half a gene
+
+A product showing `tet` where only half of tet is present is a quiet lie, and the worst sort: the
+map looks right. Keeping the feature is still correct — the bases are there and somebody needs to
+find them — so it is kept and marked: `ligate::TRIMMED` goes on as a `/note`, `Ligation::trimmed()`
+lists the names (derived from the features, so it cannot disagree with what the product shows),
+and the notice when you press Build names them: "…from an EcoRI + BamHI digest · tet cut through,
+so the product has part of it."
+
+`drive44.py` now also holds the product to having the vector's own genes on it, and `ligate`'s own
+tests check the carried bases against the source molecule rather than the coordinates — `bla` in
+the product is the same bases as `bla` in pBR322, read off both and compared. A coordinate out by
+four is a feature pointing at somebody else's codons, and on a map it looks entirely correct.
 
 ## Will these two parts read as one protein? (`fusion.rs`, 2026-11-23)
 

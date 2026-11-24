@@ -137,7 +137,12 @@ impl Fragment {
 
 /// Intersect a feature at offset `rel` of length `len` with `[0, flen)`,
 /// trying both the direct placement and the one wrapped back by `n`.
-fn clip(rel: i64, len: usize, flen: usize, n: usize) -> Option<(usize, usize)> {
+///
+/// Shared with [`crate::ligate`], which carries annotations onto the pieces a
+/// digest gives: a feature clipped into a fragment is the same arithmetic
+/// whichever module asked, and two copies of it would be two chances to get
+/// the wrapped placement wrong.
+pub(crate) fn clip(rel: i64, len: usize, flen: usize, n: usize) -> Option<(usize, usize)> {
     [rel, rel - n as i64]
         .into_iter()
         .map(|s| (s.max(0), (s + len as i64).min(flen as i64)))

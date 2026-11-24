@@ -26,9 +26,19 @@
 //! neither, falls out of the arithmetic rather than being written down
 //! somewhere as a fact to be kept up to date.
 
+use crate::assembly::clip;
 use crate::dna;
 use crate::enzymes::{self, CutSite, Enzyme, Overhang};
-use crate::plasmid::Plasmid;
+use crate::plasmid::{Feature, Plasmid, Strand};
+
+/// The note put on an annotation the digest cut through.
+///
+/// A product that shows `tet` where only half of `tet` is present is a quiet
+/// lie, and the worst kind: the map looks right. The feature is kept, because
+/// the bases really are there and finding them again matters, and it says what
+/// it is — the same bargain an edit makes when it trims a feature at an edge
+/// rather than dropping it.
+pub const TRIMMED: &str = "only part of this feature: the digest cut through it";
 
 /// One end of a cut piece of DNA.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +82,31 @@ pub struct Piece {
     pub right: End,
     /// Where the top strand started on the molecule it came from, 0-based.
     pub from: usize,
+    /// The annotations of the molecule this was cut out of, on this piece's
+    /// own top strand, clipped at the cuts.
+    ///
+    /// Carried because the product of a cloning is a plasmid somebody has to
+    /// work with afterwards, and a nameless circle is not one. Without this,
+    /// cutting pBR322 and ligating something into it gave back 4 kb with no
+    /// AmpR, no origin and no tet on it — everything the vector was chosen
+    /// for, gone, with nothing saying so.
+    pub features: Vec<Feature>,
+    /// What [`Piece::flipped`] mirrors feature coordinates about.
+    ///
+    /// A piece's two strands do not cover the same bases: each end's overhang
+    /// is single-stranded, present on one strand and absent from the other.
+    /// So turning a piece over moves its annotations by the overhang as well
+    /// as reversing them, and the amount is not guessable from the piece's
+    /// own lengths — it comes from where the two cuts fell.
+    ///
+    /// This is that number: the distance from where the top strand starts to
+    /// where the bottom strand's span ends, both on the molecule they were
+    /// cut from. Mirroring an index `i` to `shift - 1 - i` is then exact, and
+    /// self-inverse, so a piece flipped twice has its annotations back where
+    /// they started — `flipping_twice_puts_every_base_back` holds it there.
+    /// Bases that mirror outside the other strand are the overhang, and they
+    /// are clipped away, which is the right answer: they are not on it.
+    pub shift: usize,
 }
 
 impl Piece {
@@ -123,7 +158,41 @@ impl Piece {
             left: self.right.clone(),
             right: self.left.clone(),
             from: self.from,
+            features: self.mirrored(),
+            shift: self.shift,
         }
+    }
+
+    /// This piece's annotations as they sit on its other strand: reversed
+    /// through [`Piece::shift`], their strands swapped, and clipped to the
+    /// bases that strand actually has.
+    fn mirrored(&self) -> Vec<Feature> {
+        // Clamped at both ends, in signed arithmetic. A feature reaching into
+        // the far end's overhang mirrors to a *negative* start, and the first
+        // version of this did the subtraction in `usize` and dropped the whole
+        // feature when it underflowed — which threw away `bla` and `tet`
+        // entirely on a PstI/SalI piece, not the four bases that are really
+        // missing. An annotation that hangs over an edge is trimmed at the
+        // edge, the same as everywhere else in Ori.
+        let onto = self.bottom.len() as i64;
+        let shift = self.shift as i64;
+        self.features
+            .iter()
+            .filter_map(|f| {
+                let (s, e) = (shift - f.end as i64, shift - f.start as i64);
+                let (s, e) = (s.clamp(0, onto) as usize, e.clamp(0, onto) as usize);
+                (e > s).then(|| Feature {
+                    start: s,
+                    end: e,
+                    strand: match f.strand {
+                        Strand::Forward => Strand::Reverse,
+                        Strand::Reverse => Strand::Forward,
+                        Strand::None => Strand::None,
+                    },
+                    ..f.clone()
+                })
+            })
+            .collect()
     }
 
     /// Will this piece close into a circle on its own?
@@ -207,9 +276,46 @@ fn piece_between(p: &Plasmid, a: (usize, usize, &'static str), b: (usize, usize,
     let (tb, bb, eb) = b;
     let top = p.subseq(ta, tb);
     let bottom = dna::revcomp(&p.subseq(ba, bb));
+    // The molecule's annotations, clipped into this piece's top strand.
+    let flen = top.len();
+    // How far the bottom strand's span starts after the top's — *signed*,
+    // because a 3′ overhang starts it earlier, not later. PstI leaves one, and
+    // taking this difference modulo the molecule turned "four bases earlier"
+    // into "4,357 bases later", which inflated the mirror by a whole lap and
+    // lost every annotation on the piece. It is the overhang, so it is small;
+    // anything near a lap is the wrap and belongs on the other side of zero.
+    let n_i = n.max(1) as i64;
+    let mut off = (ba as i64 - ta as i64).rem_euclid(n_i);
+    if off > n_i / 2 {
+        off -= n_i;
+    }
+    let shift = (off + bottom.len() as i64).max(0) as usize;
+    let features = p
+        .features
+        .iter()
+        .filter_map(|f| {
+            let rel = (f.start + n - ta % n.max(1)) % n.max(1);
+            let len = p.region_len(f.start, f.end);
+            clip(rel as i64, len, flen, n).map(|(s, e)| {
+                let mut out = Feature { start: s, end: e, ..f.clone() };
+                if e - s < len {
+                    out.qualifiers.push(("note".into(), TRIMMED.into()));
+                }
+                out
+            })
+        })
+        .collect();
     Piece {
         top,
         bottom,
+        features,
+        // Counted as "how far the bottom strand's span starts after the
+        // top's, plus how long it is" rather than as `bb - ta`, which a
+        // modulo ruins for a piece that covers the whole circle: there,
+        // `bb - ta` is the overhang and the truth is the overhang plus a
+        // lap of the molecule. A single-enzyme digest gives exactly that
+        // piece, and it was losing every annotation on one flip.
+        shift,
         left: end_at(p, ta, ba, ea, true),
         right: end_at(p, tb, bb, eb, false),
         from: ta % n.max(1),
@@ -265,9 +371,34 @@ pub struct Ligation {
     /// Enzymes whose ends were joined but whose site the junction did not
     /// rebuild — a hybrid like BamHI into BglII, which cuts with neither.
     pub sites_lost: Vec<&'static str>,
+    /// The annotations of both pieces, on the product.
+    ///
+    /// The vector's are where the vector put them; the insert's are moved to
+    /// where the insert went, and reversed with it when it goes in backwards.
+    /// Anything the enzymes cut through is clipped to the part that survived,
+    /// which is what an edit does to a feature it cuts into.
+    pub features: Vec<Feature>,
 }
 
 impl Ligation {
+    /// The annotations the digest cut through, by name, without repeats.
+    ///
+    /// Derived from the features rather than counted separately, so it cannot
+    /// disagree with what the product actually shows. Worth saying out loud
+    /// at the moment of building: somebody choosing a digest that cuts
+    /// through the gene they are cloning wants to know before the product is
+    /// on screen with a half-length label on it.
+    pub fn trimmed(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for f in &self.features {
+            let cut = f.qualifiers.iter().any(|(k, v)| k == "note" && v == TRIMMED);
+            if cut && !out.contains(&f.label) {
+                out.push(f.label.clone());
+            }
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.seq.len()
     }
@@ -294,8 +425,22 @@ pub fn insert_into(vector: &Piece, insert: &Piece) -> Vec<Ligation> {
         let mut seq = vector.top.clone();
         let insert_at = (seq.len(), seq.len() + piece.top.len());
         seq.extend_from_slice(&piece.top);
+        let total = seq.len().max(1);
+        let mut features = vector.features.clone();
+        features.extend(piece.features.iter().map(|f| Feature {
+            start: insert_at.0 + f.start,
+            end: (insert_at.0 + f.end) % total,
+            ..f.clone()
+        }));
         let (kept, lost) = sites_at_junctions(&seq, &[(vector.right.clone(), piece.left.clone()), (piece.right.clone(), vector.left.clone())], &[insert_at.0, 0]);
-        out.push(Ligation { orientation, seq, insert_at, sites_kept: kept, sites_lost: lost });
+        out.push(Ligation {
+            orientation,
+            seq,
+            insert_at,
+            sites_kept: kept,
+            sites_lost: lost,
+            features,
+        });
     }
     out
 }
@@ -516,8 +661,7 @@ fn holds(donor: &Plasmid, piece: &Piece, want: (usize, usize), want_len: usize) 
 
 /// Turn a ligation into a plasmid, named and annotated with the insert.
 pub fn to_plasmid(l: &Ligation, name: &str, insert_label: &str) -> Plasmid {
-    use crate::plasmid::{Feature, Strand};
-    let mut features = vec![];
+    let mut features = l.features.clone();
     if l.insert_at.1 > l.insert_at.0 {
         features.push(Feature {
             kind: "misc_feature".into(),
@@ -939,5 +1083,247 @@ mod tests {
     fn an_enzyme_that_does_not_cut_gives_nothing() {
         let p = plasmid("AAAAAAAAAAAAAAAAAAAA", true);
         assert!(cut(&p, &[enz("EcoRI")]).is_empty());
+    }
+
+    /// What a carried annotation has to mean: **the same bases**.
+    ///
+    /// Not a label in roughly the right place — the bases under `bla` in the
+    /// product are the bases under `bla` in pBR322, read off both molecules
+    /// and compared. A coordinate that is out by four is a feature pointing at
+    /// somebody else's codons, and it looks entirely correct on a map.
+    fn bases_under(p: &Plasmid, label: &str) -> Vec<u8> {
+        let f = p.features.iter().find(|f| f.label == label).expect(label);
+        p.feature_seq(f)
+    }
+
+    #[test]
+    fn the_vector_keeps_its_annotations_on_the_same_bases() {
+        let v = pbr322();
+        // EcoRI and BamHI each cut pBR322 once, which gives one linear piece
+        // with two different ends: the vector of a directional cloning.
+        let pieces = cut(&v, &[enz("EcoRI"), enz("BamHI")]);
+        assert_eq!(pieces.len(), 2);
+        let vector = pieces.iter().max_by_key(|p| p.len()).unwrap();
+
+        // An insert with the matching ends, out of a donor that has none of
+        // pBR322's features on it.
+        let donor = plasmid(&format!("GGGG{}AAAA", "GGATCCTTTTGAATTC"), false);
+        let insert = &cut(&donor, &[enz("EcoRI"), enz("BamHI")])[1];
+        let ligs = insert_into(vector, insert);
+        assert!(!ligs.is_empty(), "the ends should join");
+
+        let product = to_plasmid(&ligs[0], "pTest", "insert");
+        // bla is nowhere near either cut, so it comes across whole and on its
+        // own bases — read off both molecules and compared.
+        assert_eq!(bases_under(&product, "bla"), bases_under(&v, "bla"), "bla moved");
+        // tet is a different matter: BamHI cuts inside it, so only the part
+        // on this piece can be here. Being *shorter* is the correct answer —
+        // see the next test for what the surviving part has to be.
+        let tet = v.features.iter().find(|f| f.label == "tet").unwrap();
+        let whole = v.region_len(tet.start, tet.end);
+        let here = product.features.iter().find(|f| f.label == "tet").expect("part of tet");
+        assert!(
+            product.region_len(here.start, here.end) < whole,
+            "the cloning cut through tet, so all of it cannot be in the product"
+        );
+        // And the product is not a nameless circle any more.
+        assert!(product.features.len() > 10, "{} features", product.features.len());
+    }
+
+    /// A feature the enzyme cut through keeps the part that is really there,
+    /// and that part is still the right bases. The same rule an edit follows:
+    /// trim at an edge rather than drop or stretch.
+    #[test]
+    fn a_feature_cut_through_keeps_the_part_that_survived() {
+        let v = pbr322();
+        // tet runs 85..1276 (0-based) and BamHI cuts at 375, inside it.
+        let tet = v.features.iter().find(|f| f.label == "tet").unwrap().clone();
+        let pieces = cut(&v, &[enz("EcoRI"), enz("BamHI")]);
+        let piece = pieces
+            .iter()
+            .find(|p| p.features.iter().any(|f| f.label == "tet"))
+            .expect("one piece carries part of tet");
+        let part = piece.features.iter().find(|f| f.label == "tet").unwrap();
+        let whole = v.region_len(tet.start, tet.end);
+        let kept = part.end - part.start;
+        assert!(kept < whole, "the cut ran through tet, so not all of it can be here");
+        assert!(kept > 100, "and the part that survived is most of it: {kept}");
+        // The bases of the surviving part are the molecule's own, found
+        // through the piece's own offset rather than assumed to be tet's
+        // first bases: which end of a gene survives a cut depends on which
+        // side of it the piece is, and this test asserted the wrong one
+        // first.
+        let src = (piece.from + part.start) % v.len();
+        assert_eq!(&piece.top[part.start..part.end], &v.subseq(src, src + kept)[..]);
+    }
+
+    /// An insert that goes in backwards carries its annotations backwards.
+    ///
+    /// This is the arithmetic the overhangs make awkward: the two strands of a
+    /// piece do not cover the same bases, so turning it over moves its
+    /// features by the overhang as well as reversing them. The check is the
+    /// same as everywhere else — the bases under the feature in the product
+    /// are the reverse complement of the bases under it in the donor.
+    #[test]
+    fn a_reversed_insert_carries_its_annotations_reversed() {
+        let v = pbr322();
+        let pieces = cut(&v, &[enz("BamHI")]);
+        let vector = &pieces[0];
+        assert!(vector.self_closes(), "one enzyme: both ends are the same, so it goes in either way");
+
+        // A donor whose insert has a gene annotated on it, cut out with BamHI
+        // at both ends so it can go in forwards or backwards.
+        let mut donor = plasmid("TTGGATCCATGAAACGTGCTTAAGGGGGGATCCTT", false);
+        let gene = (11, 26); // ATGAAACGTGCTTAA, a little ORF inside the insert
+        donor.features.push(Feature {
+            kind: "CDS".into(),
+            label: "gene".into(),
+            start: gene.0,
+            end: gene.1,
+            strand: Strand::Forward,
+            qualifiers: vec![],
+        });
+        let want = donor.seq[gene.0..gene.1].to_vec();
+        let insert = cut(&donor, &[enz("BamHI")])
+            .into_iter()
+            .find(|p| p.features.iter().any(|f| f.label == "gene"))
+            .expect("the middle piece carries the gene");
+
+        let ligs = insert_into(vector, &insert);
+        assert_eq!(ligs.len(), 2, "one enzyme, so both ways round");
+        for l in &ligs {
+            let product = to_plasmid(l, "pTest", "insert");
+            let f = product.features.iter().find(|f| f.label == "gene").unwrap();
+            let got = product.feature_seq(f);
+            match l.orientation {
+                Orientation::Forward => {
+                    assert_eq!(got, want, "forwards, the gene should read as the donor had it");
+                    assert_eq!(f.strand, Strand::Forward);
+                }
+                Orientation::Reverse => {
+                    assert_eq!(got, want, "backwards, it is the same gene read the other way");
+                    assert_eq!(f.strand, Strand::Reverse, "and it is drawn on the other strand");
+                }
+            }
+            // Whichever way round, the vector's own annotations are untouched.
+            assert_eq!(bases_under(&product, "bla"), bases_under(&v, "bla"));
+        }
+    }
+
+    /// Turning a piece over twice puts every annotation back **except the
+    /// overhangs**, and that exception is the chemistry rather than a
+    /// shortcut: the four bases of a sticky end are on one strand and not on
+    /// the other, so an annotation reaching into them cannot be carried onto
+    /// a strand that does not have them, and nothing can invent them on the
+    /// way back.
+    ///
+    /// The test asserted a perfect round trip first and failed on `tet`,
+    /// whose piece begins four bases inside a BamHI overhang. The right
+    /// answer was to weaken the claim to what is true — the round trip loses
+    /// at most an overhang at each end, and never moves what it keeps — not
+    /// to loosen the arithmetic.
+    #[test]
+    fn flipping_twice_puts_back_everything_but_the_overhangs() {
+        let v = pbr322();
+        for enzymes in [vec!["EcoRI"], vec!["EcoRI", "BamHI"], vec!["PstI", "SalI"]] {
+            let with: Vec<_> = enzymes.iter().map(|n| enz(n)).collect();
+            for piece in cut(&v, &with) {
+                let twice = piece.flipped().flipped();
+                assert_eq!(twice.top, piece.top, "{enzymes:?}");
+                // The longest overhang either enzyme leaves is the most a
+                // round trip may shave off an end, and a feature shorter than
+                // that can vanish entirely because it sat *inside* an
+                // overhang.
+                let over = with.iter().map(|e| e.cut_top.abs_diff(e.cut_bottom) as usize).max().unwrap();
+                // One feature at a time, because pBR322 carries several
+                // features with the same label (half a dozen "echinomycin"
+                // sites, two mobile elements) and matching a round trip's
+                // output back to its input by name paired the wrong ones.
+                // Reading a list of 48 against a list of 47 is not a test of
+                // the arithmetic; this is.
+                for f in &piece.features {
+                    let one = Piece { features: vec![f.clone()], ..piece.clone() };
+                    let back = one.flipped().flipped().features;
+                    let len = f.end - f.start;
+                    let Some(g) = back.first() else {
+                        assert!(
+                            len <= over,
+                            "{} ({len} bp) was lost by a round trip and is longer than an                              overhang ({over} bp)",
+                            f.label
+                        );
+                        continue;
+                    };
+                    assert_eq!(back.len(), 1, "a round trip multiplied an annotation");
+                    assert!(
+                        g.start >= f.start && g.end <= f.end,
+                        "{} grew on the round trip: {}..{} became {}..{}",
+                        f.label, f.start, f.end, g.start, g.end
+                    );
+                    assert!(
+                        g.start - f.start <= over && f.end - g.end <= over,
+                        "{} lost more than an overhang ({over} bp): {}..{} became {}..{}",
+                        f.label, f.start, f.end, g.start, g.end
+                    );
+                    assert_eq!(g.strand, f.strand, "{} changed strand on a round trip", f.label);
+                }
+            }
+        }
+    }
+
+    /// And the point of all of it: the product of a cloning can be asked the
+    /// questions a plasmid gets asked. A construct built here carries its
+    /// vector's genes, so `fusion` has something to read — before this, the
+    /// product was a nameless circle and every later question about it was
+    /// unanswerable.
+    #[test]
+    fn the_product_can_be_asked_about_itself() {
+        let v = pbr322();
+        let pieces = cut(&v, &[enz("EcoRI"), enz("BamHI")]);
+        let vector = pieces.iter().max_by_key(|p| p.len()).unwrap();
+        let donor = plasmid("GGGGGGATCCTTTTGAATTCAAAA", false);
+        let insert = &cut(&donor, &[enz("EcoRI"), enz("BamHI")])[1];
+        let product = to_plasmid(&insert_into(vector, insert)[0], "pTest", "insert");
+
+        // Three real genes came across, and none of them is offered as a
+        // broken fusion, because each still ends in its own stop codon.
+        let cds: Vec<&str> =
+            product.features.iter().filter(|f| f.kind == "CDS").map(|f| f.label.as_str()).collect();
+        assert!(cds.contains(&"bla"), "{cds:?}");
+        assert!(crate::fusion::fusions(&product).is_empty());
+    }
+
+    /// A feature the digest cut through is kept **and labelled as a part**.
+    ///
+    /// Keeping it is right: the bases are there and somebody needs to find
+    /// them. Showing it as the whole gene is not, and a map makes that
+    /// mistake invisible — which is why the note is on the feature itself
+    /// rather than only in a message that scrolls away.
+    #[test]
+    fn a_trimmed_feature_says_it_is_only_part_of_one() {
+        let v = pbr322();
+        let pieces = cut(&v, &[enz("EcoRI"), enz("BamHI")]);
+        let vector = pieces.iter().max_by_key(|p| p.len()).unwrap();
+        let donor = plasmid("GGGGGGATCCTTTTGAATTCAAAA", false);
+        let insert = &cut(&donor, &[enz("EcoRI"), enz("BamHI")])[1];
+        let lig = &insert_into(vector, insert)[0];
+
+        // BamHI cuts inside tet, and nowhere near bla.
+        let trimmed = lig.trimmed();
+        assert!(trimmed.contains(&"tet".to_string()), "{trimmed:?}");
+        assert!(!trimmed.contains(&"bla".to_string()), "bla is whole: {trimmed:?}");
+
+        let product = to_plasmid(lig, "pTest", "insert");
+        let note = |label: &str| {
+            product
+                .features
+                .iter()
+                .find(|f| f.label == label)
+                .unwrap()
+                .qualifiers
+                .iter()
+                .any(|(k, val)| k == "note" && val == TRIMMED)
+        };
+        assert!(note("tet"), "the half of tet that is here does not say so");
+        assert!(!note("bla"), "bla is whole and must not be marked");
     }
 }

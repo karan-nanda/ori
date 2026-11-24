@@ -1136,7 +1136,19 @@ fn RestrictionPlans(donor: Rc<Plasmid>, pick: String) -> Element {
                                             onclick: move |_| {
                                                 let p = ligate::to_plasmid(&made, &product_name, &insert_label);
                                                 let n = p.len();
-                                                let msg = format!("{} · {n} bp · from a {names} digest", p.name);
+                                                // The vector's genes come across with it, and
+                                                // the ones this digest cut through are in the
+                                                // product as parts of themselves. Said here
+                                                // because the map cannot show it: a feature
+                                                // called `tet` that is half of tet looks
+                                                // exactly like tet.
+                                                let cut_through = made.trimmed();
+                                                let also = if cut_through.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!(" · {} cut through, so the product has part of it", cut_through.join(" and "))
+                                                };
+                                                let msg = format!("{} · {n} bp · from a {names} digest{also}", p.name);
                                                 ori.replace_then(&p.name.clone(), move |ori| {
                                                     ori.open(p, true, Some(msg));
                                                 });
