@@ -136,8 +136,13 @@ async def main():
         # as a *linear* molecule, and asking for 1..len there is the region
         # that wraps right round, which is empty rather than everything.
         length = len(motif) * 2 + len(filler)
-        await pg.locator('.form-row input[type="number"]').nth(0).fill("1")
-        await pg.locator('.form-row input[type="number"]').nth(1).fill(str(length - 1))
+        # Scoped to the tool panel. The details pane grew number boxes of
+        # its own (the ordering check's limits), and a page-wide
+        # `.form-row input[type=number]` then counted those too — the same
+        # trap drive53 hit with `.verdict`.
+        region = pg.locator('.panel .form-row input[type="number"]')
+        await region.nth(0).fill("1")
+        await region.nth(1).fill(str(length - 1))
         await pg.wait_for_timeout(900)
         res["designed_pair"] = await pg.evaluate(
             """() => [...document.querySelectorAll('.primer-card code')]
@@ -155,8 +160,9 @@ async def main():
         await pg.wait_for_selector(".seq-row .strand", timeout=60000)
         await pg.get_by_role("button", name="Primers", exact=True).click()
         await pg.wait_for_selector(".panel input.mono.wide", timeout=20000)
-        await pg.locator('.form-row input[type="number"]').nth(0).fill("1")
-        await pg.locator('.form-row input[type="number"]').nth(1).fill("800")
+        region = pg.locator('.panel .form-row input[type="number"]')
+        await region.nth(0).fill("1")
+        await region.nth(1).fill("800")
         await pg.wait_for_timeout(900)
         res["ordinary_pair_designed"] = await pg.locator(".primer-card code").count()
         res["ordinary_pair_note"] = await pg.locator("ul.pair-note").count()

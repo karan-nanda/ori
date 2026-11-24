@@ -510,18 +510,18 @@ button.link:hover { background: none; color: var(--accent-hover); }
 /* The answer is the first thing read and is never hedged, so it gets the
    weight. The evidence under it is ordinary tables: a verdict a reviewer
    cannot check is an opinion. */
-.verdict { padding: 10px 12px; border-radius: 6px; margin: 10px 0 14px;
+.verdict, .order-verdict { padding: 10px 12px; border-radius: 6px; margin: 10px 0 14px;
   border-left: 4px solid var(--border); background: var(--card); }
-.verdict strong { display: block; font-size: 15px; letter-spacing: .01em; }
+.verdict strong, .order-verdict strong { display: block; font-size: 15px; letter-spacing: .01em; }
 /* Three answers, three colours, and amber for the one that is neither good
    nor bad: not fully read is a caution, not a failure. (--unique is the red
    used for single cutters, not a positive colour.) */
-.verdict.ok { border-left-color: var(--accent); }
-.verdict.ok strong { color: var(--accent); }
-.verdict.bad { border-left-color: var(--warn); }
-.verdict.bad strong { color: var(--warn); }
-.verdict.unsure { border-left-color: var(--amber); }
-.verdict.unsure strong { color: var(--amber); }
+.verdict.ok, .order-verdict.ok { border-left-color: var(--accent); }
+.verdict.ok strong, .order-verdict.ok strong { color: var(--accent); }
+.verdict.bad, .order-verdict.bad { border-left-color: var(--warn); }
+.verdict.bad strong, .order-verdict.bad strong { color: var(--warn); }
+.verdict.unsure, .order-verdict.unsure { border-left-color: var(--amber); }
+.verdict.unsure strong, .order-verdict.unsure strong { color: var(--amber); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .record-save { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 4px; }
 .record-save button { align-self: flex-start; }
@@ -724,3 +724,15 @@ tr.active td.tick { color: var(--accent); }
 .order-limits summary { cursor: pointer; }
 .order-limits .form-row { margin-top: 6px; }
 .order-limits input.small { width: 56px; }
+
+/* The ordering card is not a `.verdict`, deliberately, though it looks like
+   one. `.verdict` means *the* answer to the question somebody just asked, and
+   twelve browser checks read `.verdict` across the page on that
+   understanding: an always-on second one broke every single one of them, and
+   would compete with every real answer for a reader's eye too. So it borrows
+   the look above and keeps its own class. */
+
+/* Folded so that opening it, rather than loading a molecule, is what makes
+   the pane taller. See the comment in details.rs. */
+.order-fold summary { cursor: pointer; margin: 10px 0 2px; }
+.order-fold .order-verdict { margin-top: 8px; }

@@ -1228,6 +1228,59 @@ the whole page for a generic class is a check that will be broken by the next ca
 — and so is the reason it was caught at all: the suite is run end to end, not script by script.
 
 
+**And with nothing selected it checks the whole molecule**, in the "This molecule" card, folded
+away. Two reasons for it being there at all, one of them a gap this found: a whole construct is a
+thing people order — plasmid synthesis is a service now — and **there is no way to select a whole
+molecule.** Ctrl+A does nothing, which `drive56.py` discovered while trying to use it to get a big
+selection. Rather than invent a select-all, the check sits where whole-molecule facts already
+live, beside the GC extremes.
+
+That is also the most convincing thing in the panel, because it is the real-data case: open
+pBR322, open the fold, and the one line is *"3221 to 3283 is 21% GC over 63 bases — too poor for
+standard synthesis"*. Click it and the details pane reports A 27, C 6, G 7, T 23 — thirteen GC in
+sixty-three bases, which is the origin's unwinding element and the number the line claimed, read
+back out of the UI rather than out of the module.
+
+### The fold is not a matter of taste: an always-on card cancelled a click
+
+It was not folded at first, and that broke `drive14.py` in a way worth writing down, because the
+fragility it exposed is Ori's own rather than this card's.
+
+The card added some 275 px to the **"nothing is selected"** state of the details pane and nothing
+at all to the selection state. So clicking a base swapped a tall card for a short one, the page
+shrank under the pointer between `mousedown` and `mouseup`, and the `mouseup` landed on the
+backdrop whose job is to clear selections. The base selected itself and then unselected itself,
+and the check failed looking for an Edit button that never appeared. Nothing in the sequence view
+had changed.
+
+Two things were ruled out before that was understood, both by probing rather than by reasoning:
+the click really did land on the right `.dna` element (`elementFromPoint` said so), and scroll
+depth was not the cause — pBR322 scrolls *further* (375 px against 343) and clicks fine. What was
+left was the height difference between the two states of one pane.
+
+**A layout shift between those two states can cancel a click.** That is worth knowing on its own.
+The fix here is simply not to provoke it: opening the fold, rather than loading a molecule, is
+what makes the pane taller.
+
+### Three page-wide selectors, one lesson
+
+Adding one card to a shared pane broke fourteen browser checks, each in the same shape — a
+selector that reaches across the whole page and now finds something new:
+
+- **`.verdict`** — twelve scripts. That class means *the* answer to the question somebody just
+  asked, and they all read it on that understanding. The ordering card borrows the look (the CSS
+  rules name both) and keeps its own `order-verdict`, which is also right for a reader: a
+  permanent verdict competes with every real one for the eye.
+- **`.form-row input[type="number"]`** — `drive52.py`, filling a primer region's start and end,
+  started counting the ordering limits' boxes. Scoped to `.panel`.
+- **`.order-fold summary`** — mine, written the same afternoon as the warning about this, matching
+  the nested "Limits" summary as well. `> summary`.
+
+And one browser detail: inside a closed `<details>`, this card still reports an `offsetParent` and
+a 42 px `getClientRects()` entry. "Is it in the DOM" and "is it shown" are different questions and
+only `checkVisibility()` answers the second — which is what `drive56.py` asserts the fold with.
+
+
 ## The product keeps the vector's annotations (`ligate.rs`, 2026-11-23)
 
 Found while wiring `fusion` into the place it is worth most. A cloning product is a plasmid

@@ -370,6 +370,27 @@ fn MoleculeStats() -> Element {
     rsx! {
         h3 { "This molecule" }
         CompositionBlock { seq: p.seq.to_vec() }
+        // The ordering check belongs here as well as under a selection. A
+        // whole construct is a thing people order — plasmid synthesis is a
+        // service now — and there is no way to *select* a whole molecule:
+        // Ctrl+A does nothing, which `drive56.py` found while trying to. The
+        // card for "nothing is selected" is where whole-molecule facts live,
+        // so this is one of them.
+        // Folded, and that is not a matter of taste. Always-on, this card
+        // added some 275px to the "nothing is selected" pane and nothing to
+        // the selection pane — so clicking a base swapped a tall card for a
+        // short one, the page shrank under the pointer between mousedown and
+        // mouseup, and the mouseup landed on the backdrop that clears
+        // selections. The base selected, then unselected itself, and
+        // `drive14.py` failed looking for an Edit button that never appeared.
+        //
+        // (The fragility is Ori's, not this card's: a big enough layout shift
+        // between the two states of this pane can cancel a click. Worth
+        // knowing. The card's job is not to provoke it.)
+        details { class: "order-fold",
+            summary { class: "muted small-text", "Will a vendor make this?" }
+            OrderBlock { seq: p.seq.to_vec(), start: 0 }
+        }
         if let Some((lo, hi)) = extremes {
             p { class: "muted small-text",
                 "Over {window} bp windows, the "
@@ -868,7 +889,13 @@ fn OrderBlock(seq: Vec<u8>, start: usize) -> Element {
 
     rsx! {
         h3 { "Ordering this" }
-        div { class: "verdict {class} order-verdict", strong { "{out.verdict()}" } }
+        // Not a `.verdict`, although it is dressed as one: that class means
+        // *the* answer to a question somebody asked, and this card is always
+        // on. Adding a second one broke twelve browser checks that read
+        // `.verdict` across the page, which is what the whole app means by
+        // it — and a permanent verdict would compete with every real one for
+        // a reader's attention as surely as it did for theirs.
+        div { class: "order-verdict {class}", strong { "{out.verdict()}" } }
         for (i , t) in out.troubles.iter().enumerate() {
             {
                 let line = t.line();

@@ -6,6 +6,12 @@ check appears under a selection somebody made, that the limits really are a
 control rather than decoration, and that the stretch a line names is the
 stretch clicking it selects.
 
+- **the whole molecule is checked with nothing selected at all**, because a
+  whole construct is a thing people order and there is no way to select one:
+  Ctrl+A does nothing, which this script found while trying to use it. On
+  pBR322 the one answer is the AT-rich unwinding element of its origin, and
+  clicking it selects those 63 bases — which the details pane's own counts
+  then show really are AT-rich;
 - select `tet`, a real 1,191-base gene of the kind somebody orders, and the
   answer is that there is nothing here to hold an order up;
 - the limits are a control, not decoration: tighten the repeat limit and
@@ -41,6 +47,13 @@ async def order(pg):
                colour: !v ? null : v.classList.contains('ok') ? 'ok'
                        : v.classList.contains('bad') ? 'bad' : 'unsure',
                lines: [...document.querySelectorAll('.order-trouble')].map(e => e.textContent.trim()),
+               // A closed <details> keeps its contents in the DOM, so
+               // "is it there" and "is it shown" are different questions and
+               // only the second one is about the fold. `offsetParent` and
+               // `getClientRects()` both answer the first: inside a closed
+               // fold this card still reports a parent and a 42px rect.
+               // `checkVisibility()` is the one that answers the second.
+               shown: !!v && v.checkVisibility(),
              };
            }"""
     )
@@ -91,8 +104,17 @@ async def main():
         await pg.wait_for_selector("path.feature", timeout=60000)
         await pg.wait_for_timeout(800)
 
-        # ---- nothing is selected, so there is nothing to order ----
-        res["before"] = await order(pg)
+        # ---- nothing selected: the whole molecule, once asked ----
+        # Folded, because an always-on card of this size changes the height of
+        # the "nothing selected" pane and a click on a base then loses its
+        # own selection to the layout shift. See details.rs.
+        res["fold_before_opening"] = await order(pg)
+        await pg.locator(".order-fold > summary").click()
+        await pg.wait_for_timeout(500)
+        res["whole"] = await order(pg)
+        await pg.locator(".order-trouble span").first.click()
+        await pg.wait_for_timeout(800)
+        res["origin_counts"] = await counts(pg)
 
         # ---- a real gene, which is what somebody orders ----
         await select_feature(pg, "tet")
@@ -180,8 +202,30 @@ async def main():
     print(json.dumps(res, indent=1)[:3000])
 
     bad = []
-    if res["before"]["present"]:
-        bad.append("an ordering check appeared with nothing selected")
+    if res["fold_before_opening"]["shown"]:
+        bad.append("the whole-molecule check was on screen before anybody asked for it")
+    if not res["whole"]["shown"]:
+        bad.append("opening the fold did not show the check")
+    w = res["whole"]
+    if not w["present"]:
+        bad.append("no ordering check for the whole molecule")
+    if len(w["lines"]) != 1:
+        bad.append(f"pBR322 should have one thing to answer for, not {len(w['lines'])}: {w['lines']}")
+    elif "too poor" not in w["lines"][0]:
+        bad.append(f"the origin's AT-rich element should read as too poor: {w['lines'][0]!r}")
+    if w["colour"] != "unsure":
+        bad.append(f"a reviewable molecule is drawn {w['colour']!r}, not as a caution")
+    # And that line selects the bases it names, which really are AT-rich.
+    c = res["origin_counts"]
+    if not c:
+        bad.append("clicking the line selected nothing the details pane could count")
+    else:
+        total = sum(c.values())
+        gc = c.get("G", 0) + c.get("C", 0)
+        if total != 63:
+            bad.append(f"the line named 63 bases and selected {total}")
+        elif gc / total > 0.3:
+            bad.append(f"the selected stretch is {gc}/{total} GC, so it is not the AT-rich one")
 
     g = res["gene"]
     if not g["present"]:
