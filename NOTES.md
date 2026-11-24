@@ -3187,6 +3187,23 @@ the previous one's timer.
   check where the element was off screen, which is why it looked like a reverse-strand bug in
   Ori for three days. When a check accuses the app, confirm the app is wrong before believing
   it: `codon_at` was right for all 861 positions, which is what pointed at the script.
+- **A layout shift between two states of one pane can cancel a click.** A new card in the details
+  pane added some 275 px to the "nothing is selected" state and nothing to the selection state, so
+  clicking a base swapped a tall card for a short one, the page shrank under the pointer between
+  `mousedown` and `mouseup`, and the `mouseup` landed on the backdrop that clears selections — the
+  base selected and then unselected itself, and `drive14.py` failed waiting for an Edit button. The
+  click itself was innocent (`elementFromPoint` found the right `.dna`) and so was scroll depth
+  (pBR322 scrolls further and works). **Before adding anything that is always on in that pane, ask
+  what it does to the height of the other state.** Full account under "Will a vendor make this as
+  written?".
+- **Scope a selector to its pane.** One new card broke fourteen browser checks through selectors
+  that reach across the whole page: `.verdict` in twelve of them (that class means *the* answer to
+  the question somebody just asked, so the ordering card keeps its own `order-verdict` and only
+  borrows the CSS), `.form-row input[type="number"]` in `drive52.py`, and `.order-fold summary`,
+  which also matched a nested summary (`> summary`).
+- **Inside a closed `<details>`, an element still has an `offsetParent` and a non-zero client
+  rect** — a 42 px one, in the case that found this. "Is it in the DOM" and "is it shown" are
+  different questions and only `checkVisibility()` answers the second.
 - **Traces of one tube must share a name stem.** `colonies.rs` groups uploaded traces by
   everything before the **last underscore or dash** and judges each group as its own colony,
   replacing the single verdict with the plate when there is more than one. A script naming its
