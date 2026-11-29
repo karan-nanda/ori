@@ -461,7 +461,7 @@ dx serve --platform web --port 8080      # http://localhost:8080/?sample=pbr322
 The dx CLI 0.7.10 needs rustc ≥ 1.88 (`rustup update stable`).
 
 Every `dx` command runs with `DX_HOME` on D: (see `D:\RUST BIO\CLAUDE.md`): without it, dx writes
-its usage stats and downloaded tools to `C:\Users\knand\.dx`, which it had been doing until
+its usage stats and downloaded tools to `%USERPROFILE%\.dx`, which it had been doing until
 2026-11-18.
 
 The desktop app is the same code with the `desktop` feature:
