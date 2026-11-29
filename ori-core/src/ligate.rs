@@ -59,7 +59,19 @@ impl End {
     /// `GTAC` and a 5′ `GTAC` are different ends that cannot pair, however
     /// alike they read.
     pub fn joins(&self, other: &End) -> bool {
-        self.kind == other.kind && self.seq == other.seq
+        // Complementary, not equal. Two protruding single strands anneal
+        // when they are reverse complements of each other, and `seq` reads
+        // each one 5'→3' along its own strand.
+        //
+        // For years this compared the two for *equality*, and nothing
+        // noticed, because every overhang left by a palindromic site is its
+        // own reverse complement: GATC, AATT, TGCA, GTAC all satisfy both
+        // rules, and those are the enzymes the examples are written about.
+        // A non-palindromic cutter breaks it in a way that is impossible to
+        // argue with — BsaI leaves ACCG against CGGT, so a plasmid cut once
+        // by it was reported as unable to re-close, when a molecule cut once
+        // re-closing is exactly the religation phosphatase exists to stop.
+        self.kind == other.kind && self.seq == dna::revcomp(&other.seq)
     }
 
     /// A blunt end will join any other blunt end, which is what makes blunt
@@ -728,6 +740,48 @@ mod tests {
     /// A 3′ cutter, where the other strand protrudes. KpnI is GGTAC^C and
     /// leaves a 3′ GTAC — the same letters as Acc65I's 5′ GTAC and not the
     /// same end at all.
+    /// A molecule cut once can always close again, whatever cut it was.
+    ///
+    /// This is not a nicety: religation of a singly-cut vector is the whole
+    /// reason phosphatase is in the protocol. It is also the invariant that
+    /// catches a `joins` comparing overhangs for equality instead of
+    /// complementarity, because it needs no palindrome to state and no
+    /// enzyme to be special — every one-cut digest must satisfy it.
+    ///
+    /// Written over the catalogue rather than one chosen enzyme, since a
+    /// single hand-picked example is how the bug survived in the first
+    /// place: every enzyme anybody wrote a test about left a self
+    /// complementary overhang.
+    #[test]
+    fn anything_cut_once_can_close_again_even_a_non_palindromic_cutter() {
+        let p = pbr322();
+        let mut checked = 0;
+        let mut asymmetric = 0;
+        for e in enzymes::ENZYMES.iter() {
+            let pieces = cut(&p, &[e]);
+            if pieces.len() != 1 {
+                continue;
+            }
+            let piece = &pieces[0];
+            checked += 1;
+            if piece.left.seq != piece.right.seq {
+                asymmetric += 1;
+            }
+            assert!(
+                piece.self_closes(),
+                "{} cuts pBR322 once, so the ends must re-ligate (left {:?}, right {:?})",
+                e.name,
+                String::from_utf8_lossy(&piece.left.seq),
+                String::from_utf8_lossy(&piece.right.seq),
+            );
+        }
+        assert!(checked > 20, "only {checked} single cutters, so this proves little");
+        assert!(
+            asymmetric > 0,
+            "every single cutter left a self-complementary overhang, so this test              cannot tell equality from complementarity and is not doing its job"
+        );
+    }
+
     #[test]
     fn a_three_prime_cutter_leaves_a_three_prime_overhang() {
         let p = plasmid("AAAAGGTACCAAAAAAAAAA", true);
