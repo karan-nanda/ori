@@ -10,6 +10,7 @@ use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANG
 use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
+use ori_core::infusion;
 use ori_core::ligate;
 use ori_core::plasmid::Plasmid;
 use ori_core::fold;
@@ -287,7 +288,8 @@ pub fn AssemblyPanel() -> Element {
         // and overlapped the method controls underneath; and it is a
         // different job anyway, so it reads better standing on its own.
         if let Some(d) = donor.read().clone() {
-            RestrictionPlans { donor: d, pick: donor_pick.read().clone() }
+            RestrictionPlans { donor: d.clone(), pick: donor_pick.read().clone() }
+            InFusionPlan { donor: d, pick: donor_pick.read().clone() }
         }
 
         details { class: "paste-fragment",
@@ -1162,6 +1164,124 @@ fn RestrictionPlans(donor: Rc<Plasmid>, pick: String) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Putting one fragment in without needing a single matching site.
+///
+/// It sits directly under [`RestrictionPlans`] and shares its two inputs — the
+/// donor file and the feature picked above — because it answers the same wish
+/// in the case that panel has to refuse: In-Fusion needs no site in common
+/// between vector and insert, so "no digest does it" is where this starts
+/// being the answer rather than the fallback.
+///
+/// The one thing it does need is somewhere to open the vector, so the choice
+/// offered is the enzymes that cut it exactly once. That is the method's own
+/// shape: linearise the vector wherever is convenient, since the arms are
+/// designed to match whatever the cut turned out to be.
+#[component]
+fn InFusionPlan(donor: Rc<Plasmid>, pick: String) -> Element {
+    let ori = use_ori();
+    let mut chosen = use_signal(String::new);
+    let Some(vector) = ori.plasmid.read().clone() else { return rsx! {} };
+
+    // Enzymes cutting the vector exactly once, which is the simplest way to
+    // open it and always available. A double digest would avoid the empty
+    // re-closing this warns about; it is not offered yet.
+    let singles: Vec<&'static Enzyme> = ori
+        .sites
+        .read()
+        .iter()
+        .filter(|(_, s)| s.len() == 1)
+        .map(|(e, _)| *e)
+        .collect();
+
+    let Some(region) = pick.parse::<usize>().ok().and_then(|i| donor.features.get(i)) else {
+        return rsx! {
+            h3 { "In-Fusion: one PCR, no matching sites" }
+            p { class: "muted small-text",
+                "Pick a feature above to put it into {vector.name} without needing a site the two share."
+            }
+        };
+    };
+    let label = clean_name(&region.label);
+    let insert = donor.subseq(region.start, region.end);
+
+    let picked = singles.iter().copied().find(|e| e.name == chosen.read().as_str());
+    let designed = picked.map(|e| {
+        let cut = ligate::cut(&vector, &[e]);
+        // A circular vector cut once gives one piece; a linear one gives two,
+        // and the larger is the one somebody means by "the vector".
+        match cut.into_iter().max_by_key(|p| p.len()) {
+            Some(piece) => infusion::design(
+                &piece,
+                &insert,
+                &label,
+                &format!("{}_{}", crate::file_stem(&vector.name), crate::file_stem(&label)),
+                infusion::ARM,
+                60.0,
+                TmConditions::default(),
+            ),
+            None => Err(infusion::InFusionError(format!("{} does not cut {}", e.name, vector.name))),
+        }
+    });
+
+    rsx! {
+        h3 { "In-Fusion: one PCR, no matching sites" }
+        p { class: "muted small-text",
+            "Open {vector.name} with any single enzyme and amplify {label} ({insert.len()} bp) with two primers that copy the cut ends. Nothing has to match between the two molecules, and the join leaves no scar."
+        }
+        if singles.is_empty() {
+            p { class: "muted small-text",
+                "No enzyme in the catalogue cuts {vector.name} exactly once, so there is no simple way to open it."
+            }
+        } else {
+            div { class: "form-row",
+                label { r#for: "if-enzyme", "Open the vector with" }
+                select {
+                    id: "if-enzyme",
+                    class: "if-enzyme",
+                    onchange: move |e| chosen.set(e.value()),
+                    option { value: "", "Pick an enzyme…" }
+                    for e in singles.iter() {
+                        option { value: "{e.name}", "{e.name}" }
+                    }
+                }
+            }
+        }
+        match &designed {
+            None => rsx! {},
+            Some(Err(e)) => rsx! { p { class: "warn small-text", "{e}" } },
+            Some(Ok(d)) => rsx! {
+                p { class: "verdict if-verdict", "{d.verdict()}" }
+                for w in d.warnings.iter() {
+                    p { class: "warn small-text", "{w}" }
+                }
+                PrimerCard { primer: d.forward.clone() }
+                PrimerCard { primer: d.reverse.clone() }
+                button {
+                    class: "chip",
+                    title: "Build it and open the product",
+                    onclick: {
+                        let p = d.plasmid.clone();
+                        let enzyme = picked.map(|e| e.name).unwrap_or_default();
+                        let arm = d.arms.0.len();
+                        move |_| {
+                            let p = p.clone();
+                            let n = p.len();
+                            let msg = format!(
+                                "{} · {n} bp · In-Fusion into {enzyme}-cut vector with {arm} bp arms",
+                                p.name
+                            );
+                            ori.replace_then(&p.name.clone(), move |ori| {
+                                ori.open(p, true, Some(msg));
+                            });
+                        }
+                    },
+                    "Build"
+                }
+            },
         }
     }
 }

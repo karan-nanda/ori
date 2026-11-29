@@ -1,64 +1,132 @@
 # Ori
 
-A free, open-source plasmid map viewer and cloning toolkit that runs entirely in the browser.
-Written in Rust and compiled to WebAssembly with [Dioxus](https://dioxuslabs.com), so the same code can ship as a desktop app.
+A plasmid editor that answers the question instead of drawing the picture.
 
-Sequences never leave your machine: parsing and analysis run locally in WebAssembly.
+Ori opens your constructs, designs the cloning, reads the sequencing back and tells you whether
+what came out of the tube is what you meant to build — as a sentence, with its evidence, not as an
+alignment to squint at. It runs as a desktop app and as a web page from the same codebase, written
+in Rust and compiled to WebAssembly with [Dioxus](https://dioxuslabs.com).
 
-## Features
+**Nothing leaves the machine.** There is no server, no account and no upload. Every sequence is
+parsed and analysed locally, and the web build enforces it with a Content-Security-Policy that
+admits the page's own origin and nothing else — including the protein model, which ships with the
+app. That is a property of the build, not a promise in a document; see
+[SECURITY.md](SECURITY.md).
 
-- Open **GenBank**, **FASTA** or pasted raw sequence (drag-and-drop anywhere)
-- **Circular map**: features stacked in lanes by strand, arrowheads, collision-free labels, position ruler
-- **Fluid interaction**: wheel zoom at the cursor, drag to pan, eased transitions, hover tooltips, map ↔ list hover linking; holds 60 fps (measured with Playwright: 0 dropped frames while zooming and panning). Respects `prefers-reduced-motion`.
-- **Restriction sites**: 52 common NEB enzymes, including Type IIS (BsaI, BsmBI, BbsI, SapI) found on both strands; unique cutters highlighted
-- **ORF finder**: six frames, circular-aware (ORFs through the origin), adjustable minimum length
-- **Primers**: Tm (SantaLucia 1998 nearest-neighbour; matches Biopython to 0.05 °C), binding-site search tolerant of 5′ tails, automatic PCR primer design for any region
-- **Virtual digest + gel**: fragment table and simulated 1% agarose gel against the NEB 1 kb ladder
-- **Editing**: insert, replace, delete or reverse-complement any selection; annotations stay on the bases they describe (edits inside a gene keep it, edits over it remove it, edits at an edge trim it, and you are told which). Add, rename or remove features. Undo/redo (Ctrl+Z / Ctrl+Shift+Z), unsaved-changes warning.
-- **Export**: GenBank (Ctrl+S) and FASTA; exported GenBank re-imports identically (tested on pBR322)
-- Details panel with sequence, protein translation, qualifiers, copy buttons
+![The circular map of pBR322, with its features, restriction sites and sequence view](docs/screenshots/map.png)
 
-Demo links: `?sample=puc19`, `?sample=pbr322`.
+## What it is for
 
-## Run
+Most plasmid tools show you a map and leave the judgement to you. Ori is built around the handful
+of judgements that actually take the time, and each one is a verdict with the reasoning attached:
+
+| The question | What Ori answers |
+|---|---|
+| **Is my construct right?** | Reads `.ab1` traces and says *confirmed*, *differs* or *not fully read*, naming every stretch nobody sequenced. Clicking a difference draws the peaks from each read that witnessed it. |
+| **Which colony do I pick?** | Judges a whole plate at once, groups the traces by name and names the one to pick — including when the answer is "none of them". A colony read right through with a silent change outranks a half-read clean one, deliberately. |
+| **What is actually in this tube?** | When a construct is not what its label says, it is usually something else on the same bench, so Ori names which one, out of your own library, from a sequence or from the traces. |
+| **Are these two the same molecule?** | A circular plasmid has no first base, so a diff reports thousands of differences for a molecule that is identical. Ori answers "the same molecule, written from a different start point" instead. |
+| **What will this PCR make?** | Every product the pair makes, the band sizes, and which primer anneals twice when you get two bands. |
+| **Which digest tells these apart?** | Judged as a *gel*: bands under 4% of the gel apart are one band, a doublet is one band, and an uncut lane ranks last, because an empty lane is also what a failed digest looks like. |
+| **Will a vendor make this as written?** | The GC windows, homopolymers and repeats that hold a synthesis order up, printed with the numbers it applied — no vendor is named, because their limits differ and move. |
+
+## Cloning
+
+Four methods, all of which build the real product — annotations and all — rather than a nameless
+circle:
+
+- **Restriction cloning.** Which ends join (same overhang *and* same direction: KpnI's 3′ `GTAC`
+  and Acc65I's 5′ `GTAC` do not), which way round the insert goes, and whether the vector
+  re-closes empty. Nothing is special-cased per enzyme: whether a site survives is read off the
+  product.
+- **Gibson** and **Golden Gate**, with primer design, overhang-clash detection and domestication
+  of internal sites.
+- **In-Fusion**: open the vector with any single enzyme and amplify the insert with two primers
+  that copy the cut ends. Nothing has to match between the two molecules.
+
+![In-Fusion: the verdict, the warning about re-closing, and the two primers with their tails highlighted](docs/screenshots/infusion.png)
+
+The warnings are the point. A vector opened with one enzyme has two compatible ends, so it says so
+— that is what the plate will look like, and it is the honest cost of the simplest way to open a
+vector.
+
+## Everything else
+
+- **Open** GenBank, FASTA, SnapGene `.dna` or pasted raw sequence; **export** GenBank, FASTA and
+  `.dna` with primer binding sites.
+- **Circular and linear maps**, features in lanes by strand, collision-free labels, wheel zoom and
+  drag to pan at 60 fps.
+- **603 restriction enzymes** from REBASE, found on both strands and through the origin, with
+  unique cutters highlighted.
+- **Virtual digest and gel** against the NEB 1 kb ladder.
+- **Primers**: Tm by SantaLucia nearest-neighbour (checked against Biopython by
+  `tools/tm_check.py`), hairpin and dimer checks, binding sites tolerant of 5′ tails, and a
+  sequencing walk that counts the primers already on the file as free coverage.
+- **ORFs** in six frames, circular-aware; codon optimisation and silent-mutation rescues.
+- **Editing** that keeps annotations on the bases they describe: an edit inside a gene keeps it, an
+  edit over it removes it, an edit at an edge trims it — and you are told which.
+- **A library, a history and team sync**, all as ordinary files on a drive you already back up. The
+  history says who changed what and when, with Restore; two people converge on one file with no
+  server and no account.
+
+![The digest table and the simulated gel beside it](docs/screenshots/digest.png)
+
+## Run it
 
 ```sh
 cargo install dioxus-cli --version 0.7.10 --locked   # once
-cd ori-app
-dx serve --platform web          # http://localhost:8080
-dx bundle --platform web --release   # static site in dist/, host anywhere
-dx serve --platform desktop      # native desktop window (needs the `desktop` feature)
+python tools/fetch_protein_model.py                  # ~55 MB, not in the repo
+
+dx serve --package ori-app --platform web --port 8080    # http://localhost:8080
+dx serve --package ori-app --platform desktop            # native window
+dx bundle --package ori-app --platform web --release     # static site in dist/
+python tools/build_installer.py                          # Windows .msi
 ```
 
-Tests (core algorithms are validated against real plasmids and Biopython):
+Try it without a file: `?sample=puc19`, `?sample=pbr322`.
+
+## Tests
 
 ```sh
-cargo test -p ori-core
+cargo test -p ori-core                      # 455 unit tests
 cargo test -p ori-app --no-default-features
+cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
+
+The browser suite drives the real app through 57 scripts. Two habits are deliberate, and both have
+earned their keep:
+
+- **Anything Ori writes is read back by something that is not Ori.** Cross-checking against
+  Biopython found three bugs in the `.ab1` reader that Ori's own tests could not, and revealed that
+  Biopython could not read *any* GenBank file Ori had ever written.
+- **Prose is asserted whole, against real data.** Several modules have a `reads_as_english` test
+  that checks the sentence rather than the numbers in it, because the numbers have more than once
+  been right inside a sentence that was wrong — 4,360 of 4,361 bases once printed as "100%".
 
 ## Layout
 
 | crate | role |
 |---|---|
-| `ori-core` | all biology: GenBank/FASTA loading and export, annotation-preserving edits, enzymes, ORFs, Tm + primer design, digests, gel model. No UI; reusable from a CLI or server. |
-| `ori-app` | Dioxus UI: map SVG, panels, gel rendering |
+| `ori-core` | All the biology: file formats, edits, enzymes, primers, assembly, verification, comparison. No UI — usable from a CLI or a server. |
+| `ori-app` | The Dioxus interface: map, panels, gel, desktop shell. |
 
-Coordinates are 0-based half-open internally and shown 1-based to users. Cut-site numbers on the map are the number of bases before the top-strand cut (SnapGene convention).
+Coordinates are 0-based half-open internally and shown 1-based. Cut-site numbers are the bases
+before the top-strand cut, as SnapGene counts them. Comments and UI copy are British English;
+identifiers are American.
 
 ## Where it stands
 
-Free options already exist (SnapGene Viewer, Benchling for academics, ApE). Ori's angle: no install, no account, nothing uploaded, open source, fast.
+Ori is early and openly so. The analysis is well tested, the interface is young, and it has not
+been through anyone's IT review yet. What is deliberately missing:
 
-## Security
+- **Auto-annotation** of common features is on hold — a licensing question about feature
+  databases, not a technical one.
+- **No code signing yet**, so Windows will warn on the installer.
+- **The audit trail's "who" is a name you type**, which Ori verifies against nothing. For a
+  regulated team that is a label, not evidence. Making it evidence means signing revisions, which
+  means keys, which means the first server Ori has ever needed — and the end of "nothing leaves the
+  building". That trade is written down rather than quietly made.
 
-[SECURITY.md](SECURITY.md) answers what a buyer's security review asks: where data lives, what leaves the machine (nothing — enforced by a Content-Security-Policy, not promised), what the audit trail does and does not prove, and the three things still open. MIT licensed ([LICENSE](LICENSE)).
+## Licence
 
-## Roadmap
-
-- [ ] **Auto-annotate common features** (AmpR, ori, lacZα, promoters, tags…). Many public GenBank files ship unannotated (NCBI's pUC19 record has none). This is the biggest gap.
-- [ ] Linear sequence view with click-and-drag selection
-- [x] Editing (insert/delete/replace) with feature coordinates kept in sync; GenBank export
-- [ ] Gibson / Golden Gate assembly simulation and primer design with overlaps
-- [ ] SnapGene `.dna` import
-- [ ] Linear map for linear sequences
+MIT — see [LICENSE](LICENSE).

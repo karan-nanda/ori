@@ -381,10 +381,9 @@ The technical follow-ups below are still live, but none of them is what wins a t
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
    2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
    decision to take is a licensing one, not a technical one.
-2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below). It was the
-   last everyday method missing against SnapGene's "cloning and related methods". Gateway, TA
-   and In-Fusion are not built, and each is a day's work on the same `ligate.rs` foundation if
-   a buyer ever asks for one.
+2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below), and
+   **In-Fusion with it** (2026-11-29, `infusion.rs`). Gateway and TA are not built, and each is
+   a day's work on the same `ligate.rs` foundation if a buyer ever asks for one.
 3. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
    being opened. The one judgement left is that the donor is forgotten on a tab switch, since it
    lives in the panel rather than in `AssemblyState` — fine for pick-file-pick-part-add, worth
@@ -1350,6 +1349,80 @@ so the product has part of it."
 tests check the carried bases against the source molecule rather than the coordinates — `bla` in
 the product is the same bases as `bla` in pBR322, read off both and compared. A coordinate out by
 four is a feature pointing at somebody else's codons, and on a map it looks entirely correct.
+
+## In-Fusion, and why it is not a `Method` (`infusion.rs`, 2026-11-29)
+
+The fourth cloning method. The vector arrives cut, the insert is amplified with two primers whose
+5′ tails copy the vector's own ends, and the join leaves no scar — so nothing has to match between
+the two molecules, which is exactly the case restriction cloning has to refuse.
+
+It is the same chemistry as Gibson, so the first question was why it is not
+`assembly::Method::InFusion`, three lines instead of a module. Two reasons, and the second is the
+whole of the feature:
+
+- `assembly::design` designs primers for **every fragment it is given**, vector included. That is
+  four primers and two PCRs where the bench runs one. The answer here is exactly two primers,
+  because the vector is cut, not amplified.
+- `assembly::Fragment` is a bare run of bases **with no ends**, so it cannot know where the
+  vector's strands actually stop. A `ligate::Piece` can, and that is the arithmetic: **a piece's
+  two strands do not cover the same bases**, so the last 15 bases of the strand the primer copies
+  are not the last 15 base *pairs* of the duplex.
+
+Cut with PstI, whose 3′ overhang protrudes on exactly that strand, the two differ by four bases.
+Four bases out is a primer that looks entirely right on a map and anneals to nothing in
+particular. `an_overhang_moves_the_arm_and_the_duplex_is_the_wrong_place_to_measure` pins it.
+
+**Probing the real geometry corrected a wrong assumption in that test**, and it is the lesson
+worth keeping: a circle cut once cuts *each strand* once, so both strands are the same **length**
+and only the bases they cover differ. The first version asserted `top.len() != bottom.len()` and
+failed on a molecule that was entirely correct. Comparing lengths cannot see an overhang;
+`top.ends_with(right.seq)` can. (The probe also showed the asymmetry: for a 3′ overhang the top
+strand protrudes, and for a 5′ one it is recessed and the protrusion is on the bottom — the arm is
+right in both cases, but only the 3′ case distinguishes it from a duplex measurement.)
+
+The product is built as `vector.top ++ insert`, the same construction `ligate::insert_into` uses,
+so the two methods cannot disagree about what the plasmid is, and the vector's annotations come
+through.
+
+**What it refuses.** To pick the insert's ends. To pick which piece of a digest is the vector
+(`ligate::plans` ranks digests; a person chooses). And **to invent a melting temperature the arms
+must clear** — fifteen bases of an AT-rich vector end melt near 30 °C and the kit works anyway,
+because an exonuclease rather than annealing holds the join together before transformation. A Tm
+threshold borrowed from Gibson would condemn designs that are fine. The arm length is an input
+with the usual default, like every other number in Ori a supplier could change tomorrow.
+
+Directionality is stated **as a property of the method rather than a finding**, because that is
+what it is: the arms come from opposite ends of the vector, so a product carrying one at each end
+can only have gone in one way round. A `directional: bool` that is always `true` would be a field
+with one value. The single case where it stops being true — a vector whose two ends read alike —
+is warned about rather than silently changing tune, since the reader is deciding whether to screen
+for orientation at all. No digest of pBR322 gives such a vector, so that test builds one by hand.
+
+The other warnings are each a day lost: an arm occurring twice in the product; a vector whose own
+ends are compatible and will close empty; an insert that **already carries an arm**, so the product
+would gain those bases twice and nothing would say so.
+
+The panel sits directly under the restriction-cloning table and shares its two inputs, because it
+answers the same wish in the case that table has to refuse. The enzymes offered are the ones
+cutting the vector **exactly once** — the method's own shape, since the arms are designed to match
+whatever the cut turned out to be. A double digest would avoid the empty re-closing it warns
+about; not offered yet.
+
+**`drive57.py` checks the junction, not the arm.** Searching the product for the arm alone proves
+nothing: the whole vector is in the product, so a wrong fifteen bases would be found too. The
+**whole forward primer** *is* the upstream junction — its tail is the arm and its annealing half is
+the start of the insert — so searching the product for the primer as ordered is the test an
+off-by-four arm cannot pass. Driven through Ori's own Find, on both strands.
+
+Running it picked **AatII**, which is the enzyme the catalogue's own gotcha is written about, and
+its 3′ overhang is visible in the tail: `AGTGCCACCTGACGT` ends in the `ACGT` that sticks out.
+
+Two things the panel does **not** do, deliberately: it renders no verdict and no primer cards
+until an enzyme is chosen, which is what keeps a second `.verdict` off a tab other scripts read
+(the trap that broke fourteen checks when the ordering card was added); and its warnings are
+`p.warn`, not `ul.warnings li`, which every assembly-tab script reads page-wide.
+
+455 core tests, 57 browser scripts.
 
 ## Will these two parts read as one protein? (`fusion.rs`, 2026-11-23)
 
