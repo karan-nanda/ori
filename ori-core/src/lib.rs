@@ -19,6 +19,7 @@ pub mod find;
 pub mod fold;
 pub mod fusion;
 
+pub mod gateway;
 pub mod genbank;
 pub mod history;
 pub mod infusion;
