@@ -187,12 +187,17 @@ time to find that out is now.
 
 ## Reporting a vulnerability
 
-**There is no published channel yet**, and this document will not invent one: no address, no
-advisory inbox, no response-time commitment. Ori is not yet distributed from a public repository,
-so until a channel is published, report to whoever gave you this copy. That is open item 2 below,
-and it should be closed before Ori is handed to anyone outside the building.
+Report privately through GitHub's advisory form at
+<https://github.com/karan-nanda/ori/security/advisories/new>, which is enabled on the repository.
+It is private until an advisory is published, so a report does not disclose the issue by being
+filed.
 
-What is worth reporting, when there is somewhere to report it: anything that makes bytes leave the
+**There is still no response-time commitment, and this document will not invent one**: no named
+contact, no acknowledgement window, no fix deadline. A channel that is read when someone gets to
+it is worth saying plainly, because a stated SLA nobody is rostered to meet is worse than none.
+That is the remaining half of open item 2 below.
+
+What is worth reporting: anything that makes bytes leave the
 machine; anything that makes Ori write outside its own data folder or the file a person chose; a
 crafted GenBank, FASTA or `.dna` file that does more than fail to parse; and any way the audit
 history can be altered without the change showing in it. Please include what you did, what
@@ -204,6 +209,8 @@ Three, each needing a decision rather than code:
 
 1. **Code signing.** An EV or OV certificate, and signing in the bundle step. Until then the MSI
    is unsigned and SmartScreen says so.
-2. **A named security contact and a disclosure policy** with a stated response time.
+2. **A named security contact with a stated response time.** The channel itself now exists
+   (GitHub private advisories, above); what is missing is a person answering to it and a window
+   they are held to.
 3. **Whether SSO and signed revisions are ever built**, which means deciding whether Ori keeps
    the no-server property that makes the rest of this document short.
