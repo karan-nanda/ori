@@ -10,6 +10,7 @@ use ori_core::assembly::{self, Assembly, AssemblyPrimer, Fragment, HOMOLOGY_RANG
 use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
+use ori_core::gateway;
 use ori_core::infusion;
 use ori_core::ligate;
 use ori_core::plasmid::Plasmid;
@@ -289,7 +290,8 @@ pub fn AssemblyPanel() -> Element {
         // different job anyway, so it reads better standing on its own.
         if let Some(d) = donor.read().clone() {
             RestrictionPlans { donor: d.clone(), pick: donor_pick.read().clone() }
-            InFusionPlan { donor: d, pick: donor_pick.read().clone() }
+            InFusionPlan { donor: d.clone(), pick: donor_pick.read().clone() }
+            GatewayPlan { donor: d, _pick: donor_pick.read().clone() }
         }
 
         details { class: "paste-fragment",
@@ -1284,6 +1286,122 @@ fn InFusionPlan(donor: Rc<Plasmid>, pick: String) -> Element {
             },
         }
     }
+}
+
+/// Moving a gene between vectors with no enzyme at all.
+///
+/// Sits under the other two because it needs no feature picked and no
+/// enzyme chosen: Gateway's sites are already on both molecules, or they are
+/// not and there is nothing to offer. The donor file above is one parent and
+/// the plasmid on screen is the other.
+///
+/// **Which way round is not asked.** Both directions are tried, and the one
+/// whose by-product carries the toxin is the one that will give colonies —
+/// that is what the selection is for, so it is also how Ori can tell. A
+/// direction is only presented with its warnings if neither works.
+#[component]
+fn GatewayPlan(donor: Rc<Plasmid>, _pick: String) -> Element {
+    let ori = use_ori();
+    let Some(vector) = ori.plasmid.read().clone() else { return rsx! {} };
+
+    let here = gateway::sites(&vector);
+    let there = gateway::sites(&donor);
+
+    let name = format!("{}_{}", crate::file_stem(&donor.name), crate::file_stem(&vector.name));
+    // Both ways round. `recombine` names its first argument the one whose
+    // flanked segment is kept, so this is "the donor's insert onto the
+    // vector" against "the vector's insert onto the donor".
+    let tries = [
+        gateway::recombine(&donor, &vector, &name),
+        gateway::recombine(&vector, &donor, &name),
+    ];
+    let best = tries
+        .iter()
+        .flatten()
+        .min_by_key(|g| g.warnings.len())
+        .cloned();
+
+    rsx! {
+        h3 { "Gateway: recombination, no enzyme" }
+        if here.is_empty() || there.is_empty() {
+            // Either side being bare is the common case, not both: somebody
+            // pastes their gene and then opens a real vector against it. The
+            // message has to name which molecule is missing them and what to
+            // do, rather than leave a panel that silently offers nothing.
+            p { class: "muted small-text",
+                "{missing_sites(&vector.name, &here, &donor.name, &there)} Gateway reads its att sites from the annotations in the file — bare bases pasted in do not carry any, so opening the supplier's GenBank file is the fix."
+            }
+        } else {
+            p { class: "muted small-text",
+                "att sites: {show_sites(&vector.name, &here)} · {show_sites(&donor.name, &there)}. A 1 only recombines with a 1, B only with P, and L only with R — which is why the insert cannot go in backwards."
+            }
+            match &best {
+                Some(g) => rsx! {
+                    p { class: "verdict gw-verdict", "{g.verdict()}" }
+                    for w in g.warnings.iter() {
+                        p { class: "warn small-text", "{w}" }
+                    }
+                    p { class: "muted small-text",
+                        "Needs {g.reaction.clonase()}. The by-product is the other circle the reaction makes; the selection has to kill it."
+                    }
+                    button {
+                        class: "chip",
+                        title: "Build the product and open it",
+                        onclick: {
+                            let p = g.product.clone();
+                            let (r, by) = (g.reaction.name(), g.byproduct.len());
+                            move |_| {
+                                let p = p.clone();
+                                let n = p.len();
+                                let msg = format!(
+                                    "{} · {n} bp · {r} reaction, with a {by} bp by-product the selection kills",
+                                    p.name
+                                );
+                                ori.replace_then(&p.name.clone(), move |ori| {
+                                    ori.open(p, true, Some(msg));
+                                });
+                            }
+                        },
+                        "Build"
+                    }
+                },
+                None => rsx! {
+                    p { class: "muted small-text",
+                        "{first_reason(&tries)}"
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// Which molecule has no att sites on it, said plainly.
+fn missing_sites(here: &str, a: &[gateway::Site], there: &str, b: &[gateway::Site]) -> String {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => format!("Neither {here} nor {there} has an att site annotated."),
+        (true, false) => format!("{here} has no att site annotated, though {there} does."),
+        (false, true) => format!("{there} has no att site annotated, though {here} does."),
+        (false, false) => String::new(),
+    }
+}
+
+/// "pDONR221: attP1, attP2" — or that it has none.
+fn show_sites(name: &str, sites: &[gateway::Site]) -> String {
+    if sites.is_empty() {
+        return format!("{name} has none");
+    }
+    let names: Vec<String> =
+        sites.iter().map(|s| format!("att{}{}", s.kind, s.number)).collect();
+    format!("{name} has {}", names.join(", "))
+}
+
+/// Why neither direction ran, in the words that say what to do about it.
+fn first_reason(tries: &[Result<gateway::Gateway, gateway::GatewayError>]) -> String {
+    tries
+        .iter()
+        .find_map(|t| t.as_ref().err())
+        .map(|e| e.0.clone())
+        .unwrap_or_else(|| "no reaction is possible between these two".into())
 }
 
 /// What the plate will look like, in the words somebody would use.

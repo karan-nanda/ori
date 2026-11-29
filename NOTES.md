@@ -381,9 +381,11 @@ The technical follow-ups below are still live, but none of them is what wins a t
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
    2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
    decision to take is a licensing one, not a technical one.
-2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below), and
-   **In-Fusion with it** (2026-11-29, `infusion.rs`). Gateway and TA are not built, and each is
-   a day's work on the same `ligate.rs` foundation if a buyer ever asks for one.
+2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below), **In-Fusion**
+   (2026-11-29, `infusion.rs`) and **Gateway** (2026-11-29, `gateway.rs`) with it. Only TA is
+   left, and it is the simplest of them. Note Gateway was *not* a day's work on `ligate.rs`, as
+   this item used to claim: it cuts nothing and ligates nothing. It went on the annotations
+   instead — see its own section.
 3. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
    being opened. The one judgement left is that the donor is forgotten on a tab switch, since it
    lives in the panel rather than in `AssemblyState` — fine for pick-file-pick-part-add, worth
@@ -1350,6 +1352,103 @@ tests check the carried bases against the source molecule rather than the coordi
 the product is the same bases as `bla` in pBR322, read off both and compared. A coordinate out by
 four is a feature pointing at somebody else's codons, and on a map it looks entirely correct.
 
+## Gateway, and the database it turned out not to need (`gateway.rs`, 2026-11-29)
+
+The fifth cloning method, and the one this file twice said could not be built — in two different,
+contradictory ways. The roadmap called it "a day's work on the same `ligate.rs` foundation", which
+it is not: Gateway cuts nothing and ligates nothing. And the note under `fusion.rs` called it the
+one feature needing sequence data Ori could not have, which was the real objection and the better
+one.
+
+**That objection has an answer, and the answer is the design.** An `attP` site is ~200 bases of
+phage lambda; a tool carrying a transcribed copy of a supplier's vector is wrong the day they
+revise it, invisibly. But the sequences are already in the files — a Gateway vector ships as an
+annotated GenBank file, because the att sites are the thing it is sold for. So Ori reads them off
+the annotations, exactly as `fusion.rs` reads a fusion off the parts the file already names.
+**Ori holds no att sequence anywhere.**
+
+The crossover is derived too, and that is the part worth keeping. Recombination happens in a core
+shared by the two partners — which is *why* they are partners — so the core is the longest stretch
+the two annotated sites have in common. Ori finds it by looking. A site revised by its supplier
+still works; a mislabelled one fails loudly rather than making a plausible wrong molecule.
+
+### The fuzzy edge, and why it is harmless
+
+Measuring the core rather than knowing it means a filler base beside it can match by chance, so a
+20 base core reads as 21 and the crossover lands a base off a datasheet. That is safe, and the
+reason took a test to state: **inside the core both parents read the same, by the definition of a
+shared stretch**, so joining A's left to B's right gives the same molecule wherever in that
+stretch the join is made. A fuzzy crossover cannot make a fuzzy product. The verdict therefore
+reports what it measured instead of asserting 20, and `the_fuzzy_edge_is_harmless` pins why that
+is rigour rather than sloppiness.
+
+### Real vectors, which earned their place immediately
+
+`tools/refs/pDONR221.gb` and `tools/refs/pDestTol2pA2.gb` are real files from the Tol2kit (see
+`tools/refs/README.md`). Every synthetic fixture shares one weakness — the same person wrote it
+and the parser, so it cannot disagree. These two disagreed twice before being used for anything:
+
+- **`pDestTol2pA2` writes its qualifiers unquoted**: `/label=attR4`, not `/label="attR4"`. Legal
+  GenBank, and a grep for `/label="` finds *nothing* in the whole file. A fixture would have been
+  written quoted, because that is how the documentation shows it.
+- **Its sites are numbered 3 and 4**, not 1 and 2, because MultiSite Gateway exists. A tool
+  assuming two sites per vector is wrong about a vector people use every day.
+- `attP2` in pDONR221 is annotated on the **complement** strand while `attP1` is not — the
+  ordinary convention, not a special case to handle when someone complains.
+
+The two do not react with each other (P against R, 1/2 against 3/4), which makes them a true
+negative no fixture can give: nobody chose those labels to make a test pass. The BP reaction is
+run against the real donor, with an attB partner built from **pDONR221's own cores** read out of
+its `att1_shared`/`att2_shared` features — which is not a shortcut, since in a real BP the attB
+sites arrive on primer tails somebody designed.
+
+**The derived att lengths are the strongest evidence the arithmetic is right.** Ori was never told
+how long an `attL` is, and the real BP gives attL1 = 98 bp and attL2 = 97 bp, against a real attL
+of about 100. The by-product's attR come out at 158 and 160.
+
+### Three versions of one annotation, two of them wrong
+
+The new junctions have to be annotated, because an entry clone's `attL` sites are how it goes
+anywhere next. Getting that right took three goes, and the failures are the interesting part:
+
+1. **Zero-length.** `start == end` on a circular molecule is read by Ori as *the whole molecule*,
+   so the entry clone was annotated `attL1` across all 3,292 bases. Every unit test passed: they
+   asked whether the label was there, not how big it was.
+2. **The core only.** Accurate, and useless — at 14 bp it falls under the 20 bp the feature list
+   hides by default, so the one annotation the user needs was invisible on the molecule just built
+   for them. **An annotation nobody can see is not an annotation**, and no assertion about the
+   feature's existence would ever have caught it; the browser check did, by reading the list a
+   person reads.
+3. **What it is actually made of**: the part of one parent's site before the crossover plus the
+   part of the other's after it, both read off the parents' own annotations. 98 bp, visible, and
+   right.
+
+### What it refuses
+
+To guess where sites are (only labelled features count, and `att1_shared` is deliberately not one
+— no B, P, L or R). To recombine a 1 with a 2 or a B with an L. And to decide which molecule to
+turn over: both orientations are tried and the one rebuilding a core at *both* junctions wins.
+
+Selection is checked as the other half of Gateway, because it is: the reaction always makes both
+circles, and what makes a plate clean is the toxin landing on the by-product. ccdB on the product
+means nothing will grow; ccdB nowhere means nothing kills the background. Both are said. The panel
+picks its direction by that rule rather than asking the user, since it is derivable.
+
+### And the thing a user actually does first
+
+`drive58.py` covers Gateway and **pasting a sequence in**, because they meet: a pasted sequence
+carries no annotations, so Gateway can do nothing for it. The check pastes raw bases the way they
+come off a supplier's page — wrapped, mixed case, no header — and holds Ori to the sequence really
+being there in order, the map drawing, every tab still working, and Gateway **saying why it cannot
+help and what to do instead**.
+
+That last one failed the first time. The guidance only appeared when *neither* molecule had att
+sites, but the real case is one of them: somebody pastes their gene and opens a real vector
+against it. They got a terse error instead of the fix. `missing_sites` now names which molecule is
+bare.
+
+471 core tests, 58 browser scripts.
+
 ## In-Fusion, and why it is not a `Method` (`infusion.rs`, 2026-11-29)
 
 The fourth cloning method. The vector arrives cut, the insert is amplified with two primers whose
@@ -1428,8 +1527,9 @@ until an enzyme is chosen, which is what keeps a second `.verdict` off a tab oth
 
 A tagged construct lives or dies on two things a map cannot show, and both are arithmetic on
 annotations the file already carries — so this needed no database and no new sequence data, which
-is why it could be built at all (see the Gateway note under "Next steps" for the one that could
-not).
+is why it could be built at all (That used to name Gateway as the one
+that could not be. It was wrong, and `gateway.rs` is the answer: a Gateway vector's att sites are
+annotated in the file too, so the same trick works there.)
 
 - **Frame.** The bases between the two parts have to be a whole number of codons. A restriction
   site added to a primer is three, four or six bases, and only three and six keep frame — which is

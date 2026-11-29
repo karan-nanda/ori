@@ -357,6 +357,19 @@ fn attempt(
         ));
     }
 
+    // How much of each parent's site survives on each side of its
+    // crossover. `reach` is measured forward round the molecule, so a site
+    // running through the origin is handled like any other.
+    let reach = |p: &Plasmid, from: usize, to: usize| (to + p.len() - from) % p.len().max(1);
+    let product_spans = [
+        (reach(b_mol, b1.start, q1), reach(a_mol, p1, first.0.end)),
+        (reach(a_mol, second.0.start, p2), reach(b_mol, q2, b2.end)),
+    ];
+    let byproduct_spans = [
+        (reach(a_mol, first.0.start, p1), reach(b_mol, q1, b1.end)),
+        (reach(b_mol, b2.start, q2), reach(a_mol, p2, second.0.end)),
+    ];
+
     let (kept, lost) = reaction.gives();
     let product = assemble(
         name,
@@ -373,6 +386,7 @@ fn attempt(
         kept,
         (first.0.number, second.0.number),
         (&[p1, p2], &[q1, q2]),
+        &product_spans,
     );
     let insert_at = (0, insert.len());
 
@@ -384,6 +398,7 @@ fn attempt(
         lost,
         (first.0.number, second.0.number),
         (&[q1, q2], &[p1, p2]),
+        &byproduct_spans,
     );
 
     Ok(Gateway {
@@ -408,6 +423,9 @@ fn assemble(
     kind: char,
     numbers: (u32, u32),
     spent: (&[usize], &[usize]),
+    // For each junction, how many bases of the new site lie before the
+    // crossover and how many after.
+    spans: &[(usize, usize)],
 ) -> Plasmid {
     let (front_seq, front_from, front_at) = front;
     let (back_seq, back_from, back_at) = back;
@@ -417,12 +435,30 @@ fn assemble(
     let mut features = carried(front_from, front_at, front_seq.len(), 0, total, spent.0);
     features.extend(carried(back_from, back_at, back_seq.len(), front_seq.len(), total, spent.1));
     // The junctions themselves, which are what the next reaction will need.
-    for (at, n) in [(0usize, numbers.0), (front_seq.len(), numbers.1)] {
+    //
+    // Each new site is annotated across **what it is actually made of**: the
+    // part of one parent's site lying before the crossover, plus the part of
+    // the other's lying after it. Nothing is inferred — both lengths are
+    // read off the two parents' own annotations.
+    //
+    // Two earlier versions were wrong in ways worth keeping written down.
+    // A **zero-length** feature is read by Ori as the whole molecule on a
+    // circle, so it annotated an entire 3,292 bp entry clone as `attL1`. And
+    // annotating just the **core** was accurate but useless: at 14 bp it
+    // falls under the 20 bp the feature list hides by default, so the one
+    // annotation the user needs — the site that lets them run the next
+    // reaction — was invisible on the molecule that was just built for them.
+    for ((at, n), (before, after)) in
+        [(0usize, numbers.0), (front_seq.len(), numbers.1)].iter().zip(spans)
+    {
+        let span = (before + after).max(1);
+        let start = (at + total - before.min(&total)) % total;
+        let end = (start + span) % total;
         features.push(Feature {
             kind: "misc_recomb".into(),
             label: format!("att{kind}{n}"),
-            start: at,
-            end: at,
+            start,
+            end,
             strand: Strand::Forward,
             qualifiers: vec![
                 ("label".into(), format!("att{kind}{n}")),
@@ -766,6 +802,29 @@ mod recombining {
         assert!(!has(&g.product, "attR1"));
     }
 
+    /// A junction annotated as a point is read as the whole circle.
+    ///
+    /// Ori takes `start == end` on a circular molecule to mean the whole of
+    /// it, which is right for a feature that wraps and catastrophic for a
+    /// crossover: the first version annotated `attL1` across all 3,292 bases
+    /// of an entry clone. The unit tests all passed — they asked whether the
+    /// label was there, not how big it was.
+    #[test]
+    fn a_junction_is_annotated_across_its_core_not_across_everything() {
+        let Pair { entry, dest, .. } = pair();
+        let g = recombine(&entry, &dest, "pEXP").unwrap();
+        let total = g.product.len();
+        for f in g.product.features.iter().filter(|f| f.label.starts_with("attB")) {
+            let len = region_len(total, true, f.start, f.end);
+            assert_ne!(f.start, f.end, "{} is a point feature, so it reads as the whole circle", f.label);
+            assert!(
+                len >= MIN_CORE && len < total / 2,
+                "{} spans {len} of {total} bases, which is not a core",
+                f.label
+            );
+        }
+    }
+
     /// The reaction runs whichever way round the destination was drawn, and
     /// Ori works that out by trying rather than by being told.
     #[test]
@@ -972,5 +1031,156 @@ mod the_fuzzy_edge_is_harmless {
         for j in &joins {
             assert_eq!(j, &joins[0], "the join must not depend on where in the core it was made");
         }
+    }
+}
+
+#[cfg(test)]
+mod real_vectors {
+    //! Against two real Gateway vectors, not fixtures.
+    //!
+    //! `tools/refs/pDONR221.gb` and `tools/refs/pDestTol2pA2.gb` are the
+    //! files a bench actually opens (see `tools/refs/README.md` for where
+    //! they came from). They are here because every synthetic fixture in
+    //! this module shares one weakness: it was written by the same person as
+    //! the parser, so it cannot disagree with it.
+    //!
+    //! These two already have, twice. `pDestTol2pA2` writes its qualifiers
+    //! **unquoted** -- `/label=attR4`, not `/label="attR4"` -- which is legal
+    //! GenBank and which a grep for `/label="` silently misses. And its sites
+    //! are `attR4`/`attR3`, because it is a MultiSite vector: real files are
+    //! not all the two-site textbook case.
+
+    use super::*;
+
+    fn load(name: &str) -> Plasmid {
+        let path = format!("{}/../tools/refs/{name}.gb", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        Plasmid::parse(&bytes, name).unwrap_or_else(|e| panic!("{name} did not parse: {e}"))
+    }
+
+    /// The sites are found in a real supplier's file, and nothing else is
+    /// mistaken for one.
+    #[test]
+    fn the_att_sites_of_two_real_vectors_are_read_correctly() {
+        let donor = load("pDONR221");
+        assert_eq!(donor.len(), 4762);
+        assert!(donor.circular);
+        let found: Vec<String> =
+            sites(&donor).iter().map(|s| format!("{}{}", s.kind, s.number)).collect();
+        assert_eq!(found, vec!["P1", "P2"], "pDONR221 is an attP1/attP2 donor");
+
+        // `att1_shared` and `att2_shared` are the cores, annotated alongside
+        // the sites. They must not be read as sites themselves -- "att1" has
+        // no B, P, L or R, and that is the whole guard.
+        assert!(donor.features.iter().any(|f| f.label == "att1_shared"));
+
+        let dest = load("pDestTol2pA2");
+        assert_eq!(dest.len(), 5883);
+        let found: Vec<String> =
+            sites(&dest).iter().map(|s| format!("{}{}", s.kind, s.number)).collect();
+        assert_eq!(found, vec!["R3", "R4"], "a MultiSite destination, numbered 3 and 4");
+
+        // Both carry the toxin that makes the selection work.
+        for p in [&donor, &dest] {
+            assert!(
+                p.features.iter().any(|f| f.label.eq_ignore_ascii_case("ccdB")),
+                "{} should carry ccdB",
+                p.name
+            );
+        }
+    }
+
+    /// Two real vectors that do not react must be refused, and for the right
+    /// reason. This is the true negative the synthetic tests cannot give:
+    /// nobody chose these labels to make the test pass.
+    #[test]
+    fn two_real_vectors_that_cannot_react_are_refused() {
+        let donor = load("pDONR221");
+        let dest = load("pDestTol2pA2");
+        // attP against attR is not a reaction, and 1/2 against 3/4 would not
+        // pair even if it were.
+        let e = recombine(&donor, &dest, "nope").unwrap_err();
+        assert!(e.0.contains("no site pair can recombine"), "{}", e.0);
+        assert!(e.0.contains("attP1"), "the message should name what it found: {}", e.0);
+    }
+
+    /// A BP reaction with a real donor.
+    ///
+    /// The other parent is built here, and that is not a shortcut: in a real
+    /// BP the `attB` sites arrive on the primer tails somebody designed, so
+    /// an `attB`-flanked molecule is synthetic in the laboratory too. What
+    /// matters is that its cores are **pDONR221's own**, read out of the
+    /// file's `att1_shared` and `att2_shared` features rather than typed in
+    /// from a datasheet.
+    #[test]
+    fn a_real_donor_takes_a_gene_and_the_toxin_goes_with_the_by_product() {
+        let donor = load("pDONR221");
+        let core_of = |label: &str| {
+            let f = donor.features.iter().find(|f| f.label == label).expect(label);
+            donor.subseq(f.start, f.end)
+        };
+        let (core1, core2) = (core_of("att1_shared"), core_of("att2_shared"));
+        assert!(core1.len() >= MIN_CORE && core2.len() >= MIN_CORE);
+
+        // An expression-clone-shaped partner: attB1 - gene - attB2.
+        let mut seed = 99u64;
+        let mut filler = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    b"ACGT"[(seed >> 33) as usize % 4]
+                })
+                .collect()
+        };
+        let gene = filler(750);
+        let mut seq = Vec::new();
+        let mut features = Vec::new();
+        let put = |seq: &mut Vec<u8>, features: &mut Vec<Feature>, kind: &str, label: &str, bases: &[u8]| {
+            let at = seq.len();
+            seq.extend_from_slice(bases);
+            features.push(Feature {
+                kind: kind.into(),
+                label: label.into(),
+                start: at,
+                end: seq.len(),
+                strand: Strand::Forward,
+                qualifiers: vec![("label".into(), label.into())],
+            });
+        };
+        let b1 = [filler(5), core1.clone(), filler(5)].concat();
+        let b2 = [filler(5), core2.clone(), filler(5)].concat();
+        put(&mut seq, &mut features, "misc_recomb", "attB1", &b1);
+        put(&mut seq, &mut features, "CDS", "myGene", &gene);
+        put(&mut seq, &mut features, "misc_recomb", "attB2", &b2);
+        put(&mut seq, &mut features, "CDS", "AmpR", &filler(850));
+        let expression =
+            Plasmid { name: "pEXP-myGene".into(), description: String::new(), seq, circular: true, features };
+
+        let g = recombine(&expression, &donor, "pENTR-myGene").unwrap();
+        assert_eq!(g.reaction, Reaction::Bp, "attB against attP is a BP reaction");
+
+        // The entry clone: the gene, on the donor's kanamycin backbone,
+        // with the toxin gone and attL sites in place of the attB ones.
+        let product = String::from_utf8(g.product.seq.clone()).unwrap();
+        assert!(product.contains(&String::from_utf8(gene).unwrap()), "the gene must come across");
+        let labels: Vec<&str> = g.product.features.iter().map(|f| f.label.as_str()).collect();
+        assert!(labels.contains(&"myGene"), "{labels:?}");
+        assert!(labels.contains(&"kanR"), "on pDONR221's own marker: {labels:?}");
+        assert!(!labels.contains(&"ccdB"), "the toxin must not survive here: {labels:?}");
+        assert!(labels.contains(&"attL1") && labels.contains(&"attL2"), "{labels:?}");
+        assert!(!labels.contains(&"attP1"), "a site that recombined is gone: {labels:?}");
+
+        // The by-product carries the toxin, which is what kills it on the
+        // plate -- so there is nothing to warn about.
+        let by: Vec<&str> = g.byproduct.features.iter().map(|f| f.label.as_str()).collect();
+        assert!(by.contains(&"ccdB"), "{by:?}");
+        assert!(
+            g.warnings.is_empty(),
+            "a textbook BP against a real donor has nothing to warn about: {:?}",
+            g.warnings
+        );
+
+        // Nothing is created or destroyed.
+        assert_eq!(g.product.len() + g.byproduct.len(), expression.len() + donor.len());
     }
 }
