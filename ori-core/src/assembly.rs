@@ -776,7 +776,7 @@ fn grow(template: &[u8], target_tm: f64, cond: TmConditions, name: &str) -> Resu
         .ok_or_else(|| AssemblyError(format!("couldn't design a primer for {name}")))
 }
 
-fn count_occurrences(hay: &[u8], needle: &[u8]) -> usize {
+pub(crate) fn count_occurrences(hay: &[u8], needle: &[u8]) -> usize {
     if needle.is_empty() || needle.len() > hay.len() {
         return 0;
     }

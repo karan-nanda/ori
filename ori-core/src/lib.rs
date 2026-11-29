@@ -17,9 +17,11 @@ pub(crate) mod enzyme_table;
 pub mod excise;
 pub mod find;
 pub mod fold;
-pub mod fusion;
+pub mod fusion;
+
 pub mod genbank;
 pub mod history;
+pub mod infusion;
 pub mod library;
 pub mod ligate;
 pub mod optimize;
