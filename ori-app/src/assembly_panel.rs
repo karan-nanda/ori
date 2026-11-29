@@ -11,6 +11,7 @@ use ori_core::dna::Host;
 use ori_core::domesticate::{self, Change, Plan, Reason};
 use ori_core::enzymes::Enzyme;
 use ori_core::gateway;
+use ori_core::ta;
 use ori_core::infusion;
 use ori_core::ligate;
 use ori_core::plasmid::Plasmid;
@@ -291,7 +292,8 @@ pub fn AssemblyPanel() -> Element {
         if let Some(d) = donor.read().clone() {
             RestrictionPlans { donor: d.clone(), pick: donor_pick.read().clone() }
             InFusionPlan { donor: d.clone(), pick: donor_pick.read().clone() }
-            GatewayPlan { donor: d, _pick: donor_pick.read().clone() }
+            GatewayPlan { donor: d.clone(), _pick: donor_pick.read().clone() }
+            TaPlan { donor: d, pick: donor_pick.read().clone() }
         }
 
         details { class: "paste-fragment",
@@ -1402,6 +1404,134 @@ fn first_reason(tries: &[Result<gateway::Gateway, gateway::GatewayError>]) -> St
         .find_map(|t| t.as_ref().err())
         .map(|e| e.0.clone())
         .unwrap_or_else(|| "no reaction is possible between these two".into())
+}
+
+/// A PCR product straight into a T-vector, with no site to match at all.
+///
+/// The vector is opened with a single cutter and given its T overhangs,
+/// which is how a home-made T-vector is really made (a blunt cutter, then
+/// Taq and dTTP). The insert is the feature picked above.
+///
+/// The panel's job is not to celebrate the ligation — TA always works or
+/// always fails for reasons off the screen — but to answer the question it
+/// leaves behind: **the insert goes in both ways round, so which digest
+/// tells the two apart?** That is `screen`'s answer, reused.
+#[component]
+fn TaPlan(donor: Rc<Plasmid>, pick: String) -> Element {
+    let ori = use_ori();
+    let mut chosen = use_signal(String::new);
+    let Some(vector) = ori.plasmid.read().clone() else { return rsx! {} };
+
+    let singles: Vec<&'static Enzyme> = ori
+        .sites
+        .read()
+        .iter()
+        .filter(|(_, s)| s.len() == 1)
+        .map(|(e, _)| *e)
+        .collect();
+
+    let Some(region) = pick.parse::<usize>().ok().and_then(|i| donor.features.get(i)) else {
+        return rsx! {
+            h3 { "TA: an A into a T, no site at all" }
+            p { class: "muted small-text",
+                "Pick a feature above to put it into {vector.name} with no restriction site, no primer tail and no homology arm — just the A that Taq leaves."
+            }
+        };
+    };
+    let label = clean_name(&region.label);
+    let insert = donor.subseq(region.start, region.end);
+
+    let picked = singles.iter().copied().find(|e| e.name == chosen.read().as_str());
+    let built = picked.and_then(|e| {
+        let at = ori_core::enzymes::find_sites(&vector.seq, vector.circular, e)
+            .first()
+            .map(|s| s.cut)?;
+        let v = ta::t_vector(&vector, at).ok()?;
+        let i = ta::a_tailed(&insert, vec![]).ok()?;
+        Some((e, at, ta::clone_in(&v, &i)))
+    });
+
+    rsx! {
+        h3 { "TA: an A into a T, no site at all" }
+        p { class: "muted small-text",
+            "Taq leaves a single A on each 3′ end of {label} ({insert.len()} bp); a T-vector waits with a single T. Nothing has to match, and a T-vector cannot close on itself, because T does not pair with T."
+        }
+        if singles.is_empty() {
+            p { class: "muted small-text",
+                "No enzyme cuts {vector.name} exactly once, so there is nowhere simple to open it and add the T overhangs."
+            }
+        } else {
+            div { class: "form-row",
+                label { r#for: "ta-enzyme", "Open the vector with" }
+                select {
+                    id: "ta-enzyme",
+                    class: "ta-enzyme",
+                    onchange: move |e| chosen.set(e.value()),
+                    option { value: "", "Pick an enzyme…" }
+                    for e in singles.iter() {
+                        option { value: "{e.name}", "{e.name}" }
+                    }
+                }
+            }
+        }
+        match &built {
+            None => rsx! {},
+            Some((_, _, Err(e))) => rsx! { p { class: "warn small-text", "{e}" } },
+            Some((enzyme, at, Ok(t))) => {
+                let name = format!("{}_{}", crate::file_stem(&vector.name), crate::file_stem(&label));
+                let screen = t.how_to_tell(&name, &label);
+                rsx! {
+                    p { class: "verdict ta-verdict", "{t.verdict()}" }
+                    // Not a warning: it is a condition of the method, and it
+                    // is the reason most TA reactions that give nothing gave
+                    // nothing. Ori cannot read the polymerase off the bases,
+                    // so it says so rather than assuming.
+                    p { class: "muted small-text",
+                        "This only works if the product came off Taq or another non-proofreading polymerase: {ta::A_TAILING}."
+                    }
+                    // The question TA leaves behind, answered with the same
+                    // sentences the Library tab uses: a gel that tells two
+                    // constructs apart is one problem, not two.
+                    match &screen {
+                        Some(s) => rsx! {
+                            h4 { "Which digest tells them apart" }
+                            for (i , line) in s.lines(&[format!("{label} forward"), format!("{label} reverse")]).into_iter().enumerate() {
+                                p { key: "{i}", class: if i == 0 { "screen-line strong-line" } else { "screen-line" }, "{line}" }
+                            }
+                            if s.best().is_none() {
+                                p { class: "warn small-text",
+                                    "Nothing on the gel separates them, so sequence across the junction or screen by PCR with one primer in the insert."
+                                }
+                            }
+                        },
+                        None => rsx! {},
+                    }
+                    for (which , p) in t.as_plasmids(&name, &label).into_iter().enumerate() {
+                        button {
+                            class: "chip",
+                            title: "Build this orientation and open it",
+                            onclick: {
+                                let (p, enzyme, at) = (p.clone(), enzyme.name, *at);
+                                move |_| {
+                                    let p = p.clone();
+                                    let n = p.len();
+                                    let msg = format!(
+                                        "{} · {n} bp · TA into a {enzyme}-opened vector at {} · one of two orientations",
+                                        p.name,
+                                        at + 1
+                                    );
+                                    ori.replace_then(&p.name.clone(), move |ori| {
+                                        ori.open(p, true, Some(msg));
+                                    });
+                                }
+                            },
+                            if which == 0 { "Build forward" } else { "Build reverse" }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What the plate will look like, in the words somebody would use.

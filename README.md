@@ -32,7 +32,7 @@ of judgements that actually take the time, and each one is a verdict with the re
 
 ## Cloning
 
-Five methods, all of which build the real product — annotations and all — rather than a nameless
+Six methods, all of which build the real product — annotations and all — rather than a nameless
 circle:
 
 - **Restriction cloning.** Which ends join (same overhang *and* same direction: KpnI's 3′ `GTAC`
@@ -43,6 +43,9 @@ circle:
   of internal sites.
 - **In-Fusion**: open the vector with any single enzyme and amplify the insert with two primers
   that copy the cut ends. Nothing has to match between the two molecules.
+- **TA**: a PCR product straight in, on the single A that Taq leaves. Never directional, so Ori
+  names the digest that tells the two orientations apart instead of pretending otherwise — and
+  says plainly that a proofreading polymerase leaves no A, which is how TA usually fails.
 - **Gateway**: site-specific recombination, BP and LR, with no enzyme that cuts DNA at all. Ori
   holds no `att` sequences — it reads the sites off the annotations your vector file already
   carries, and finds the crossover by looking for the stretch the two partners share. So a site
@@ -95,12 +98,12 @@ Try it without a file: `?sample=puc19`, `?sample=pbr322`.
 ## Tests
 
 ```sh
-cargo test -p ori-core                      # 471 unit tests
+cargo test -p ori-core                      # 479 unit tests
 cargo test -p ori-app --no-default-features
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 58 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 59 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against

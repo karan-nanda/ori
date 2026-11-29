@@ -381,11 +381,12 @@ The technical follow-ups below are still live, but none of them is what wins a t
    but no longer for want of a database — see "Auto-annotation" below for what was scoped on
    2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
    decision to take is a licensing one, not a technical one.
-2. **Restriction cloning is done** (2026-11-19, see "Restriction cloning" below), **In-Fusion**
-   (2026-11-29, `infusion.rs`) and **Gateway** (2026-11-29, `gateway.rs`) with it. Only TA is
-   left, and it is the simplest of them. Note Gateway was *not* a day's work on `ligate.rs`, as
-   this item used to claim: it cuts nothing and ligates nothing. It went on the annotations
-   instead — see its own section.
+2. **Every everyday cloning method is now built**: restriction (2026-11-19), **In-Fusion**,
+   **Gateway** and **TA** (all 2026-11-29, `infusion.rs`, `gateway.rs`, `ta.rs`), alongside
+   Gibson and Golden Gate in `assembly.rs`. Nothing on SnapGene's cloning list is missing.
+   Two corrections to what this item used to say: Gateway was *not* a day's work on `ligate.rs`
+   (it cuts nothing and ligates nothing — it went on the annotations), and TA, which looked like
+   the trivial one, is what found a four-day-old bug in `ligate::End::joins`. See their sections.
 3. **Assembly follow-ups are done** (`7fee284`): a donor file is read for its fragments without
    being opened. The one judgement left is that the donor is forgotten on a tab switch, since it
    lives in the panel rather than in `AssemblyState` — fine for pick-file-pick-part-add, worth
@@ -1351,6 +1352,69 @@ so the product has part of it."
 tests check the carried bases against the source molecule rather than the coordinates — `bla` in
 the product is the same bases as `bla` in pBR322, read off both and compared. A coordinate out by
 four is a feature pointing at somebody else's codons, and on a map it looks entirely correct.
+
+## TA, and the bug it found in `ligate` (`ta.rs`, 2026-11-29)
+
+The last everyday cloning method, and the smallest: Taq leaves a single non-templated **A** on
+each 3′ end of its product, a T-vector waits with a single **T**, A pairs with T, done. No
+restriction site, no primer tail, no homology arm.
+
+**Designing it found a real bug in `ligate.rs`, four days old and in shared code.** TA joins a 3′
+A to a 3′ T, and `End::joins` compared the two overhangs for **equality** — A is not T, so TA
+could not be expressed at all.
+
+The rule was simply wrong. Two protruding single strands anneal when they are **reverse
+complements**, and `End::seq` reads each one 5′→3′ along its own strand. Nothing had noticed
+because *every overhang left by a palindromic site is its own reverse complement*: GATC, AATT,
+TGCA and GTAC satisfy both rules, and they are exactly the enzymes the module's examples and
+tests are written about. BamHI against BglII, KpnI against Acc65I — all self-complementary, all
+passing either way.
+
+A non-palindromic cutter settles it with no argument: BsaI leaves ACCG against CGGT, so pBR322
+cut once with BsaI was reported as unable to re-close — when a molecule cut once re-closing is
+precisely the religation that phosphatase is in the protocol to prevent. `self_closes` was wrong
+for every such enzyme, and with it the background-colony warning in `ligate::plans` and the one
+`infusion` borrows.
+
+**All 471 tests passed before the fix and all 471 after.** That is the whole lesson: the existing
+tests could not tell the two rules apart, because every one of them was written about an enzyme
+where the rules agree. The new test is therefore written over the **whole catalogue** rather than
+a chosen enzyme — every molecule cut once must close again, whatever cut it was — and it asserts
+that it saw at least one asymmetric overhang, so it cannot quietly decay into a test that only
+meets self-complementary ends. Reverting the comparison makes it fail on Acc36I (CTGT against
+ACAG), which is how it was checked to bite.
+
+### What TA itself is, once the foundation is right
+
+Almost nothing, and deliberately so. `ligate::insert_into` already answers "every way this insert
+goes into this vector", and once the ends are built correctly it gives both orientations without
+being asked. So `ta.rs` builds the two pieces and otherwise gets out of the way:
+
+- **It is never directional.** Both vector ends are a T and both insert ends an A, so the insert
+  goes in both ways and about half the colonies are backwards. Nothing can be done about that at
+  the bench, so the panel does not complain about it — it answers the question it creates,
+  *which digest tells the two apart*, by handing both molecules to `screen::tell_apart`. A gel
+  that separates two constructs is one problem whether they differ by an insert or by which way
+  round it went, and it was already solved.
+- **A T-vector cannot close on itself**, which is its one advantage over a single-enzyme digest,
+  and it is **derived**: T does not pair with T, so `self_closes` is false. Under the old equality
+  rule two T ends compared equal and a T-vector was reported as re-closing — the exact opposite
+  of the truth, and a second reason the `joins` fix had to come first.
+- **The failure Ori cannot see** is the one that matters most: a proofreading polymerase (Pfu,
+  Phusion, Q5) leaves a blunt product with no A, and blunt into a T-vector gives nothing at all,
+  with no clue why. Nothing in the bases records which enzyme made them, so this is **stated as a
+  condition of the method** rather than guessed at — and stated with the fix, which is twenty
+  minutes with Taq and dATP rather than a redesign. `A_TAILING` holds that sentence in one place.
+
+The vector is opened with a single cutter and given its T overhangs, which is how a home-made
+T-vector is actually made (a blunt cutter, then Taq and dTTP) and reuses In-Fusion's picker.
+
+Product length is vector + insert + **2**, because each junction's A:T is a base pair that was in
+neither parent. `drive59.py` checks that number rather than trusting it, and checks the two
+orientations come out the same length and give **different lanes** on the digest named — a digest
+that cannot actually separate them would be a decorative answer.
+
+479 core tests, 59 browser scripts.
 
 ## Gateway, and the database it turned out not to need (`gateway.rs`, 2026-11-29)
 
