@@ -6,6 +6,7 @@ pub mod align;
 pub mod colonies;
 pub mod compare;
 pub mod ab1;
+pub mod annotate;
 pub mod assembly;
 pub mod digest;
 pub mod dna;
