@@ -75,6 +75,10 @@ vector.
 - **ORFs** in six frames, circular-aware; codon optimisation and silent-mutation rescues.
 - **Editing** that keeps annotations on the bases they describe: an edit inside a gene keeps it, an
   edit over it removes it, an edit at an edge trims it — and you are told which.
+- **Naming the parts of an unannotated file**, by matching it against constructs in your own
+  library — no built-in catalogue, deliberately (see below). Each part is reported as a
+  measurement with its source, `bla — 100% of pBR322 3293..4153`, never as a bare label, and
+  the provenance is written into the annotation so it survives being saved and sent on.
 - **A library, a history and team sync**, all as ordinary files on a drive you already back up. The
   history says who changed what and when, with Restore; two people converge on one file with no
   server and no account.
@@ -98,12 +102,12 @@ Try it without a file: `?sample=puc19`, `?sample=pbr322`.
 ## Tests
 
 ```sh
-cargo test -p ori-core                      # 479 unit tests
+cargo test -p ori-core                      # 489 unit tests
 cargo test -p ori-app --no-default-features
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 59 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 60 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against
@@ -129,8 +133,12 @@ identifiers are American.
 Ori is early and openly so. The analysis is well tested, the interface is young, and it has not
 been through anyone's IT review yet. What is deliberately missing:
 
-- **Auto-annotation** of common features is on hold — a licensing question about feature
-  databases, not a technical one.
+- **Auto-annotation against a public catalogue of parts** is not built, and the reason is
+  licensing rather than engineering: the one compiled library of named parts descends from a
+  commercial product's curation and ships from a GPL-3.0 repository with no separate statement,
+  which cannot go into an MIT-licensed app. Ori does the half that needs nobody's permission
+  instead, and names parts out of your own library. If you want `AmpR` recognised in a file with
+  no relatives on your bench, Ori will not do it yet.
 - **No code signing yet**, so Windows will warn on the installer.
 - **The audit trail's "who" is a name you type**, which Ori verifies against nothing. For a
   regulated team that is a label, not evidence. Making it evidence means signing revisions, which

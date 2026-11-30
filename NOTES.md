@@ -377,10 +377,12 @@ roughly in the order it decides a trial:
 
 The technical follow-ups below are still live, but none of them is what wins a team.
 
-1. **Auto-annotation** (finding AmpR, ori, lacZα and similar in unannotated files) is **on hold**,
-   but no longer for want of a database — see "Auto-annotation" below for what was scoped on
-   2026-11-13. Don't restart the old approach (harvesting features out of `tools/refs/`); the
-   decision to take is a licensing one, not a technical one.
+1. **Auto-annotation is half built** (2026-11-29, `annotate.rs`): parts are named out of the
+   user's **own library**, as measurements with their source, which needs no curated library and
+   nobody's licence. See "Naming parts by measuring them" below. What is still on hold is the
+   other half — recognising a part in a file with no relatives on the bench, which needs a public
+   catalogue — and **that is still a licensing decision, not a technical one**. Don't restart the
+   old approach of harvesting features out of `tools/refs/`.
 2. **Every everyday cloning method is now built**: restriction (2026-11-19), **In-Fusion**,
    **Gateway** and **TA** (all 2026-11-29, `infusion.rs`, `gateway.rs`, `ta.rs`), alongside
    Gibson and Golden Gate in `assembly.rs`. Nothing on SnapGene's cloning list is missing.
@@ -1979,6 +1981,73 @@ tell. If this is built, it needs the hedge the protein strip and the inferred fr
 the identity shown as a match against a named reference with its percentage, not as a bare label.
 That is also the shape of the smaller version worth considering first — "this 1,200 bp stretch is
 98% identical to pBR322 86..1276" is a measurement, and needs no curated library at all.
+
+## Naming parts by measuring them (`annotate.rs`, 2026-11-29)
+
+Auto-annotation, built at last — but only the half that needs nobody's permission. **The
+licensing decision above is untouched and still open.** Nothing here uses a curated library, and
+none was downloaded.
+
+What was built is the smaller version the section above already identified as worth doing first:
+*"this 1,200 bp stretch is 98% identical to pBR322 86..1276" is a measurement, and needs no
+curated library at all.* The references are **sequences the user already has** — their library,
+the file open beside this one. For a team that is not second best: constructs on one bench are
+made from each other, so an unannotated backbone is usually annotated already three entries away,
+under the name that team uses, which no public database knows.
+
+Near-exact matching is the right tool because **engineered parts are copied, not inherited** — an
+AmpR cassette moved between vectors is the same bases, not a homologue. `align` already places a
+few hundred bases on a molecule on either strand for sequencing reads, so it is reused whole: no
+new aligner, no scoring matrix.
+
+**It reports a measurement and never a bare label**, which is the whole design. Everything else in
+Ori reports something measured; naming a feature asserts an identity, and a map reading `AmpR`
+over a kanamycin cassette is worse than a blank map because nothing downstream can tell. So every
+hit is `bla — 100% of pBR322 3293..4153`, and the provenance goes into the annotation's own
+`/note`, so it survives being saved and mailed to somebody. `suggest` proposes and `apply`
+accepts; Ori never does the second on its own.
+
+### Three bugs, and which kind of test caught which
+
+- **A unit test caught the strand.** `feature_seq` already returns a part read 5′→3′ along its
+  own strand, so composing that with the alignment's strand double-counts. Every reverse-strand
+  gene was placed the right way up on the wrong strand — `bla` came back as the reverse
+  complement of itself, on bases that were otherwise exactly correct. The alignment's strand *is*
+  the answer.
+- **Running it for real caught two more, and every assertion was happy with both.** Against three
+  real vectors the verdict read *"covering 164% of mystery.gb"*: coverage summed overlapping
+  proposals instead of taking their union. And the same gene arrived three times under three
+  names — pBR322's `bla`, a Gateway vector's `ampR`, and a `mobile_element` over the same 858
+  bases — because deduplication matched on the label as well as the stretch.
+- **The browser check caught a design error, not a coding one.** `suggest` skipped any reference
+  whose bases equalled the query's, on the reasoning that "a molecule cannot recognise itself".
+  That is wrong: holding pBR322 in your library and opening an unannotated copy of pBR322 is the
+  single most useful thing the feature does. What makes a hit redundant is the query *already
+  carrying that annotation*, which `already` answers directly — so the identical-but-bare file is
+  fully recognised and the identical-and-annotated one offers nothing fresh, with no special case
+  for either.
+
+### One stretch is one proposal, carrying the other names
+
+The fix to the third-name problem is worth more than the bug. Two files agreeing that a stretch is
+*something* while disagreeing about what to call it is the strongest evidence this module can
+produce, and one of those names is probably the reader's own — so the alternatives are shown
+rather than collapsed. It correctly reports `pUC ori` **also called colE1 ori**, which is true:
+the pUC origin is a colE1-type origin. A vague kind never wins the name over a specific one
+(`mobile_element` loses to `bla` over the same bases), and ties break deterministically so the
+answer does not depend on the order the references arrived in.
+
+### Trap worth remembering
+
+The placement test finds its reference feature **by position, not by name**: pBR322 labels four
+different features `bla` — the gene, the CDS, the signal peptide and the mature peptide — so
+pairing them by name compares one span against another and reads exactly like a strand bug. This
+is the same trap the `ligate` round-trip tests hit, and it caught me a second time.
+
+Also: the Features tab lists computed ORFs alongside the file's own annotations, so counting rows
+calls a stripped file "14 features" when every one is an ORF Ori worked out for itself.
+
+489 core tests, 60 browser scripts.
 
 ## The library
 

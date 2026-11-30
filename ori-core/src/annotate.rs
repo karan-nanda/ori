@@ -216,11 +216,16 @@ pub fn suggest(query: &Plasmid, references: &[&Plasmid], identity: f64) -> Sugge
     }
 
     for reference in references {
-        // A molecule does not recognise itself: every part would match at
-        // 100% and the answer would be the question.
-        if reference.seq == query.seq {
-            continue;
-        }
+        // A reference with the *same bases* as the query is not skipped,
+        // though the first version skipped it as "a molecule cannot
+        // recognise itself". That was wrong, and the browser check is what
+        // showed it: holding pBR322 in your library and opening an
+        // unannotated copy of pBR322 is not a degenerate case, it is the
+        // single most useful thing this feature does. What makes a hit
+        // redundant is the query *already having that annotation*, which
+        // `already` answers directly — so the identical-but-bare file is
+        // fully recognised and the identical-and-annotated one offers
+        // nothing fresh, both without a special case.
         for f in &reference.features {
             let flen = region_len(reference.len(), reference.circular, f.start, f.end);
             if flen < MIN_FEATURE || is_whole_record(f, reference) {
@@ -513,8 +518,14 @@ mod tests {
     /// so rather than looking like a failure to find anything.
     #[test]
     fn what_it_refuses() {
+        // A fully annotated molecule offered its own annotations back has
+        // nothing *fresh* to add, and says so — rather than being refused
+        // outright, which would also refuse the useful case of an
+        // unannotated copy of something already in the library.
         let p = pbr322();
-        assert!(suggest(&p, &[&p], USUAL_IDENTITY).is_empty(), "a molecule must not recognise itself");
+        let itself = suggest(&p, &[&p], USUAL_IDENTITY);
+        assert_eq!(itself.fresh().count(), 0, "it already has every one of them");
+        assert!(itself.hits.iter().all(|h| h.already));
 
         let none = suggest(&stripped(&p), &[], USUAL_IDENTITY);
         assert!(none.is_empty());

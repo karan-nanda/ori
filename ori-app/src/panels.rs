@@ -1,12 +1,14 @@
 ﻿//! Right-hand tool panels.
 
 use dioxus::prelude::*;
+use ori_core::annotate;
 use ori_core::digest;
 use ori_core::excise;
 use ori_core::fold;
 use ori_core::fusion;
 use ori_core::enzymes::{Enzyme, Overhang};
 use ori_core::pcr;
+use ori_core::plasmid::Plasmid;
 use ori_core::primer::{self, TmConditions};
 use ori_core::sequencing;
 
@@ -52,6 +54,116 @@ pub fn Panels() -> Element {
     }
 }
 
+/// Naming the parts of a molecule out of the ones you already have.
+///
+/// Lives in the Features tab because that is where somebody notices the
+/// problem: they open a file and the list is empty. It offers rather than
+/// acts — every row is a measurement with its source, and nothing reaches
+/// the molecule until Add is pressed.
+#[component]
+fn Recognise() -> Element {
+    let ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let mut asked = use_signal(|| false);
+
+    let library = ori.library.read();
+    let refs: Vec<&Plasmid> = library.entries().iter().collect();
+    let have = refs.len();
+
+    rsx! {
+        div { class: "recognise",
+            if !asked() {
+                button {
+                    class: "chip",
+                    disabled: have == 0,
+                    onclick: move |_| asked.set(true),
+                    "Recognise parts from my library"
+                }
+                if have == 0 {
+                    p { class: "muted small-text",
+                        "Nothing to recognise from yet. Ori names parts by matching against constructs in your own library — add some in the Library tab, and an unannotated file can be read against them. It has no built-in catalogue of parts, deliberately: see SECURITY.md and NOTES.md."
+                    }
+                } else {
+                    p { class: "muted small-text",
+                        "Matches this sequence against the {have} construct(s) in your library and offers the parts it finds. Each is a measurement, not an identification."
+                    }
+                }
+            } else {
+                {
+                    let found = annotate::suggest(&p, &refs, annotate::USUAL_IDENTITY);
+                    let fresh: Vec<annotate::Hit> = found.fresh().cloned().collect();
+                    let verdict = found.verdict(&p);
+                    rsx! {
+                        p { class: "verdict anno-verdict", "{verdict}" }
+                        if !fresh.is_empty() {
+                            table { class: "list anno-list",
+                                tbody {
+                                    for h in fresh.iter().cloned() {
+                                        {
+                                            let len = h.len(p.len(), p.circular);
+                                            let line = h.line();
+                                            let also = h.also_line();
+                                            rsx! {
+                                                tr {
+                                                    td { class: "num", "{len} bp" }
+                                                    td {
+                                                        div { class: "name", "{line}" }
+                                                        if let Some(a) = also {
+                                                            div { class: "muted small-text", "{a}" }
+                                                        }
+                                                    }
+                                                    td {
+                                                        button {
+                                                            class: "chip",
+                                                            onclick: {
+                                                                let h = h.clone();
+                                                                move |_| {
+                                                                    let next = annotate::apply(
+                                                                        &ori.plasmid.read().clone().unwrap(),
+                                                                        std::slice::from_ref(&h),
+                                                                    );
+                                                                    ori.open(next, true, None);
+                                                                }
+                                                            },
+                                                            "Add"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "panel-controls",
+                                button {
+                                    class: "primary",
+                                    onclick: {
+                                        let all = fresh.clone();
+                                        move |_| {
+                                            let next = annotate::apply(
+                                                &ori.plasmid.read().clone().unwrap(),
+                                                &all,
+                                            );
+                                            let n = all.len();
+                                            ori.open(next, true, Some(format!("{n} part(s) added, each named from your library")));
+                                        }
+                                    },
+                                    "Add all {fresh.len()}"
+                                }
+                                button { class: "ghost", onclick: move |_| asked.set(false), "Done" }
+                            }
+                        } else {
+                            div { class: "panel-controls",
+                                button { class: "ghost", onclick: move |_| asked.set(false), "Done" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn FeaturesPanel() -> Element {
     let mut ori = use_ori();
@@ -82,6 +194,7 @@ fn FeaturesPanel() -> Element {
                 "This file has no annotations. Turn on ORFs below to find the protein-coding regions."
             }
         }
+        Recognise {}
         table { class: "list",
             tbody {
                 for i in vis {
