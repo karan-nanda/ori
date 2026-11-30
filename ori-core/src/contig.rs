@@ -121,6 +121,16 @@ pub struct Contig {
     pub strands: Vec<u8>,
     pub reads: Vec<Placed>,
     pub disagreements: Vec<Disagreement>,
+    /// Bases at the end of the contig that read the same as its start, when
+    /// there are enough of them to mean something.
+    ///
+    /// This is what a plasmid walked right round looks like: the last reads
+    /// run back into the first, and the join is written twice — 141 bases of
+    /// tandem duplication in the case that found this, in a contig longer
+    /// than the molecule it came from. It is *also* what a direct repeat
+    /// looks like, and the reads cannot tell the two apart, so Ori reports
+    /// the measurement and neither trims the contig nor closes it.
+    pub ends_repeat: Option<usize>,
 }
 
 impl Contig {
@@ -205,6 +215,20 @@ impl Contig {
                 ),
             ));
         }
+        // The duplicated join of a circle read right round, on the molecule
+        // where it will be seen: it is the one thing here somebody has to
+        // act on, since those bases are written twice.
+        if let Some(n) = self.ends_repeat {
+            features.push(feature(
+                "repeat_region",
+                "same as the start",
+                self.bases.len() - n,
+                self.bases.len(),
+                Strand::None,
+                "these bases also read at the start of the contig: a circle read right round, \
+                 or a repeat — the reads cannot say which",
+            ));
+        }
         Plasmid {
             name: name.to_string(),
             description: format!("Contig assembled from {} sequencing read(s)", self.reads.len()),
@@ -252,7 +276,23 @@ impl Assembly {
     /// reads that joined nothing, which belong in the same sentence as the
     /// contig rather than in a panel somebody has to go and find.
     pub fn summary(&self) -> String {
+        // Nothing came out: then the reasons *are* the answer, so they are
+        // given rather than the count. The reasons differ — a read too
+        // short to carry an overlap and a read of one base repeated, which
+        // seeds a contig and then cannot be aligned back to it, are not the
+        // same news — and one sentence covering both said neither.
+        if self.contigs.is_empty() && !self.unplaced.is_empty() {
+            let why: Vec<String> =
+                self.unplaced.iter().map(|(n, w)| format!("{n} ({w})")).collect();
+            return format!("Nothing to join: {}.", why.join("; "));
+        }
         let mut s = self.about_contigs();
+        if let Some(n) = self.contigs.first().and_then(|c| c.ends_repeat) {
+            s += &format!(
+                " Its last {n} bases read the same as its first: either it was read right round a \
+                 circle, or those bases are a repeat — the reads cannot say which."
+            );
+        }
         if !self.unplaced.is_empty() {
             let names: Vec<&str> = self.unplaced.iter().map(|(n, _)| n.as_str()).collect();
             s += &format!(" {} read(s) joined nothing: {}.", names.len(), names.join(", "));
@@ -401,6 +441,16 @@ pub fn assemble(reads: &[Read]) -> Assembly {
 
         let (contig, lost) = finish(reads, &members, bases);
         out.unplaced.extend(lost);
+        // Sequence no read could be placed back on is not a contig, it is a
+        // leftover of how it was built. A read of one base repeated — a
+        // poly-A tail, a tract of Ns — seeds a contig and then cannot be
+        // aligned to it, because every one of its 12-mers is a repeat and a
+        // repeat votes for nothing. The sequence was still on screen, with
+        // no read behind it and a summary that called it one read and said
+        // in the same breath that the read had joined nothing.
+        if contig.reads.is_empty() {
+            continue;
+        }
         out.contigs.push(contig);
     }
 
@@ -498,7 +548,31 @@ fn finish(reads: &[Read], members: &[usize], bases: Vec<u8>) -> (Contig, Vec<(St
         }
     }
 
-    (Contig { bases, depth, strands, reads: placed, disagreements }, lost)
+    let ends_repeat = ends_repeat(&bases);
+    (Contig { bases, depth, strands, reads: placed, disagreements, ends_repeat }, lost)
+}
+
+/// How many bases at the end of a contig read the same as its start.
+///
+/// Measured by aligning the contig's own tail against the rest of it, which
+/// is the same local alignment everything else here uses — so what counts as
+/// a match is one decision in one place.
+fn ends_repeat(bases: &[u8]) -> Option<usize> {
+    let n = bases.len();
+    // Nothing to compare: the tail and the head would be the same bases.
+    if n < MIN_OVERLAP * 4 {
+        return None;
+    }
+    let tail_len = (n / 3).min(600);
+    let (head, tail) = (&bases[..n - tail_len], &bases[n - tail_len..]);
+    let a = align::align(head, false, tail)?;
+    // It has to be the *start* it repeats, and read the same way round. A
+    // tail matching the middle is an ordinary internal repeat and says
+    // nothing about the ends.
+    if a.strand == Strand::Reverse || a.start > MIN_OVERLAP {
+        return None;
+    }
+    (a.covered() >= MIN_OVERLAP && a.identity() >= MIN_IDENTITY).then(|| a.covered())
 }
 
 const BASES: [u8; 4] = *b"ACGT";
@@ -848,5 +922,151 @@ mod tests {
             String::from_utf8_lossy(&one.contigs[0].bases),
             String::from_utf8_lossy(&two.contigs[0].bases)
         );
+    }
+
+    /// A read of one base repeated — a poly-A tail, a tract of Ns, a trace
+    /// that failed — seeds a contig and then **cannot be aligned back to
+    /// it**, because every 12-mer of it is a repeat and a repeat votes for
+    /// nothing. That left a contig on screen with no read behind it, zero
+    /// depth from end to end, and a summary that called it one read while
+    /// saying in the same breath that the read had joined nothing.
+    ///
+    /// Sequence no read can be placed on is not a contig. It is a leftover
+    /// of how the contig was built.
+    #[test]
+    fn sequence_no_read_can_be_placed_on_is_not_a_contig() {
+        let flat = Read { name: "q0".into(), bases: vec![b'A'; 200], quality: vec![0; 200] };
+        let a = assemble(&[flat]);
+        assert!(a.contigs.is_empty(), "{:?}", a.contigs.first().map(|c| c.len()));
+        assert_eq!(a.unplaced.len(), 1);
+        // And the answer says which of the two reasons it was, since "too
+        // short to overlap" and "would not place" are different news.
+        assert!(a.summary().contains("q0"), "{}", a.summary());
+        assert!(a.summary().contains("did not place"), "{}", a.summary());
+    }
+
+    /// A walk that goes right round a plasmid runs back into where it
+    /// started, and the join is then written **twice**: in the case that
+    /// found this, a 4,502-base contig of a 4,361-base molecule, with 141
+    /// bases duplicated and nothing said about it.
+    ///
+    /// Ori will not close the circle — the same overlap is what a direct
+    /// repeat looks like — but it must not stay quiet either, so it
+    /// measures the repeat and hands the measurement over with both
+    /// readings of it.
+    #[test]
+    fn a_circle_read_right_round_says_its_ends_repeat() {
+        let p = pbr322();
+        let n = p.len();
+        let mut reads = Vec::new();
+        let (mut at, mut i) = (0usize, 0);
+        while at < n + 400 {
+            reads.push(read_of(&p, &format!("w{i}"), at, 800, false));
+            at += 600;
+            i += 1;
+        }
+        let a = assemble(&reads);
+        let c = &a.contigs[0];
+        assert!(c.len() > n, "the walk went right round: {} vs {n}", c.len());
+        let repeat = c.ends_repeat.unwrap_or_else(|| panic!("{} bases, no repeat found", c.len()));
+        // The measurement is the overlap itself, so it has to agree with
+        // the arithmetic rather than merely being non-zero.
+        assert!(
+            repeat.abs_diff(c.len() - n) < 20,
+            "{repeat} bases claimed, {} actually duplicated",
+            c.len() - n
+        );
+        assert!(a.summary().contains("read the same as its first"), "{}", a.summary());
+        // And it is on the molecule, where somebody will see it.
+        let built = c.to_plasmid("walked");
+        let f = built
+            .features
+            .iter()
+            .find(|f| f.kind == "repeat_region")
+            .unwrap_or_else(|| panic!("no repeat feature"));
+        assert_eq!(f.end, built.seq.len());
+        assert_eq!(f.end - f.start, repeat);
+
+        // A contig that does *not* run round says nothing of the kind: this
+        // must not fire on every assembly.
+        let short = assemble(&[read_of(&p, "a", 0, 800, false), read_of(&p, "b", 600, 800, false)]);
+        assert_eq!(short.contigs[0].ends_repeat, None);
+    }
+}
+
+#[cfg(test)]
+mod sweep {
+    use super::*;
+    use crate::plasmid::Plasmid;
+
+    fn rng(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    /// Forty piles of reads nobody chose, taken from random places on a
+    /// real plasmid, in random lengths, either way round.
+    ///
+    /// Every hand-written test here is a case somebody thought of, and the
+    /// bug that mattered most in this module — a contig with no read behind
+    /// it — was in a case nobody did. The claim checked is the only one
+    /// that must never break: **every base of every contig is a base of the
+    /// molecule the reads came from**, in that order. A contig that is
+    /// nearly right is the worst thing this module can produce, because
+    /// everything downstream is built on it.
+    #[test]
+    fn a_random_pile_never_invents_a_base() {
+        let p = Plasmid::parse(include_bytes!("../../samples/pBR322.gb"), "x").unwrap();
+        let n = p.len();
+        let doubled: Vec<u8> = p.seq.iter().chain(p.seq.iter()).copied().collect();
+        let mut st = 99u64;
+        for round in 0..40 {
+            let start = (rng(&mut st) as usize) % n;
+            let count = 2 + (rng(&mut st) as usize) % 4;
+            let mut reads = Vec::new();
+            let mut spec = Vec::new();
+            let mut at = start;
+            for i in 0..count {
+                let len = 400 + (rng(&mut st) as usize) % 500;
+                let rev = rng(&mut st).is_multiple_of(2);
+                let mut bases: Vec<u8> = (0..len).map(|k| p.seq[(at + k) % n]).collect();
+                if rev {
+                    bases = dna::revcomp(&bases);
+                }
+                let q: Vec<u8> = (0..len).map(|k| if k < 20 || k + 40 > len { 8 } else { 45 }).collect();
+                spec.push((at, len, rev));
+                reads.push(Read { name: format!("r{i}"), bases, quality: q });
+                // Step less than the trimmed length, so consecutive reads
+                // always overlap.
+                at = (at + len / 2) % n;
+            }
+            let a = assemble(&reads);
+            for c in &a.contigs {
+                let s = String::from_utf8_lossy(&c.bases).to_string();
+                let hay = String::from_utf8_lossy(&doubled).to_string();
+                // A contig seeded on a reverse read is written on the
+                // other strand, which is a correct answer about the same
+                // molecule: nothing in a pile of traces says which strand
+                // is "the" strand.
+                let rc = String::from_utf8_lossy(&dna::revcomp(&c.bases)).to_string();
+                if !hay.contains(&s) && !hay.contains(&rc) {
+                    let good = (1..=s.len()).take_while(|&k| hay.contains(&s[..k])).count();
+                    panic!(
+                        "round {round}: contig of {} bases diverges at {good}; reads {:?}; placed {:?}; around: {}",
+                        c.len(), spec, c.reads.iter().map(|r| (r.name.clone(), r.strand, r.start, r.end, r.mismatches, r.indels)).collect::<Vec<_>>(),
+                        &s[good.saturating_sub(30)..(good + 30).min(s.len())]
+                    );
+                }
+                assert_eq!(c.depth.len(), c.len());
+                assert_eq!(c.strands.len(), c.len());
+                for pl in &c.reads {
+                    assert!(pl.end <= c.len(), "round {round}: {pl:?} past the end");
+                    assert!(pl.start <= pl.end, "round {round}: {pl:?} backwards");
+                }
+                for d in &c.disagreements {
+                    assert!(d.at < c.len());
+                }
+            }
+        }
     }
 }

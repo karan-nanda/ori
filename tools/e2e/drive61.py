@@ -16,6 +16,11 @@ What it holds Ori to:
   20 bp floor by default. So the check reads the feature list the way a
   person does and insists the disagreement is *visible* there without
   touching anything.
+- **A circle read right round says so.** A walk that runs back into where
+  it started writes its join twice, and the contig is then longer than the
+  molecule. Ori cannot close it — the same overlap is what a direct repeat
+  looks like — so it has to hand over the measurement instead of the
+  silence.
 - **Reads that do not meet are not joined.** Two reads from opposite sides of
   the plasmid must produce the honest answer, not a sequence with an
   invented middle.
@@ -79,6 +84,16 @@ def build(seq):
         one("mix_b", 600, 800),
         one("mix_c", 1200, 800, edit=(100, "sub")),
     ]
+    # Right round the plasmid: the last reads run back into the first, so
+    # the join is written twice and Ori has to say so rather than hand over
+    # a contig longer than the molecule in silence.
+    walk = []
+    at, i = 0, 0
+    while at < len(seq) + 400:
+        walk.append(one(f"round_{i}", at, 800))
+        at += 600
+        i += 1
+    made["round"] = walk
     # Opposite sides of the plasmid: nothing overlaps.
     made["apart"] = [one("gap_a", 0, 800), one("gap_b", 2600, 800)]
     # A file that is not a trace at all, alongside reads that are.
@@ -160,16 +175,22 @@ async def main():
         res["disagree"] = await join(sets["disagree"])
         await pg.screenshot(path=f"{OUT}/61-disagreement.png")
 
-        # ---- 3. Reads from opposite sides: no join -----------------------
+        # ---- 3. A walk right round a circle ------------------------------
+        res["round"] = await join(sets["round"])
+        await pg.screenshot(path=f"{OUT}/61-right-round.png")
+
+        # ---- 4. Reads from opposite sides: no join -----------------------
         res["apart"] = await join(sets["apart"])
 
-        # ---- 4. A file that is not a trace ------------------------------
+        # ---- 5. A file that is not a trace ------------------------------
         res["junk"] = await join(sets["with_junk"])
 
         res["errors"] = errors
         await b.close()
 
     walk, dis, apart, junk = res["walk"], res["disagree"], res["apart"], res["junk"]
+    rnd = res["round"]
+    rnd_rows = " | ".join(rnd.get("rows", []))
     rows = " | ".join(walk.get("rows", []))
     dis_rows = " | ".join(dis.get("rows", []))
     # The contig has to be a real stretch of the plasmid. Compared against
@@ -202,6 +223,13 @@ async def main():
         "a disagreement is reported": "disagree" in dis["notice"],
         "and is visible in the list without being asked for": "variation" in dis_rows,
         "and names what the reads said": "read(s) called" in dis_rows or "/" in dis_rows,
+        # A walk right round duplicates its own join. Ori will not close
+        # the circle — the same overlap is what a direct repeat looks like —
+        # but a contig longer than the molecule, handed over in silence, is
+        # how those duplicated bases end up in somebody's construct.
+        "a circle read right round says its ends repeat": "read the same as its first" in rnd["notice"],
+        "and offers both readings of it": "repeat" in rnd["notice"] and "circle" in rnd["notice"],
+        "and marks the duplicated bases on the molecule": "same as the start" in rnd_rows,
         # The dangerous one. An invented join is worse than no answer.
         "reads that do not overlap are not joined": "do not join into one" in apart["notice"],
         "and it says which one is on screen": "longest is open" in apart["notice"],

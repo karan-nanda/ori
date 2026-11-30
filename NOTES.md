@@ -7,7 +7,12 @@ to pick up where we left off; of the four open items the previous session left, 
 decisions rather than code, so the choice offered was between them and the small technical
 leftovers. **Sanger assembly into contigs** was picked, and it is done: `contig.rs`, ten unit
 tests, `drive61.py`, and an entry on the start screen. See "Reads with nothing to check them
-against" below.
+against" below. It is pushed: <https://github.com/karan-nanda/ori>.
+
+**Then the instruction was "push it AND FIX THE BUGS", so a randomised sweep went looking for
+them and found two** — a contig with no read behind it, and a circle read right round whose
+duplicated join was handed over in silence. Both are fixed, both have a test that bites, and the
+sweep is kept. See "Two bugs a random sweep found" below.
 
 The thing to carry out of it is that **this file's reason for not building it was half right**.
 "Verification answers the question assembly was a means to" is true of every user who arrives
@@ -23,7 +28,7 @@ can see is not an annotation**: a disagreement is one base and the feature list 
 under 20 bp, so the one thing that must be seen was behind a checkbox. Both are fixed and both
 are written up below.
 
-**The tree is clean.** 499 core tests, 30 `ori-app` tests, 61 browser scripts, suite run end to
+**The tree is clean.** 502 core tests, 30 `ori-app` tests, 61 browser scripts, suite run end to
 end at 61/61 — `drive10` failed on the first pass for a reason that was not Ori's: `dx serve`
 rebuilt mid-run because a Rust file was edited while the suite was in flight, which `runall.py`'s
 own docstring warns about. It passes on its own.
@@ -3610,6 +3615,41 @@ mispriming, or a read whose good stretch barely clips the end looks like. The te
 alignment really happened (`covered() < MIN_OVERLAP`, `identity() > 0.9`) before asserting the
 refusal, so it cannot decay into proving nothing again. The other two mutations — using every
 read forward, and dropping the dissent — each fail two tests and one test respectively.
+
+### Two bugs a random sweep found that no written test would have
+
+Every test above is a case somebody thought of, so a sweep was added that assembles **forty
+piles of reads nobody chose** — random starts, random lengths, either way round, off a real
+plasmid — and asserts the one claim that must never break: every base of every contig is a base
+of the molecule the reads came from, in that order. A contig that is nearly right is the worst
+output this module can produce, since the map, the translations and the primers somebody orders
+are all built on it.
+
+Its first failure was the *test's* fault and worth writing down: a contig seeded on a reverse
+read is written on the other strand, which is a correct answer about the same molecule. Nothing
+in a pile of traces says which strand is "the" strand. The sweep now accepts either.
+
+The two real ones:
+
+**A contig with no read behind it.** A read of one base repeated — a poly-A tail, a tract of Ns,
+a trace that failed — is long enough to seed a contig and then **cannot be aligned back to it**,
+because every 12-mer of it is a repeat and `align.rs` makes a repeat vote for nothing. The
+sequence stayed on screen with zero depth from end to end and a summary that called it one read
+while saying in the same breath that the read had joined nothing. Sequence no read can be placed
+on is not a contig, it is a leftover of how the contig was built, and it is now dropped. The
+"nothing came out" sentence also gives the *reasons* now, since "too short to overlap" and
+"would not place" are different news and one sentence covering both said neither.
+
+**A circle read right round, duplicated in silence.** A walk that goes all the way round runs
+back into where it started, and the join is then written twice: 4,502 bases of a 4,361-base
+plasmid, 141 of them duplicated, handed over with nothing said. Ori still will not close the
+circle — the same overlap at both ends is exactly what a direct repeat looks like, and the reads
+cannot tell them apart — but staying quiet was the wrong half of that honesty.
+`Contig::ends_repeat` measures the overlap with the same local alignment everything else here uses, the
+summary offers both readings of it, and the duplicated stretch goes on the molecule as a
+`repeat_region` labelled `same as the start`. The test asserts the measurement agrees with the
+arithmetic (`repeat ≈ len − plasmid`) rather than merely being non-zero, and that an ordinary
+two-read contig reports nothing of the kind.
 
 ### In the app (`drive61.py`)
 

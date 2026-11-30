@@ -103,7 +103,7 @@ Try it without a file: `?sample=puc19`, `?sample=pbr322`.
 ## Tests
 
 ```sh
-cargo test -p ori-core                      # 499 unit tests
+cargo test -p ori-core                      # 502 unit tests
 cargo test -p ori-app --no-default-features
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
