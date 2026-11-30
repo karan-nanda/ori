@@ -208,6 +208,15 @@ Working and tested:
 - **Gibson / Golden Gate assembly**: stage fragments, design the primers, check the junctions,
   and open the assembled plasmid. Staged fragments survive opening another file, so pieces from
   several plasmids can be combined.
+- **Every everyday cloning method**, each building the real product with the vector's own
+  annotations on it rather than a nameless circle: **restriction** (`ligate.rs`), **In-Fusion**
+  (`infusion.rs`, two primers copying the cut ends), **Gateway** (`gateway.rs`, BP and LR, att
+  sites read off the file's own annotations) and **TA** (`ta.rs`, both ways round, with the
+  digest that tells them apart). Nothing on SnapGene's cloning list is missing; each has its own
+  section below.
+- **Naming the parts of an unannotated file** (`annotate.rs`) against the user's own library,
+  reported as a measurement with its source — never a bare label. This is half of
+  auto-annotation; the public-catalogue half is still a licensing decision.
 - **Junction shifting**: a Golden Gate overhang that would misligate is not only warned about —
   Ori offers the nearest positions the junction could sit at instead, one click each. Moving a
   junction trades bases between the two fragments either side and leaves the product identical,
