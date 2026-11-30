@@ -5,6 +5,7 @@
 pub mod align;
 pub mod colonies;
 pub mod compare;
+pub mod contig;
 pub mod ab1;
 pub mod annotate;
 pub mod assembly;

@@ -25,6 +25,7 @@ of judgements that actually take the time, and each one is a verdict with the re
 | **Is my construct right?** | Reads `.ab1` traces and says *confirmed*, *differs* or *not fully read*, naming every stretch nobody sequenced. Clicking a difference draws the peaks from each read that witnessed it. |
 | **Which colony do I pick?** | Judges a whole plate at once, groups the traces by name and names the one to pick — including when the answer is "none of them". A colony read right through with a silent change outranks a half-read clean one, deliberately. |
 | **What is actually in this tube?** | When a construct is not what its label says, it is usually something else on the same bench, so Ori names which one, out of your own library, from a sequence or from the traces. |
+| **What is this, if there is no file for it?** | Joins overlapping `.ab1` or FASTA reads into the sequence they came from, with no reference at all — and puts the weaknesses on the molecule: where each read sat, every stretch only one read reached, and every base the reads disagreed about. A contig is not a verified sequence, and Ori never lets it look like one. |
 | **Are these two the same molecule?** | A circular plasmid has no first base, so a diff reports thousands of differences for a molecule that is identical. Ori answers "the same molecule, written from a different start point" instead. |
 | **What will this PCR make?** | Every product the pair makes, the band sizes, and which primer anneals twice when you get two bands. |
 | **Which digest tells these apart?** | Judged as a *gel*: bands under 4% of the gel apart are one band, a doublet is one band, and an uncut lane ranks last, because an empty lane is also what a failed digest looks like. |
@@ -102,12 +103,12 @@ Try it without a file: `?sample=puc19`, `?sample=pbr322`.
 ## Tests
 
 ```sh
-cargo test -p ori-core                      # 489 unit tests
+cargo test -p ori-core                      # 499 unit tests
 cargo test -p ori-app --no-default-features
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 60 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 61 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against

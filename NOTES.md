@@ -1,8 +1,38 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-29
+Last updated: 2026-11-30
 
-**2026-11-29, latest session: the repo went public, and every everyday cloning method is now
+**2026-11-30, latest session: reads with nothing to check them against.** The instruction was
+to pick up where we left off; of the four open items the previous session left, all four were
+decisions rather than code, so the choice offered was between them and the small technical
+leftovers. **Sanger assembly into contigs** was picked, and it is done: `contig.rs`, ten unit
+tests, `drive61.py`, and an entry on the start screen. See "Reads with nothing to check them
+against" below.
+
+The thing to carry out of it is that **this file's reason for not building it was half right**.
+"Verification answers the question assembly was a means to" is true of every user who arrives
+with a design, and silently assumed there is always one. The feature that came out is not the
+assembly SnapGene has; it is the one Ori can defend — a contig that carries its own weaknesses
+as annotations on the molecule, because the one thing that makes it different from a deposited
+sequence is that nothing has checked it.
+
+Two older lessons turned up again, both within a day of first being written down. **A guard
+nothing exercises is not a guard**: deleting the overlap floor altogether left all eight tests
+passing, because the aligner had been refusing every example by itself. **An annotation nobody
+can see is not an annotation**: a disagreement is one base and the feature list hides anything
+under 20 bp, so the one thing that must be seen was behind a checkbox. Both are fixed and both
+are written up below.
+
+**The tree is clean.** 499 core tests, 30 `ori-app` tests, 61 browser scripts, suite run end to
+end at 61/61 — `drive10` failed on the first pass for a reason that was not Ori's: `dx serve`
+rebuilt mid-run because a Rust file was edited while the suite was in flight, which `runall.py`'s
+own docstring warns about. It passes on its own.
+
+The four open items from the previous session are **unchanged**, since none of them is code:
+the auto-annotation catalogue licence, code signing, a named security contact, and whether Ori
+ever grows a server.
+
+**2026-11-29: the repo went public, and every everyday cloning method is now
 built.** The instruction was to pick up where we left off and put Ori on GitHub, then "add
 in-fusion", "add gateway next", "add TA next" and "now lets do auto-annotation lets try it out".
 
@@ -68,9 +98,8 @@ browser scripts, suite run end to end at 60/60.
    Both are the first piece of infrastructure Ori has ever needed, and the end of "nothing leaves
    the building".
 
-Everything technical that is still open is small and written up in its own section below: Sanger
-assembly into contigs, a watched folder instead of download-and-upload for team sync, and the
-rescue follow-ups.
+Everything technical that is still open is small and written up in its own section below: a
+watched folder instead of download-and-upload for team sync, and the rescue follow-ups.
 
 **2026-11-20: the numbers were double-checked against somebody else's, and they
 hold.** The user's instruction was "double check everything, add more features, check for bugs —
@@ -214,6 +243,10 @@ Working and tested:
   sites read off the file's own annotations) and **TA** (`ta.rs`, both ways round, with the
   digest that tells them apart). Nothing on SnapGene's cloning list is missing; each has its own
   section below.
+- **Joining sequencing reads into a sequence** (`contig.rs`), for a tube with no file at all —
+  on the start screen, since it is the one route into Ori that starts without a molecule. The
+  contig opens as a construct carrying its own weaknesses as annotations: where each read sat,
+  every stretch one read reached, and every base the reads disagreed about.
 - **Naming the parts of an unannotated file** (`annotate.rs`) against the user's own library,
   reported as a measurement with its source — never a bare label. This is half of
   auto-annotation; the public-catalogue half is still a licensing decision.
@@ -433,8 +466,9 @@ roughly in the order it decides a trial:
   attached to a batch file, and a whole **plate of colonies** is judged at once with the one to
   pick named (2026-11-20, `colonies.rs`). That last one is the shape the work really has, and no
   tool on the market does it: they all verify one colony at a time and leave the decision — which
-  is the whole job — on the bench. What is still missing against SnapGene's own list is Sanger
-  assembly into contigs, which was a means to the question Ori now answers directly.
+  is the whole job — on the bench. Sanger assembly into contigs — the last thing on SnapGene's
+  list Ori could not do — landed on 2026-11-30 (`contig.rs`), not to catch up with that list but
+  for the case verification cannot serve at all: reads of something there is no file for.
 - **The everyday PCR question is answered** (2026-11-23, `pcr.rs`): what band will I see, and
   why did I get two or none. It is the third verdict-shaped answer after sequencing and
   comparison, and it completes the set around a primer — Tm (what to order), structure (will it
@@ -3511,8 +3545,92 @@ version of the "every colony is broken" test changed bases 100, 200 and 300 and 
 broke a protein; one of them was silent, and the test failed for the right reason. The fixtures
 now *ask* for a breaking or a silent change rather than assuming one.
 
-**Still open here:** Sanger *assembly* — merging overlapping reads into a contig — is not done,
-since verifying against the design answers the question assembly was a means to.
+**No longer open here:** Sanger *assembly* is built — see the section below. The reasoning that
+had kept it off the list was sound for the verification case and wrong about a different one.
+
+## Reads with nothing to check them against (`contig.rs`, 2026-11-30)
+
+Everything above answers *"is this the construct I designed?"*, and that is the better question
+whenever there is a design, because it can be answered with a verdict. This is the case where
+there is not one: a plasmid somebody sent in a tube, a stock with no file, an insert whose
+paperwork is lost. The reads are all there is, so the sequence has to come out of them agreeing
+with each other. That is why this file said for ten days that assembly was a means to a question
+Ori already answers — true of verification, and it quietly assumed every user arrives with a
+file.
+
+**It is the only thing in Ori whose output is not a verdict**, so the honesty had to be built
+differently. A contig is a claim nothing independent has checked, and on screen it looks exactly
+like a deposited sequence — same map, same translations, same digest, same primers designed off
+it. Everything that makes it weaker is therefore carried on the result and then *onto the
+molecule*:
+
+- **Depth is per base.** `Contig::read_once` counts the bases one read reached, and they become
+  `read once` features, so the stretches worth re-reading are on the map rather than in a panel.
+- **Disagreements are kept, not voted away.** The majority wins the base — a contig needs a base
+  — and the loser is reported with how many reads said it and at what quality, as a one-base
+  `variation` feature labelled `G/A`. A heterozygous position, a mixed culture and a miscall all
+  look identical here, and Ori says which it is by not pretending to know.
+- **Reads that join nothing are named**, in the same sentence as the answer.
+- **Gaps are not bridged.** Reads that do not overlap give more than one contig, and the count is
+  the answer: two contigs means a stretch nobody read, and joining them in the order they came
+  out of the aligner would invent it.
+
+The overlap engine is `align.rs`, the same local alignment that places a read on a plasmid, so
+the strand is decided by trying both and the dirty ends are clipped rather than counted as
+errors — and none of that can drift from what verification does with the same read. The walk is
+greedy, seeded on the longest read; when the contig stops growing, every member is **re-aligned
+to the finished contig** before anything votes. That costs one alignment per read and removes the
+whole class of bug where a coordinate was right when it was written down and wrong by the time it
+was read.
+
+### What it refuses to do
+
+- **It never closes a circle.** Overlapping sequence at both ends of a contig is what a plasmid
+  looks like and also what a direct repeat looks like, and the reads do not say which.
+- **It does not resolve a repeat longer than a read.** Nothing can — the information is not in
+  the reads. This is the reason a contig should still be verified against a design once there is
+  one.
+- **It does not merge an indel.** Where one read has a base its neighbours do not, the contig
+  keeps the length it was seeded with and the read's insertion is counted on `Placed::indels`.
+  Shifting every coordinate downstream on the word of one read is how a single miscall becomes a
+  frameshift in somebody's gene.
+
+### The guard that proved nothing, found the way it was found last time
+
+`MIN_OVERLAP` and `MIN_IDENTITY` are what stop two reads being welded together on a coincidence.
+Deleting both of them left **all eight tests passing**: in every case the aligner had already
+refused the read by itself, so nothing in the file was actually exercising the floor. This is the
+same lesson as `ligate::End::joins` a day earlier — *a test written about a convenient example
+proves nothing about the rule* — and it was found the same way, by breaking the code on purpose
+to see which test complained.
+
+Its replacement is a read that the aligner **does** place and Ori must refuse anyway: twenty-five
+bases of the molecule followed by three hundred of something else, which is what a chimera, a
+mispriming, or a read whose good stretch barely clips the end looks like. The test asserts the
+alignment really happened (`covered() < MIN_OVERLAP`, `identity() > 0.9`) before asserting the
+refusal, so it cannot decay into proving nothing again. The other two mutations — using every
+read forward, and dropping the dissent — each fail two tests and one test respectively.
+
+### In the app (`drive61.py`)
+
+It is on the **start screen**, beside opening a file and pasting bases, because those are the
+ways a molecule gets into Ori and this is the third one. Every other route into sequencing needs
+a construct already open, which is exactly what this case does not have.
+
+What comes out is an ordinary construct, dirty and unsaved, named after the tube rather than
+after one trace — `colonies::group`, the same rule the plate view uses, so `tube4_a.ab1`,
+`tube4_b.ab1` and `tube4_c.ab1` make `tube4`.
+
+Two things the browser check caught that no unit test would have:
+
+- **A stray file named the construct.** A `notes.txt` sitting in the trace folder parses as a
+  twenty-letter "read" (`dna::clean` keeps every letter), joins nothing — and still named the
+  result, because its name sorted first in the grouping. The contig is now named out of **its
+  own reads**, which is the only defensible rule: a sequence is named after what it was made of.
+- **A disagreement is one base, and the feature list hides anything under 20 bp by default.** The
+  one thing that must be seen would have sat behind a checkbox nobody had a reason to tick. So
+  joining reads that disagree turns `show_small` on. This is the Gateway junction lesson from the
+  day before, met again in a different place: an annotation nobody can see is not an annotation.
 
 ## Editing polish
 

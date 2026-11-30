@@ -186,6 +186,15 @@ button:disabled:hover { background: var(--surface); border-color: var(--border-s
 .paste textarea { width: 100%; font-family: var(--mono); font-size: 12.5px; padding: 9px 10px;
   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg);
   resize: vertical; }
+/* The third way a molecule gets into Ori: out of its own sequencing reads.
+   Quieter than opening a file because it is the rarer case, and its caveat
+   sits with it rather than in a dialog afterwards: a contig is a sequence
+   nothing has checked. */
+.join-reads { margin-top: 12px; display: grid; gap: 5px; }
+.join-reads > label { cursor: pointer; color: var(--accent); width: fit-content; font-size: 13.5px; }
+.join-reads > label:hover { text-decoration: underline; }
+.join-reads p { margin: 0; max-width: 60ch; }
+
 /* Three notes under the hero, divided by rules rather than boxed into cards.
    Nothing lifts or glows on hover: there is nothing to click. */
 .welcome-features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0;

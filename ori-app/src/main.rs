@@ -8,6 +8,8 @@ use std::rc::Rc;
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use ori_core::assembly::Fragment;
+use ori_core::colonies;
+use ori_core::contig;
 use ori_core::dna::Host;
 use ori_core::edit::{EditError, EditReport};
 use ori_core::enzymes::{self, CutSite, Enzyme};
@@ -1782,6 +1784,7 @@ fn Welcome() -> Element {
                     "Load sequence"
                 }
             }
+            JoinReads {}
             div { class: "welcome-features",
                 for (title , body) in [
                     (
@@ -1806,6 +1809,120 @@ fn Welcome() -> Element {
             }
         }
     }
+}
+
+/// "I have the traces, and no file to check them against."
+///
+/// Every other way Ori reads sequencing back needs the construct on screen,
+/// because the question is whether the tube matches the design. This is the
+/// case where there is no design: a plasmid somebody sent, a stock with no
+/// file, an insert whose paperwork is lost. So it belongs on the start
+/// screen, beside opening a file and pasting a sequence — those are the three
+/// ways a molecule gets into Ori, and until now the third one was missing.
+///
+/// What comes out is an ordinary construct with the evidence annotated on
+/// it: where each read sat, the stretches one read reached, and every base
+/// the reads disagreed about. That is deliberate. A contig looks exactly
+/// like a deposited sequence — same map, same translations, same digest —
+/// and the single thing that makes it different is that nothing has checked
+/// it, so that difference is put on the molecule where it cannot be missed
+/// and where it survives being saved.
+#[component]
+fn JoinReads() -> Element {
+    let ori = use_ori();
+    rsx! {
+        div { class: "join-reads",
+            label { class: "linklike",
+                "…or join sequencing reads into the sequence they came from"
+                input {
+                    r#type: "file",
+                    accept: ".ab1,.abi,.fasta,.fa,.seq,.txt",
+                    multiple: true,
+                    style: "display:none",
+                    onchange: move |e| {
+                        let files = e.files();
+                        spawn(async move {
+                            let mut reads = Vec::new();
+                            let mut refused = Vec::new();
+                            for f in files.into_iter() {
+                                let name = f.name();
+                                match f.read_bytes().await {
+                                    Err(err) => refused.push(format!("{name} ({err})")),
+                                    Ok(bytes) => match verify_panel::read_one(&bytes, &name) {
+                                        Ok((r, _)) => reads.push(r),
+                                        Err(why) => refused.push(format!("{name} ({why})")),
+                                    },
+                                }
+                            }
+                            join_reads(ori, reads, refused);
+                        });
+                    },
+                }
+            }
+            p { class: "muted small-text",
+                "For a tube with no file: Ori joins the reads where they overlap and marks what only one "
+                "read reached. A contig is not a verified sequence — nothing independent has checked it."
+            }
+        }
+    }
+}
+
+/// Join a pile of reads and open the result.
+///
+/// Kept out of the component so the decisions are in one readable place:
+/// which contig is opened, what the person is told, and what is *not* hidden
+/// from them — the reads that joined nothing and the files that could not be
+/// read are in the same sentence as the answer.
+fn join_reads(mut ori: Ori, reads: Vec<ori_core::verify::Read>, refused: Vec<String>) {
+    let mut said = Vec::new();
+    if !refused.is_empty() {
+        said.push(format!("Couldn't read {}.", refused.join(", ")));
+    }
+    if reads.is_empty() {
+        ori.error.set(Some(
+            said.first().cloned().unwrap_or_else(|| "No reads in those files.".into()),
+        ));
+        return;
+    }
+    let assembled = contig::assemble(&reads);
+    said.insert(0, assembled.summary());
+    let Some(c) = assembled.contigs.first() else {
+        ori.error.set(Some(said.join(" ")));
+        return;
+    };
+    if assembled.contigs.len() > 1 {
+        // Say which one is on screen. The others are not opened, and
+        // pretending the longest is the whole answer is how a contig gets
+        // mistaken for a molecule.
+        said.push("The longest is open; the rest are not.".into());
+    }
+    // The grouping the plate view already uses, so a pile of `A1_T7.ab1`
+    // files names the contig after the colony rather than after one trace.
+    //
+    // Grouped over *this contig's* reads and not the whole pile, which the
+    // browser check caught: a stray file in the folder joined nothing and
+    // still named the construct after itself, because its own name sorted
+    // first. A sequence must be named after what it was made of.
+    let mine: Vec<ori_core::verify::Read> = c
+        .reads
+        .iter()
+        .filter_map(|p| reads.iter().find(|r| r.name == p.name))
+        .cloned()
+        .collect();
+    let name = colonies::group(&mine)
+        .first()
+        .map(|g| g.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "contig".to_string());
+    let p = c.to_plasmid(&name);
+    // A disagreement is one base, and the feature list hides features under
+    // 20 bp by default — so the one thing somebody must see here would be
+    // behind a checkbox they had no reason to tick.
+    if !c.disagreements.is_empty() {
+        ori.show_small.set(true);
+    }
+    let notice = said.join(" ");
+    ori.replace_then(&p.name.clone(), move |ori| ori.open(p, true, Some(notice)));
 }
 
 /// How long a notice nobody needs to act on stays up.

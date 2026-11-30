@@ -56,7 +56,9 @@ impl Read {
         Read { name: name.to_string(), bases: dna::clean(bases), quality: Vec::new() }
     }
 
-    fn usable(&self) -> (usize, usize) {
+    /// The stretch of this read worth believing, as `[from, to)`: trimmed by
+    /// its own scores when it has them, the whole read when it does not.
+    pub fn usable(&self) -> (usize, usize) {
         if self.quality.len() == self.bases.len() && self.quality.iter().any(|&q| q > 0) {
             crate::ab1::good_range(&self.quality, crate::ab1::GOOD_Q)
         } else {

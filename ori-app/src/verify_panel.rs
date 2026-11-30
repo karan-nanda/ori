@@ -250,7 +250,7 @@ fn PlateRow(pick: colonies::Pick, looking: Signal<Option<String>>) -> Element {
 /// One file to one read, and the trace behind it where there is one. A trace
 /// brings its quality scores; a FASTA or a pasted read does not, and must not
 /// be treated as though it did.
-fn read_one(bytes: &[u8], name: &str) -> Result<(Read, Option<ab1::Trace>), String> {
+pub fn read_one(bytes: &[u8], name: &str) -> Result<(Read, Option<ab1::Trace>), String> {
     if bytes.starts_with(b"ABIF") || name.to_ascii_lowercase().ends_with(".ab1") {
         return ab1::parse(bytes, name)
             .map(|t| (Read::from_trace(&t), Some(t)))
