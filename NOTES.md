@@ -3829,6 +3829,13 @@ the previous one's timer.
   NOTES.md said all along that they passed. `python runall.py` runs the lot, so there is no
   longer an excuse; run the ones that touch what you changed before committing, and say in the
   commit which ones you ran.
+- **`dx serve` does not watch a file that did not exist when it started.** Adding a new module
+  (`tabs.rs`, 2026-11-30) and editing it changes nothing in the browser: no rebuild, no
+  hot-reload line in its log, and checks that go on testing the old code and pass or fail for
+  reasons that have nothing to do with the edit. Twenty minutes went into a "bug" that was
+  already fixed. **Restart `dx serve` after adding a file**, and when a change seems to have had
+  no effect at all, check its log for a `Build completed` line newer than the edit before
+  believing anything the browser says.
 - **Do not edit source while the suite runs.** `dx serve` watches the tree and rebuilds, and a
   rebuild mid-run fails whichever script is in flight for no reason to do with that script.
   Three "failures" in the first run were exactly this, and chasing them wasted the time the
