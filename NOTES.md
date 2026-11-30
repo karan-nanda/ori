@@ -9,10 +9,14 @@ leftovers. **Sanger assembly into contigs** was picked, and it is done: `contig.
 tests, `drive61.py`, and an entry on the start screen. See "Reads with nothing to check them
 against" below. It is pushed: <https://github.com/karan-nanda/ori>.
 
-**Then the instruction was "push it AND FIX THE BUGS", so a randomised sweep went looking for
-them and found two** — a contig with no read behind it, and a circle read right round whose
+**Then "push it AND FIX THE BUGS", so a randomised sweep went looking for them and found two** — a contig with no read behind it, and a circle read right round whose
 duplicated join was handed over in silence. Both are fixed, both have a test that bites, and the
 sweep is kept. See "Two bugs a random sweep found" below.
+
+**Then "expand it to more plasmids", which meant two things: several open at once, and more
+starter samples.** The samples are done — five instead of two, covering five different jobs,
+and the test written for them found that the `pUC19` button had been opening a blank map since
+the first commit. See "Five starter samples" below. Tabs are the next piece of work.
 
 The thing to carry out of it is that **this file's reason for not building it was half right**.
 "Verification answers the question assembly was a means to" is true of every user who arrives
@@ -28,7 +32,7 @@ can see is not an annotation**: a disagreement is one base and the feature list 
 under 20 bp, so the one thing that must be seen was behind a checkbox. Both are fixed and both
 are written up below.
 
-**The tree is clean.** 502 core tests, 30 `ori-app` tests, 61 browser scripts, suite run end to
+**The tree is clean.** 502 core tests, 31 `ori-app` tests, 62 browser scripts, suite run end to
 end at 61/61 — `drive10` failed on the first pass for a reason that was not Ori's: `dx serve`
 rebuilt mid-run because a Rust file was edited while the suite was in flight, which `runall.py`'s
 own docstring warns about. It passes on its own.
@@ -3552,6 +3556,48 @@ now *ask* for a breaking or a silent change rather than assuming one.
 
 **No longer open here:** Sanger *assembly* is built — see the section below. The reasoning that
 had kept it off the list was sound for the verification case and wrong about a different one.
+
+## Five starter samples, and the one that opens bare (2026-11-30)
+
+The start screen offered two plasmids, both of them 1980s cloning vectors, and `?sample=` knew
+about the same two. There are five now, chosen as five *different jobs* rather than five famous
+names: `pUC19` (cloning), `pBR322` (the classic backbone), `pGEX-4T-1` (bacterial expression as
+a GST fusion), `pTS2-mCherry` (mammalian expression) and `pLKO.1-puro` (lentiviral shRNA
+knockdown). Somebody trying Ori should be able to open something shaped like their own work
+without going to find a file, and a tool that only ever demonstrates itself on pUC19 looks like
+a tool for teaching — which is not who Ori is for.
+
+They are real NCBI records by accession, the same provenance rule as `tools/refs`. The Gateway
+vectors in that folder are deliberately **not** offered: they are a supplier's product records
+kept to test a reader against, and shipping them to users is a different act.
+
+**The test written for this found something that had been true since the first commit: the
+`pUC19` button opens a blank map.** Its record (L09137) is deposited with nothing but a `source`
+line, so the most famous plasmid in biology is the one Ori shows least of — and `drive20` had
+even written the fact down in a comment, as a convenience for a test, without anybody asking
+what it looked like to a user. There is a second pUC19 in `samples/` with annotations
+(`pUC19_M77789.gb`, used by the tests), but it is the **reverse complement** of L09137, rotated
+— the same molecule written the other way round, which is exactly the thing `compare.rs` exists
+to report — so swapping it in would quietly change the numbering everybody quotes pUC19
+positions in. It stays as deposited, and **the button now says the record is unannotated**. A
+blank map nobody warned you about looks like a bug; a blank map you were told about is the
+honest state of a public record, and the one place Ori shows what it looks like with nothing to
+go on.
+
+`pEGFP-N1` was the obvious mammalian choice and was dropped after looking at it: three
+annotations, a map nearly as bare as pUC19's. `pTS2-mCherry` carries fourteen. A sample is there
+to be looked at, so it was chosen by counting what appears on screen rather than by how
+well-known the name is.
+
+The samples live in one table (`SAMPLES` in `main.rs`) that the start screen, the shareable link
+and the test all read, because a list the start screen offers and a list `?sample=` understands
+are two lists, and two lists drift. `drive62.py` opens every one through its real button, counts
+the named parts on screen, and checks the link resolves for each.
+
+**Left alone deliberately:** a sample's header shows the name in its record, so `pTS2-mCherry`
+reads as `PZ747461` and `pGEX-4T-1` as `XXU13853`. That is the file's own name and Ori does not
+rename what it opens — but it is worth knowing it looks like the wrong file arrived, and
+renaming on load would be a one-line change if that ever matters more than the principle.
 
 ## Reads with nothing to check them against (`contig.rs`, 2026-11-30)
 

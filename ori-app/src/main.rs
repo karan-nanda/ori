@@ -42,6 +42,55 @@ const CSS: Asset = asset!("/assets/main.css");
 const PUC19: &[u8] = include_bytes!("../../samples/pUC19.gb");
 const PBR322: &[u8] = include_bytes!("../../samples/pBR322.gb");
 
+/// The constructs Ori can open without a file: name, bytes, and one line
+/// saying what somebody would use it for.
+///
+/// Five rather than two, and deliberately five *different jobs* — a cloning
+/// vector, a classic with two resistances, bacterial protein expression, a
+/// mammalian fluorescent tag, a lentiviral knockdown. Somebody trying Ori
+/// for the first time should be able to open something shaped like their own
+/// work without going to find a file, and a tool that only ever demonstrates
+/// itself on pUC19 looks like a tool for teaching.
+///
+/// They are real records from NCBI, by accession, not files written here:
+/// the same reason `tools/refs` exists. The Gateway vectors in that folder
+/// are *not* here, because they are a supplier's product records kept to
+/// test a reader against, and shipping them to users is a different act.
+const SAMPLES: &[(&str, &[u8], &str)] = &[
+    // Its record (L09137) carries no annotations at all, which is said here
+    // rather than discovered: somebody clicking the most famous plasmid in
+    // biology and getting a bare ring would reasonably think Ori had failed
+    // to read the file. It is kept as it was deposited — the numbering
+    // everybody quotes pUC19 positions in — and it is the one sample that
+    // shows what Ori looks like with nothing to go on.
+    ("pUC19", PUC19, "the standard cloning vector \u{2014} its NCBI record is unannotated, so the map opens bare"),
+    ("pBR322", PBR322, "the classic: two resistances, and the backbone most vectors came from"),
+    (
+        "pGEX-4T-1",
+        include_bytes!("../../samples/pGEX-4T-1.gb"),
+        "bacterial expression as a GST fusion, with a thrombin site to cut the tag off",
+    ),
+    (
+        // pEGFP-N1 was the obvious mammalian choice and was dropped after
+        // looking at it: its record carries three annotations, so the map
+        // is nearly as bare as pUC19's. This one carries fourteen, and a
+        // sample is there to be looked at.
+        "pTS2-mCherry",
+        include_bytes!("../../samples/pTS2-mCherry.gb"),
+        "mammalian expression: CMV promoter, the mCherry red fluorescent protein, polyA",
+    ),
+    (
+        "pLKO.1-puro",
+        include_bytes!("../../samples/pLKO.1-puro.gb"),
+        "lentiviral shRNA knockdown, puromycin selection",
+    ),
+];
+
+/// A sample by the name in a `?sample=` link, matched without case.
+fn sample_named(slug: &str) -> Option<&'static (&'static str, &'static [u8], &'static str)> {
+    SAMPLES.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(slug))
+}
+
 fn main() {
     #[cfg(feature = "desktop")]
     {
@@ -1470,14 +1519,16 @@ fn App() -> Element {
         ori.history_ready.set(true);
     });
 
-    // Shareable demo links: ?sample=puc19 or ?sample=pbr322
+    // Shareable demo links: ?sample=puc19, ?sample=pLKO.1-puro, and so on
+    // for anything in SAMPLES. Matched against the table rather than against
+    // a second list of names, which is how `?sample=` would otherwise come
+    // to know about fewer samples than the start screen offers.
     use_future(move || async move {
         let search = document::eval("return window.location.search").join::<String>().await.unwrap_or_default();
-        let search = search.to_ascii_lowercase();
-        if search.contains("sample=puc19") {
-            ori.load(PUC19, "pUC19.gb");
-        } else if search.contains("sample=pbr322") {
-            ori.load(PBR322, "pBR322.gb");
+        let Some(asked) = search.split("sample=").nth(1) else { return };
+        let asked: String = asked.chars().take_while(|c| *c != '&' && *c != '#').collect();
+        if let Some((name, bytes, _)) = sample_named(asked.trim()) {
+            ori.load(bytes, &format!("{name}.gb"));
         }
     });
 
@@ -1767,8 +1818,18 @@ fn Welcome() -> Element {
             div { class: "welcome-actions",
                 OpenButton {}
                 span { class: "muted", "or try" }
-                button { class: "ghost", onclick: move |_| ori.load(PUC19, "pUC19.gb"), "pUC19" }
-                button { class: "ghost", onclick: move |_| ori.load(PBR322, "pBR322.gb"), "pBR322" }
+                // Each one says what it is for on hover, because "pLKO.1-puro"
+                // means nothing to somebody who has not used it and a row of
+                // five such names is a row of five dead ends.
+                for (name , bytes , what) in SAMPLES.iter() {
+                    button {
+                        key: "{name}",
+                        class: "ghost",
+                        title: "{what}",
+                        onclick: move |_| ori.load(bytes, &format!("{name}.gb")),
+                        "{name}"
+                    }
+                }
             }
             div { class: "paste",
                 textarea {
@@ -1986,6 +2047,49 @@ fn Notice() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every sample on the start screen has to open, be the molecule it
+    /// claims to be, and have something on it worth looking at.
+    ///
+    /// A bundled file is the one input Ori cannot blame on the user: if a
+    /// sample fails to parse, the first thing a new user clicks is an error
+    /// message. And a sample with no annotations is a blank map, which is a
+    /// worse first impression than no sample at all — so the features are
+    /// counted, not just the bases.
+    #[test]
+    fn every_sample_opens_and_has_something_on_it() {
+        for (name, bytes, what) in SAMPLES {
+            let p = Plasmid::parse(bytes, name)
+                .unwrap_or_else(|e| panic!("{name} does not open: {e}"));
+            assert!(p.len() > 1000, "{name} is {} bases", p.len());
+            assert!(p.circular, "{name} is not circular");
+            assert!(!what.is_empty(), "{name} does not say what it is for");
+            // And the link somebody shares resolves to it.
+            assert!(sample_named(&name.to_ascii_lowercase()).is_some(), "{name} is not findable");
+        }
+        assert!(sample_named("nothing-like-this").is_none());
+
+        // Exactly which samples open with a bare map, pinned rather than
+        // described. pUC19's record (L09137) is deposited with nothing but
+        // a `source` line, so the most famous plasmid in biology is the one
+        // that shows least — found by this test, and now said on the button
+        // instead of being discovered by whoever clicks it. If another
+        // sample ever turns out bare, or pUC19 stops being, this fails and
+        // the text on the button is wrong until somebody fixes it.
+        let bare: Vec<&str> = SAMPLES
+            .iter()
+            .filter(|(_, bytes, _)| {
+                let p = Plasmid::parse(bytes, "x").unwrap();
+                p.features.iter().filter(|f| !f.label.is_empty()).count() < 3
+            })
+            .map(|(name, _, _)| *name)
+            .collect();
+        assert_eq!(bare, ["pUC19"], "which samples open bare has changed");
+        assert!(
+            SAMPLES.iter().find(|(n, _, _)| *n == "pUC19").unwrap().2.contains("unannotated"),
+            "the bare one has to say so on the button"
+        );
+    }
 
     /// Deleting the tail of a circle leaves the cursor at base 1, not at a
     /// position one past the end: on a circle those are the same place, and

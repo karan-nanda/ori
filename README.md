@@ -104,11 +104,11 @@ Try it without a file: `?sample=puc19`, `?sample=pbr322`.
 
 ```sh
 cargo test -p ori-core                      # 502 unit tests
-cargo test -p ori-app --no-default-features
+cargo test -p ori-app --no-default-features   # 31 tests
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 61 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 62 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against
