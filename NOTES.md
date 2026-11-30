@@ -1,8 +1,78 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-20
+Last updated: 2026-11-29
 
-**2026-11-20, latest session: the numbers were double-checked against somebody else's, and they
+**2026-11-29, latest session: the repo went public, and every everyday cloning method is now
+built.** The instruction was to pick up where we left off and put Ori on GitHub, then "add
+in-fusion", "add gateway next", "add TA next" and "now lets do auto-annotation lets try it out".
+
+**Ori is public at <https://github.com/karan-nanda/ori>** (MIT). Before it went up, the Windows
+user name was taken out of `NOTES.md`; one older commit from 2026-11-18 still carries it in its
+diff, left alone deliberately because rewriting history would change every later commit ID and
+this file cites hundreds of them. Private vulnerability reporting, secret scanning and push
+protection are on, and `SECURITY.md` now points at the advisory form while still refusing to
+state a response time nobody is rostered to meet. The README was years out of date in dog years
+— it offered Gibson, `.dna` import and the linear view as unchecked roadmap items, all long
+shipped, and claimed 52 enzymes against the catalogue's 603 — so it was rewritten around the
+questions Ori answers, with three screenshots taken from the running app by `tools/e2e/shots.py`.
+**Regenerate them with that script rather than by hand**, so a screenshot cannot drift from the
+app without the script failing first.
+
+**Four features, and the two most valuable things in the session were not features.**
+
+- **In-Fusion** (`infusion.rs`). Deliberately *not* `assembly::Method::InFusion`, though it is
+  Gibson's chemistry: `assembly::Fragment` is bare bases with no ends, so it cannot see the
+  vector's overhang, and with PstI's 3′ overhang an arm measured off the duplex is four bases
+  out — a primer that looks perfect on a map and anneals to nothing.
+- **Gateway** (`gateway.rs`). This file twice said it could not be built; both notes were wrong
+  and are now corrected. It needs no sequence database, because a Gateway vector ships with its
+  att sites annotated — Ori reads them off the file and derives the crossover from the stretch
+  the two partners share. Two real vectors live in `tools/refs/` and caught two things no
+  fixture would: **unquoted GenBank qualifiers** (`/label=attR4`) and **MultiSite numbering**
+  (sites 3 and 4, not 1 and 2).
+- **TA** (`ta.rs`), which looked trivial and **found a four-day-old bug in shared code**:
+  `ligate::End::joins` compared overhangs for *equality* when two strands anneal by *reverse
+  complement*. Invisible because every palindromic site's overhang is its own revcomp — GATC,
+  AATT, TGCA, GTAC — and those are the only enzymes anybody had written a test about. **All 471
+  tests passed before the fix and all 471 after.**
+- **Auto-annotation** (`annotate.rs`), half of it: parts named out of the user's **own library**,
+  as measurements with their source. The licensing decision is untouched — see below.
+
+**The two things worth carrying forward are about testing, not biology.**
+
+*A test written about a convenient example proves nothing about the rule.* The `joins` bug
+survived because every test used a self-complementary overhang. Its replacement runs over the
+**whole catalogue** and asserts it actually met an asymmetric overhang, so it cannot quietly
+decay into proving nothing. Write guards that way, and check they bite by breaking the code.
+
+*An annotation nobody can see is not an annotation.* Gateway's junction feature was wrong twice
+— zero-length (which Ori reads on a circle as the **whole molecule**, so it labelled all 3,292
+bases `attL1`) and then core-only at 14 bp, under the 20 bp the feature list hides by default.
+Unit tests asserting the label existed passed both times. Only reading the panel a person reads
+caught it. The same pattern caught auto-annotation reporting "covering 164% of mystery.gb".
+
+**Nothing is half-finished and the tree is clean.** 489 core tests, 30 `ori-app` tests, 60
+browser scripts, suite run end to end at 60/60.
+
+**Next, and all four are decisions rather than code:**
+
+1. **The auto-annotation catalogue.** Half the feature is built and needs nobody's permission.
+   The other half — recognising a part in a file with no relatives on the user's own bench —
+   needs a public catalogue of named parts, and the only compiled one is GPL-3.0 and
+   SnapGene-derived, which cannot go into an MIT app. Unchanged since 2026-11-13. The unchecked
+   lead is whether GenoLIB's original 2015 dataset can be had separately from pLannotate's
+   compilation of it.
+2. **Code signing**, so Windows stops warning on the installer.
+3. **A named security contact with a response time.** The channel now exists; the person does not.
+4. **Whether Ori ever grows a server**, which is really the SSO and signed-revisions question.
+   Both are the first piece of infrastructure Ori has ever needed, and the end of "nothing leaves
+   the building".
+
+Everything technical that is still open is small and written up in its own section below: Sanger
+assembly into contigs, a watched folder instead of download-and-upload for team sync, and the
+rescue follow-ups.
+
+**2026-11-20: the numbers were double-checked against somebody else's, and they
 hold.** The user's instruction was "double check everything, add more features, check for bugs —
 I want people to use Ori over SnapGene", and the checking came first, since a bug found after a
 feature lands is a feature rebuilt. Four new cross-checks (`7e2638c`, `96d97ed`, `45cce7e`,
