@@ -120,7 +120,10 @@ async def main():
         res["dirty_after_undoing_past_save"] = await pg.locator(".dirty").count()
         await pg.keyboard.press("Control+Shift+Z"); await pg.wait_for_timeout(300)
         res["dirty_back_at_save"] = await pg.locator(".dirty").count()
-        await pg.locator("input[type=file]").set_input_files(path)
+        # Named exactly: since tabs, the toolbar also holds the "+" input
+        # that opens a construct *beside* this one, and a bare
+        # input[type=file] now matches both.
+        await pg.locator(".open-file input[type=file]").set_input_files(path)
         await pg.wait_for_timeout(800)
         res["reopened"] = await state(pg)
         res["reopened_label"] = await pg.locator("text.feature-label", has_text="my insert").count()

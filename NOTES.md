@@ -32,7 +32,7 @@ can see is not an annotation**: a disagreement is one base and the feature list 
 under 20 bp, so the one thing that must be seen was behind a checkbox. Both are fixed and both
 are written up below.
 
-**The tree is clean.** 502 core tests, 31 `ori-app` tests, 62 browser scripts, suite run end to
+**The tree is clean.** 502 core tests, 31 `ori-app` tests, 63 browser scripts, suite run end to
 end at 61/61 — `drive10` failed on the first pass for a reason that was not Ori's: `dx serve`
 rebuilt mid-run because a Rust file was edited while the suite was in flight, which `runall.py`'s
 own docstring warns about. It passes on its own.
@@ -252,6 +252,10 @@ Working and tested:
   sites read off the file's own annotations) and **TA** (`ta.rs`, both ways round, with the
   digest that tells them apart). Nothing on SnapGene's cloning list is missing; each has its own
   section below.
+- **Several constructs open at once** (`tabs.rs`): a strip of tabs, each with its own selection,
+  undo history and unsaved state. Opening still replaces what is on screen and still asks; the
+  `+` beside Open puts the next one in a tab of its own. Any unsaved tab guards the window,
+  whether or not it is the one being looked at.
 - **Joining sequencing reads into a sequence** (`contig.rs`), for a tube with no file at all —
   on the start screen, since it is the one route into Ori that starts without a molecule. The
   contig opens as a construct carrying its own weaknesses as annotations: where each read sat,
@@ -3556,6 +3560,64 @@ now *ask* for a breaking or a silent change rather than assuming one.
 
 **No longer open here:** Sanger *assembly* is built — see the section below. The reasoning that
 had kept it off the list was sound for the verification case and wrong about a different one.
+
+## Several constructs open at once (`tabs.rs`, 2026-11-30)
+
+A cloning job is rarely one molecule — the vector, the donor the insert comes out of, the thing
+being built — and Ori held one at a time, asking before replacing it. The ordinary case was a
+journey through the start screen and back.
+
+**The shape of this is deliberately not a refactor.** A document in Ori is not one value: it is
+the molecule, the selection, the undo and redo stacks, what counts as saved, the file it came
+from, the primers that came with it, and the searches in the side panel — thirteen signals.
+Threading a document handle through `map.rs`, `seqview.rs`, `panels.rs`, `details.rs` and
+`menu.rs` would have touched nearly every file in the app and changed what every one of them
+reads, for no behaviour anybody asked for.
+
+So the signals those files read stay exactly as they are and go on meaning *the document on
+screen*. What is new is a **shelf** — the other open documents, suspended. Switching copies the
+live signals into the shelf and the chosen entry back out, and every component carries on
+reading `ori.plasmid` knowing nothing about tabs. `stash` and `adopt` are deliberately mirror
+images, and have to stay so: **a field added to one and forgotten in the other is work that
+disappears when somebody changes tab**, silently, which is why the browser check switches away
+and back and then asserts the undo history still works rather than asserting the name in the
+strip.
+
+The invariant that makes it safe: `docs[current]` is **written, never read, while that tab is
+live**. It holds a snapshot from the last switch, so the strip takes the live tab's name and its
+edited mark from the signals; every switch stashes before it restores, so the stale copy is
+overwritten before anything could read it.
+
+Not per-document, and deliberately: the library, the history, the staged assembly fragments, the
+chosen host and the view preferences. A library that changed when you switched tabs would not be
+a library, and fragments surviving a change of molecule is the entire point of staging them.
+
+**Opening still replaces; `+` opens beside.** Every existing route — the Open button, a drop, a
+sample, the library, Restore — keeps replacing the construct on screen and keeps asking first,
+so none of the guards `drive31` holds Ori to changed. The new `+` beside Open replaces nothing,
+so it asks nothing. It is in the toolbar rather than on the tab strip because the strip only
+appears once there are two constructs, and the way to get a second one cannot be behind having
+one.
+
+### Unsaved work was the whole risk, and it had two bugs
+
+`onbeforeunload` and the desktop close guard both read `dirty`, which is only about the document
+on screen. **An edit in a tab nobody was looking at left the window free to close without a
+word** — the same amount of lost work as the visible case, which is why `Ori::any_dirty` exists
+and both guards now ask it. On the desktop the guard also *goes to* the unsaved tab rather than
+asking about the molecule on screen, and saving closes the window only when nothing unsaved is
+left anywhere.
+
+The second was found by the browser check on its first run: closing an edited tab that was **not
+the one on screen** left the browser still warning about work that no longer existed, because
+the guard is derived state and nothing on that path recomputed it. The fix is one line in
+`drop_tab`, and it immediately found a third thing — `set_dirty(*self.dirty.peek())` keeps the
+read borrow alive across the write to the same signal, which panics in the browser and is
+invisible to every unit test. Read into a binding first.
+
+`drive63.py` is written around the losing-work cases rather than around the strip: an edit in one
+tab not touching the other, surviving a round trip with its undo history, the background-tab
+guard, refusing and accepting a close, and a clean tab closing without a question.
 
 ## Five starter samples, and the one that opens bare (2026-11-30)
 

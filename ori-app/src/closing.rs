@@ -40,7 +40,8 @@ pub fn CloseGuard() -> Element {
         if *window_id != win.id() {
             return;
         }
-        if *ori.dirty.peek() {
+        // Any open construct, not only the one on screen: see Ori::any_dirty.
+        if ori.any_dirty() {
             // Dioxus will act on this request as soon as the handler returns;
             // hiding is the only outcome that doesn't lose the edits.
             win.set_close_behavior(WindowCloseBehaviour::WindowHides);
@@ -65,12 +66,23 @@ async fn ask(ori: Ori) {
     win.set_visible(true);
     win.set_focus();
 
+    // With several constructs open, the one that needs saving may not be
+    // the one on screen, so the guard goes to it rather than asking about
+    // the wrong molecule. Saving is one tab at a time: the window stays
+    // open until there is nothing unsaved left anywhere.
+    if !*ori.dirty.peek()
+        && let Some(i) = ori.next_dirty_tab()
+    {
+        ori.switch_to(i);
+    }
     let name = ori.plasmid.peek().as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "this construct".into());
+    let more = ori.next_dirty_tab().is_some();
     let answer = AsyncMessageDialog::new()
         .set_level(MessageLevel::Warning)
         .set_title("Ori")
         .set_description(format!(
-            "Save the changes to {name} before closing?\n\nYes saves it to a file. No closes without saving. Cancel goes back."
+            "Save the changes to {name} before closing?{}\n\nYes saves it to a file. No closes without saving. Cancel goes back.",
+            if more { "\n\nAnother open construct has unsaved edits too, and will be asked about next." } else { "" }
         ))
         .set_buttons(MessageButtons::YesNoCancel)
         .set_parent(&*win.window)
@@ -82,10 +94,21 @@ async fn ask(ori: Ori) {
         // runs its closure on a real save, never on a cancelled Save dialog
         // or a failed write, so either of those leaves Ori open with the
         // edits intact.
-        MessageDialogResult::Yes => ori.export_then(SaveAs::GenBank, |_| close()),
+        // Saved: close only when nothing else is unsaved anywhere,
+        // otherwise come back and ask about the next one.
+        MessageDialogResult::Yes => ori.export_then(SaveAs::GenBank, move |ori| {
+            if ori.any_dirty() { show() } else { close() }
+        }),
         MessageDialogResult::No => close(),
         _ => {}
     }
+}
+
+/// Back to the window, with something still unsaved in it.
+fn show() {
+    let win = window();
+    win.set_visible(true);
+    win.set_focus();
 }
 
 fn close() {

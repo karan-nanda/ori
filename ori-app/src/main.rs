@@ -36,6 +36,7 @@ mod map;
 mod panels;
 mod protein;
 mod seqview;
+mod tabs;
 mod verify_panel;
 
 const CSS: Asset = asset!("/assets/main.css");
@@ -350,6 +351,12 @@ pub struct Ori {
     pub clean_mark: Signal<Option<u64>>,
     /// One-line message after an edit ("Inserted 6 bp · trimmed: tet").
     pub notice: Signal<Option<String>>,
+    /// Every open construct, in tab order. `docs[current]` is the one on
+    /// screen, and its entry is a snapshot from the last time it was
+    /// switched away from — written, never read, while it is live. See
+    /// `tabs.rs`.
+    pub docs: Signal<Vec<tabs::Shelved>>,
+    pub current: Signal<usize>,
     pub sites: Memo<Rc<SiteTable>>,
     pub orfs: Memo<Rc<Vec<Orf>>>,
     pub primer_hits: Memo<Rc<Vec<BindingSite>>>,
@@ -405,14 +412,20 @@ impl Ori {
     }
 
     pub fn load(self, data: &[u8], name: &str) {
-        self.load_from(data, name, None);
+        self.load_from(data, name, None, false);
+    }
+
+    /// `load`, into a tab of its own. Nothing on screen is replaced, so
+    /// nothing is asked.
+    pub fn load_beside(self, data: &[u8], name: &str) {
+        self.load_from(data, name, None, true);
     }
 
     /// `load`, remembering the file on disk it came from (`source`) when
     /// there is one. The file is read and parsed *before* anything is asked,
     /// so a file that can't be opened never costs a question — let alone the
     /// edits on screen.
-    fn load_from(mut self, data: &[u8], name: &str, from: Option<std::path::PathBuf>) {
+    fn load_from(mut self, data: &[u8], name: &str, from: Option<std::path::PathBuf>, beside: bool) {
         match Plasmid::parse(data, name) {
             Ok(p) => {
                 // A SnapGene file also carries the primers the author saved,
@@ -436,7 +449,7 @@ impl Ori {
                     _ => None,
                 };
                 let what = p.name.clone();
-                self.replace_then(&what, move |mut ori| {
+                let place = move |mut ori: Ori| {
                     // Said with the path when Ori knows it, so the person can
                     // see which copy of a construct they are looking at.
                     let notice = match (&from, notice) {
@@ -444,10 +457,23 @@ impl Ori {
                         (Some(f), None) => Some(format!("Opened {}", f.display())),
                         (None, n) => n,
                     };
-                    ori.open(p, false, notice);
+                    if beside {
+                        ori.open_beside(p, false, notice);
+                    } else {
+                        ori.open(p, false, notice);
+                    }
                     ori.saved_primers.set(primers);
                     ori.source.set(from);
-                });
+                    // The primers and the path arrived after `open`, so the
+                    // shelf copy is written again with them on it.
+                    ori.remember();
+                };
+                // A new tab replaces nothing, so there is nothing to ask.
+                if beside {
+                    place(self);
+                } else {
+                    self.replace_then(&what, place);
+                }
             }
             Err(e) => self.error.set(Some(format!("Couldn't open {name}: {e}"))),
         }
@@ -457,13 +483,24 @@ impl Ori {
     /// file picker, this knows where the file lives, so Ori says so and the
     /// next Save starts there, under the same name.
     #[cfg(feature = "desktop")]
-    pub fn open_dialog(mut self) {
+    pub fn open_dialog(self) {
+        self.open_dialog_into(false);
+    }
+
+    /// The same dialog, into a tab of its own.
+    #[cfg(feature = "desktop")]
+    pub fn open_dialog_beside(self) {
+        self.open_dialog_into(true);
+    }
+
+    #[cfg(feature = "desktop")]
+    fn open_dialog_into(mut self, beside: bool) {
         spawn(async move {
             match save::pick_file().await {
                 // `load_from` reports its own failures, asks before replacing
                 // unsaved edits, and only a file that actually opens becomes
                 // the source.
-                Ok(Some(f)) => self.load_from(&f.bytes, &f.name, Some(f.path)),
+                Ok(Some(f)) => self.load_from(&f.bytes, &f.name, Some(f.path), beside),
                 Ok(None) => {}
                 Err(e) => self.error.set(Some(format!("Couldn't open the file ({e})."))),
             }
@@ -493,6 +530,9 @@ impl Ori {
         self.set_dirty(dirty);
         let d = *self.doc.peek();
         self.doc.set(d + 1);
+        // The shelf always holds an entry for what is on screen, so a first
+        // open has a tab and the tab strip can count honestly.
+        self.remember();
     }
 
     /// Back to the start screen.
@@ -507,7 +547,10 @@ impl Ori {
     /// combined with the next — and coming back to the start screen to open
     /// the other half of an assembly is exactly that journey.
     pub fn home(self) {
-        self.replace_then("", |ori| ori.close());
+        // Every tab, not only the one on screen: Home means the start
+        // screen, and leaving an edited construct open behind it would be a
+        // window that says nothing is open while something unsaved is.
+        self.close_all();
     }
 
     /// Do `then` — something that takes the construct on screen away — but if
@@ -535,6 +578,15 @@ impl Ori {
         } else {
             format!("Open {next} in place of {here}? The unsaved edits to {here} will be lost.")
         };
+        self.ask(question, then);
+    }
+
+    /// Ask a yes/no question and do `then` only on yes.
+    ///
+    /// Shared with closing a tab (`tabs.rs`), which is the same promise in a
+    /// different place: nothing that can lose an edit happens without being
+    /// asked, and one answer means one thing everywhere.
+    pub fn ask(self, question: String, then: impl FnOnce(Ori) + 'static) {
         spawn(async move {
             // The question goes down the channel, not into the script, so a
             // name with a quote in it can't break the script.
@@ -597,7 +649,10 @@ impl Ori {
 
     fn set_dirty(mut self, d: bool) {
         self.dirty.set(d);
-        // Warn before closing the tab with unsaved edits.
+        // Warn before closing the browser tab with unsaved edits — in *any*
+        // open construct, not only the one on screen. A window closing over
+        // an edited tab nobody was looking at loses exactly as much work.
+        let d = d || self.any_dirty();
         document::eval(if d {
             "window.onbeforeunload = e => { e.preventDefault(); return ''; }"
         } else {
@@ -1402,6 +1457,8 @@ fn App() -> Element {
         dirty: Signal::new(false),
         clean_mark: Signal::new(None),
         notice: Signal::new(None),
+        docs: Signal::new(vec![]),
+        current: Signal::new(0),
         sites,
         orfs,
         primer_hits,
@@ -1596,6 +1653,7 @@ fn App() -> Element {
             },
             Header {}
             menu::MenuBar {}
+            tabs::TabStrip {}
             CloseGuardIfDesktop {}
             if let Some(msg) = ori.error.read().clone() {
                 div { class: "error", "{msg}" }
@@ -1724,8 +1782,59 @@ fn Header() -> Element {
                     }
                 }
                 OpenButton {}
+                if loaded {
+                    OpenBesideButton {}
+                }
                 button { class: "ghost", onclick: move |_| ori.load(PUC19, "pUC19.gb"), "pUC19" }
                 button { class: "ghost", onclick: move |_| ori.load(PBR322, "pBR322.gb"), "pBR322" }
+            }
+        }
+    }
+}
+
+/// Open another construct without putting this one away.
+///
+/// It lives beside Open rather than on the tab strip, because the strip
+/// only appears once there are two constructs and the way to get a second
+/// one cannot be behind having one. It appears only with something already
+/// open: on the start screen, "open a file" is the same act.
+#[component]
+fn OpenBesideButton() -> Element {
+    let ori = use_ori();
+    #[cfg(feature = "desktop")]
+    return rsx! {
+        button {
+            class: "ghost icon",
+            title: "Open another construct in a new tab, keeping this one",
+            "aria-label": "Open another construct in a new tab",
+            onclick: move |_| ori.open_dialog_beside(),
+            "+"
+        }
+    };
+    #[cfg(not(feature = "desktop"))]
+    rsx! {
+        label {
+            class: "button ghost icon open-beside",
+            title: "Open another construct in a new tab, keeping this one",
+            "+"
+            input {
+                r#type: "file",
+                accept: ".dna,.gb,.gbk,.genbank,.gbff,.ape,.fa,.fasta,.fna,.fas,.txt,.seq",
+                multiple: true,
+                style: "display:none",
+                onchange: move |e| {
+                    let files = e.files();
+                    spawn(async move {
+                        // Several files chosen at once become several tabs,
+                        // which is the whole point of the button.
+                        for f in files.into_iter() {
+                            match f.read_bytes().await {
+                                Ok(b) => ori.load_beside(&b, &f.name()),
+                                Err(err) => ori.error.clone().set(Some(format!("{err}"))),
+                            }
+                        }
+                    });
+                },
             }
         }
     }

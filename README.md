@@ -65,6 +65,8 @@ vector.
 
 - **Open** GenBank, FASTA, SnapGene `.dna` or pasted raw sequence; **export** GenBank, FASTA and
   `.dna` with primer binding sites.
+- **Several constructs open at once**, each tab with its own selection, undo history and unsaved
+  state. Any unsaved tab warns before the window closes, whether or not you are looking at it.
 - **Circular and linear maps**, features in lanes by strand, collision-free labels, wheel zoom and
   drag to pan at 60 fps.
 - **603 restriction enzymes** from REBASE, found on both strands and through the origin, with
@@ -108,7 +110,7 @@ cargo test -p ori-app --no-default-features   # 31 tests
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 62 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 63 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against

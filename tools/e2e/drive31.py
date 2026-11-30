@@ -85,7 +85,9 @@ async def main():
         await sample("pBR322")  # pUC19 was clean, so no question
         await edit()
         n = len(asked)
-        await pg.get_by_role("banner").locator("input[type=file]").set_input_files(PUC19)
+        # Open, not the "+" beside it: this check is about replacing the
+        # construct on screen, which is the act that has to ask first.
+        await pg.get_by_role("banner").locator(".open-file input[type=file]").set_input_files(PUC19)
         await pg.wait_for_timeout(800)
         res["file_asked"] = len(asked) > n
         res["file_refused_kept"] = await title()
@@ -95,7 +97,7 @@ async def main():
         with open(junk, "w", encoding="utf-8") as f:
             f.write("Meeting notes: order more competent cells.\n")
         n = len(asked)
-        await pg.get_by_role("banner").locator("input[type=file]").set_input_files(junk)
+        await pg.get_by_role("banner").locator(".open-file input[type=file]").set_input_files(junk)
         await pg.wait_for_timeout(800)
         res["junk_no_question"] = len(asked) == n
         res["junk_error"] = await pg.locator(".error").count() == 1

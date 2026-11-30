@@ -98,7 +98,9 @@ async def main():
         await (await dl2.value).save_as(path)
         # The Assembly panel has a file input of its own now (take a fragment
         # from another file), so this has to name the one in the title bar.
-        await pg.locator(".topbar input[type=file]").set_input_files(path)
+        # The Open button's own input: the toolbar also holds the "+"
+        # one since tabs, which opens beside rather than replacing.
+        await pg.locator(".topbar .open-file input[type=file]").set_input_files(path)
         await pg.wait_for_timeout(1000)
         res["reopened_header"] = " ".join((await pg.locator(".seqinfo").inner_text()).split())
 

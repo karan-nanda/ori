@@ -101,6 +101,27 @@ h3 { font-size: 12px; letter-spacing: .02em; font-weight: 600; color: var(--text
 .menubar { position: sticky; top: 0; z-index: 31; display: flex; align-items: stretch;
   gap: 0; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .menu { position: relative; }
+
+/* The open constructs. Only drawn once there are two of them, so a session
+   with one molecule looks exactly as it did. The live tab is marked by
+   surface and a rule rather than by colour alone, since colour alone is not
+   a state somebody colour-blind can read. */
+.tabstrip { display: flex; align-items: stretch; gap: 2px; overflow-x: auto;
+  padding: 0 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.tabstrip .tab { display: flex; align-items: center; border-right: 1px solid var(--border);
+  border-bottom: 2px solid transparent; background: none; }
+.tabstrip .tab.here { background: var(--bg); border-bottom-color: var(--accent); }
+.tabstrip .tab-name { border: 0; background: none; border-radius: 0; padding: 5px 4px 5px 11px;
+  font-size: 12.5px; color: var(--muted); white-space: nowrap; max-width: 28ch;
+  overflow: hidden; text-overflow: ellipsis; }
+.tabstrip .tab.here .tab-name { color: var(--text); font-weight: 600; }
+.tabstrip .tab-name .dirty { margin-left: 6px; font-size: 10px; }
+.tabstrip .tab-close { border: 0; background: none; border-radius: var(--radius-sm);
+  padding: 2px 7px 3px; margin-right: 4px; font-size: 11px; color: var(--muted); }
+.tabstrip .tab-close:hover { background: var(--surface); color: var(--text); }
+/* A label is not a button, so it needs the shape of one spelled out. */
+.open-beside { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+
 .menu-title { border: 0; background: none; border-radius: 0; padding: 5px 11px; font-size: 12.5px;
   color: var(--text); }
 .menu-title:hover, .menu-title.on { background: var(--surface-2); }
