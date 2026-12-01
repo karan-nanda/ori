@@ -135,6 +135,37 @@ async def main():
             "() => typeof window.onbeforeunload === 'function'"
         )
 
+        # ---- The same file twice is one tab, not two ---------------------
+        # Two tabs on one construct are indistinguishable: same label, same
+        # molecule, same suggested filename, and on the desktop the same
+        # remembered path, so saving both loses one of them. Opening it
+        # again has to mean "show me that one".
+        async def beside(name):
+            # Clear the input first: picking the file it already holds fires
+            # no change event, so the app never hears about it and the check
+            # would be measuring the browser rather than Ori.
+            await pg.locator(".open-beside input[type=file]").set_input_files([])
+            await pg.wait_for_timeout(200)
+            await pg.locator(".open-beside input[type=file]").set_input_files(str(SAMPLES / name))
+            await pg.wait_for_timeout(2500)
+
+        await beside("pGEX-4T-1.gb")
+        before = await tabs()
+        await pg.locator(".tabstrip .tab-name").first.click()   # look at the other one
+        await pg.wait_for_timeout(1200)
+        await beside("pGEX-4T-1.gb")
+        res["reopened_same_file"] = {
+            "before": before,
+            "after": await tabs(),
+            "info": await info(),
+            "notice": " ".join((await pg.locator(".notice").first.inner_text()).split())
+            if await pg.locator(".notice").count() else None,
+        }
+        await pg.screenshot(path=f"{OUT}/63-same-file-again.png")
+        # Back to one construct for the clean-close check below.
+        await pg.locator(".tabstrip .tab").nth(1).locator(".tab-close").click()
+        await pg.wait_for_timeout(1200)
+
         # ---- Closing a clean tab asks nothing ----------------------------
         await pg.locator(".open-beside input[type=file]").set_input_files(
             str(SAMPLES / "pUC19.gb")
@@ -177,6 +208,12 @@ async def main():
         "saying yes closes it": res["accepted_close"]["strip"] == 0,
         "and leaves the other one on screen": "pBR322" in res["accepted_close"]["info"],
         "with nothing left to warn about": not res["guard_gone_after_close"],
+        # The same file twice is a slip, not a request for two constructs.
+        "the same file again opens no second tab": len(res["reopened_same_file"]["after"])
+        == len(res["reopened_same_file"]["before"]),
+        "it shows the tab that already had it": "XXU13853" in res["reopened_same_file"]["info"],
+        "and says so rather than doing it silently": "already open"
+        in (res["reopened_same_file"]["notice"] or ""),
         "closing a clean tab asks nothing": not res["clean_close"]["asked"],
         "no console errors": not res["errors"],
     }

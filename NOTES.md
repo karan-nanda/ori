@@ -3619,7 +3619,7 @@ invisible to every unit test. Read into a binding first.
 tab not touching the other, surviving a round trip with its undo history, the background-tab
 guard, refusing and accepting a close, and a clean tab closing without a question.
 
-## Five starter samples, and the one that opens bare (2026-11-30)
+## Eight starter samples, and the one that opens bare (2026-11-30)
 
 The start screen offered two plasmids, both of them 1980s cloning vectors, and `?sample=` knew
 about the same two. There are five now, chosen as five *different jobs* rather than five famous
@@ -3632,6 +3632,25 @@ a tool for teaching — which is not who Ori is for.
 They are real NCBI records by accession, the same provenance rule as `tools/refs`. The Gateway
 vectors in that folder are deliberately **not** offered: they are a supplier's product records
 kept to test a reader against, and shipping them to users is a different act.
+
+**Three more, later the same day, after using the app rather than reading it.** `pACYC184`
+(X06403, already on disk in `tools/refs`), `p316-IRES-GFP` (MG833229) and `M13KO7` (QB223662),
+chosen the same way: a job the other five do not cover, and enough on the map to be worth
+opening. pACYC184 is the one that only makes sense now that two constructs can be open at once —
+its p15A origin does not compete with the ColE1 origin every other sample carries, which is a
+fact about a *pair* of plasmids and invisible on any single map. p316-IRES-GFP is a different
+host (URA3 to select on, a TDH3 promoter). M13KO7 is not a plasmid at all but the helper phage
+behind phage display, and it has the densest map of the eight: ten phage genes end to end, with
+gene III running through the origin — the case `map.rs` splits and draws one arrow for.
+
+**What is not here, and why.** The obvious additions for an industry user are pET-28a(+),
+pcDNA3.1(+) and a CRISPR or AAV vector. GenBank does not carry usable records for them: it has
+*constructs* built in those backbones (`pET-28a-ZaTdT12`), not the empty vectors, and the one
+deposited pcDNA3.1(+) record (MN996867) carries a single feature — a blank map, the pUC19
+problem again. Sixty recent vector deposits were ranked by how many `/label`, `/gene` and
+`/product` qualifiers they carry, and the three above were what survived. Adding the missing
+ones means a source other than NCBI, with its own licence question, which is the same reason
+there is no built-in parts catalogue: see SECURITY.md.
 
 **The test written for this found something that had been true since the first commit: the
 `pUC19` button opens a blank map.** Its record (L09137) is deposited with nothing but a `source`
@@ -3653,7 +3672,8 @@ well-known the name is.
 
 The samples live in one table (`SAMPLES` in `main.rs`) that the start screen, the shareable link
 and the test all read, because a list the start screen offers and a list `?sample=` understands
-are two lists, and two lists drift. `drive62.py` opens every one through its real button, counts
+are two lists, and two lists drift. Both builds read that one table, so a sample added for the
+browser is in the desktop app in the same commit. `drive62.py` opens every one through its real button, counts
 the named parts on screen, and checks the link resolves for each.
 
 **And then tabs made it matter (same day).** This section ended, for about an hour, with a
@@ -3681,6 +3701,38 @@ price of a name appearing in save filenames and dialogue text. One of them earne
 `drive30` had been asserting *"Replace pBR322 with the other copy?"*, the wording Ori uses when
 the two names match, and the rename pushed it onto the branch that names both the incoming file
 and what it would replace. The better message, which the check had been papering over.
+
+## What an afternoon of actually using it found (2026-11-30)
+
+Three features shipped that day and the checks were green, so the next thing was to open the
+app and work in it — every panel, several constructs, the edges tabs had just created. Most of
+what looked wrong was the driving, not the app: clicking a feature arc "failed" because
+Playwright aims at the centre of an arc's bounding box, which is the empty middle of the
+circle; the digest chips are `<button>`s and the method toggle is a radio, so selectors that
+asked for the wrong role found nothing; and Golden Gate looked identical to Gibson until the
+radio was actually clicked, at which point it emitted `TTGGTCTCA…` BsaI tails where Gibson
+emits 25 nt homology arms. **Four "bugs", all mine.** Worth writing down because the pattern
+repeats: an automated driver that cannot reach a control reports the same thing as a control
+that does not work, and only looking at the screenshot tells you which you have.
+
+What was real:
+
+**The same file could be opened twice, into two tabs.** Same label, same molecule, same
+suggested filename, and on the desktop the same remembered path — so saving both meant one
+silently overwrote the other's work, which is exactly what the tabs module exists to prevent.
+`Ori::already_open` now matches on name *and* bases: opening it again shows the tab that has
+it and says so. It deliberately does **not** match on the file path, which the browser never
+tells us, and an edited tab no longer matches its own file, which is right — the thing on
+screen and the thing on disk have become two molecules and both are worth having.
+
+**Ctrl+F does nothing**, and neither does any other shortcut. Left alone: the browser's own
+find works on the sequence view, and a shortcut that half-works is worse than none. Written
+down so it is a decision rather than an oversight.
+
+**Joining sequencing reads is only reachable from the start screen**, and getting there now
+closes every open construct (with a question first). Before tabs that cost you one molecule;
+now it can cost you five. The honest fix is to let a contig open beside what is already there,
+the way a file does — not done, and the reason it is written here.
 
 ## Reads with nothing to check them against (`contig.rs`, 2026-11-30)
 

@@ -145,7 +145,41 @@ impl Ori {
     ///
     /// Unlike [`Ori::open`], this replaces nothing, so there is nothing to
     /// ask about: the construct on screen stays open, one tab over.
+    /// The tab already holding this exact construct, if there is one.
+    ///
+    /// Same name and same bases — not the same file, which Ori does not
+    /// always know: the browser hands over a name and bytes and no path.
+    /// A construct that has been edited since it was opened no longer
+    /// matches, which is right: the file on disk and the thing on screen
+    /// have become two different molecules and both are worth having.
+    fn already_open(self, p: &Plasmid) -> Option<usize> {
+        let at = *self.current.peek();
+        if let Some(live) = self.plasmid.peek().as_ref()
+            && live.name == p.name
+            && live.seq == p.seq
+        {
+            return Some(at);
+        }
+        self.docs
+            .peek()
+            .iter()
+            .position(|d| d.plasmid.name == p.name && d.plasmid.seq == p.seq)
+            .filter(|i| *i != at)
+    }
+
     pub fn open_beside(mut self, p: Plasmid, dirty: bool, notice: Option<String>) {
+        // Opening the same file twice is a slip, not a request for two
+        // constructs: the two tabs are indistinguishable — same label, same
+        // molecule, same suggested filename — and on the desktop they
+        // remember the same path, so saving both means one silently
+        // overwrites the other's work. Found by opening pUC19 twice while
+        // looking for something else.
+        if let Some(i) = self.already_open(&p) {
+            let name = p.name.clone();
+            self.switch_to(i);
+            self.notice.set(Some(format!("{name} is already open — this is that tab")));
+            return;
+        }
         if self.plasmid.peek().is_none() {
             // Nothing open: a "new tab" is just the first one.
             self.open(p, dirty, notice);
