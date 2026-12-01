@@ -117,7 +117,7 @@ def documents_saves():
     """What this check could wrongly have saved in Documents, by name."""
     docs = os.path.join(os.path.expanduser("~"), "Documents")
     try:
-        return {n for n in os.listdir(docs) if n.startswith("SYNPBR322") or n.startswith("my edit")}
+        return {n for n in os.listdir(docs) if n.startswith("pBR322") or n.startswith("my edit")}
     except OSError:
         return set()
 
@@ -137,12 +137,12 @@ async def main():
         pg.on("console", lambda m: m.type == "error" and "favicon" not in m.text and errors.append(m.text))
         at = lambda n: os.path.join(saves, n)
 
-        res["gb_notice"] = await click_and_wait(pg, pg.get_by_role("button", name="Save .gb"), at("SYNPBR322.gb"))
-        await click_and_wait(pg, pg.get_by_role("button", name=".dna", exact=True), at("SYNPBR322.dna"))
+        res["gb_notice"] = await click_and_wait(pg, pg.get_by_role("button", name="Save .gb"), at("pBR322.gb"))
+        await click_and_wait(pg, pg.get_by_role("button", name=".dna", exact=True), at("pBR322.dna"))
         await click_and_wait(pg, pg.get_by_role("banner").get_by_role("button", name="FASTA", exact=True),
-                             at("SYNPBR322.fasta"))
-        await click_and_wait(pg, pg.locator(".map-export").get_by_role("button", name="SVG"), at("SYNPBR322_map.svg"))
-        await click_and_wait(pg, pg.locator(".map-export").get_by_role("button", name="PNG"), at("SYNPBR322_map.png"))
+                             at("pBR322.fasta"))
+        await click_and_wait(pg, pg.locator(".map-export").get_by_role("button", name="SVG"), at("pBR322_map.svg"))
+        await click_and_wait(pg, pg.locator(".map-export").get_by_role("button", name="PNG"), at("pBR322_map.png"))
 
         await pg.get_by_role("button", name="Features", exact=True).click()
         await pg.wait_for_timeout(250)
@@ -165,16 +165,16 @@ async def main():
         await kill(proc, b)
 
         res["saved"] = sorted(os.listdir(saves))
-        res["gb"] = bio(at("SYNPBR322.gb"), "genbank")
-        res["dna"] = bio(at("SYNPBR322.dna"), "snapgene")
-        res["fasta"] = bio(at("SYNPBR322.fasta"), "fasta")
-        sel = [n for n in res["saved"] if n.startswith("SYNPBR322_") and n.endswith(".fasta")]
+        res["gb"] = bio(at("pBR322.gb"), "genbank")
+        res["dna"] = bio(at("pBR322.dna"), "snapgene")
+        res["fasta"] = bio(at("pBR322.fasta"), "fasta")
+        sel = [n for n in res["saved"] if n.startswith("pBR322_") and n.endswith(".fasta")]
         res["selection_fasta"] = bio(at(sel[0]), "fasta") if sel else None
         res["library"] = bio(at("ori-library.gb"), "genbank")
         res["team_records"] = len(bio(at("ori-team.gb"), "genbank"))
-        svg = ET.parse(at("SYNPBR322_map.svg")).getroot()
+        svg = ET.parse(at("pBR322_map.svg")).getroot()
         res["svg_paths"] = sum(1 for e in svg.iter() if e.tag.endswith("path"))
-        res["png_size"], res["png_ink"] = png_ink(at("SYNPBR322_map.png"))
+        res["png_size"], res["png_ink"] = png_ink(at("pBR322_map.png"))
 
         # ---- 2. Cancel ---------------------------------------------------
         proc, b, pg = await launch(pw, data, ORI_SAVE_ANSWER="cancel")
@@ -192,13 +192,13 @@ async def main():
     res["stray_in_documents"] = sorted(documents_saves() - docs_before)
     print(json.dumps(res, indent=1, default=str))
 
-    expected = sorted(["SYNPBR322.gb", "SYNPBR322.dna", "SYNPBR322.fasta", "SYNPBR322_map.svg",
-                       "SYNPBR322_map.png", "ori-library.gb", "ori-team.gb"] + (sel[:1] if sel else ["<missing>"]))
+    expected = sorted(["pBR322.gb", "pBR322.dna", "pBR322.fasta", "pBR322_map.svg",
+                       "pBR322_map.png", "ori-library.gb", "ori-team.gb"] + (sel[:1] if sel else ["<missing>"]))
     checks = {
         "every save landed, nothing beside them": res["saved"] == expected,
-        "notice names the path": res["gb_notice"] == f"Saved {at('SYNPBR322.gb')}",
+        "notice names the path": res["gb_notice"] == f"Saved {at('pBR322.gb')}",
         "tooltips say Save": res["toolbar_tooltip"].startswith("Save as") and res["selection_tooltip"].startswith("Save just"),
-        ".gb reads back": res["gb"] and res["gb"][0][:2] == ("SYNPBR322", 4361) and res["gb"][0][2] > 30,
+        ".gb reads back": res["gb"] and res["gb"][0][:2] == ("pBR322", 4361) and res["gb"][0][2] > 30,
         ".dna reads back": res["dna"] and res["dna"][0][1] == 4361 and res["dna"][0][2] > 30,
         "FASTA reads back": res["fasta"] and res["fasta"][0][1] == 4361,
         "selection FASTA is the tet CDS": bool(res["selection_fasta"]) and res["selection_fasta"][0][1] == 1191,

@@ -173,10 +173,9 @@ async def main():
         await pg.get_by_role("button", name="Tell apart").click()
         await pg.wait_for_timeout(500)
         res["offered"] = await rows(pg)
-        # The library renames to what a GenBank LOCUS line can hold, so
-        # pBR322 is in there as SYNPBR322. Read the names rather than
-        # assuming them: this script asserted "pBR322" at first and failed
-        # for a reason that had nothing to do with what it was checking.
+        # Read the names off the screen rather than assuming them: this
+        # script hard-coded them once and failed for a reason that had
+        # nothing to do with what it was checking.
         shown_names = [r["name"] for r in res["offered"]]
         first = next(n for n in shown_names if "PBR322" in n.upper())
         second = next(n for n in shown_names if "PUC19" in n.upper())

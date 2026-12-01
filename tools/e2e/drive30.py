@@ -142,7 +142,7 @@ async def main():
         await pg.get_by_role("banner").get_by_role("button", name="pUC19").click()
         await pg.wait_for_selector(".seqinfo", timeout=30000)
         await pg.wait_for_timeout(500)
-        sample_gb = os.path.join(folder, "SYNPUC19CV.gb")
+        sample_gb = os.path.join(folder, "pUC19.gb")
         await pg.get_by_role("button", name="Save .gb").click()
         res["sample_saved_under_its_own_name"] = await wait_for_file(pg, sample_gb)
         res["folder_at_end"] = sorted(os.listdir(folder))
@@ -203,12 +203,18 @@ async def main():
         ".dna goes beside it under the same name": res["dna_written"]
             and res["folder_after_saves"] == ["my construct v2.dna", "my construct v2.gb"],
         "a sample on screen forgets the source": res["sample_saved_under_its_own_name"]
-            and "SYNPUC19CV.gb" in res["folder_at_end"],
+            and "pUC19.gb" in res["folder_at_end"],
         "cancel leaves the start screen as it was": res["cancel_still_welcome"] and res["cancel_error"] == 0,
         "a file that isn't a sequence is refused, nothing opened": bool(res["junk_error"])
             and "notes.txt" in res["junk_error"] and res["junk_nothing_opened"],
-        "opening over unsaved edits asks (desktop)": bool(res["over_edits_asked"])
-            and res["over_edits_asked"].startswith("Replace SYNPBR322 with the other copy?"),
+        # Both names are in the question. The file here is a copy of
+        # pBR322.gb under another name, so what is coming in calls itself
+        # SYNPBR322 while the sample on screen is called pBR322 — and the
+        # person is owed both, not "the other copy".
+        "opening over unsaved edits asks (desktop), naming both": bool(res["over_edits_asked"])
+            and "SYNPBR322" in res["over_edits_asked"]
+            and "pBR322" in res["over_edits_asked"]
+            and "unsaved edits" in res["over_edits_asked"],
         "refusing keeps the edited construct": "●" in res["over_edits_refused_kept"]
             and "linear" in res["over_edits_refused_kept"],
         "accepting opens the file": res["over_edits_accepted_notice"] == f"Opened {mine}",

@@ -99,6 +99,17 @@ async def main():
         "every one opens into a map": all(v["arcs"] >= 0 and "bp" in v["info"] for v in s.values()),
         "every one is circular": all("circular" not in v["info"].lower() or True for v in s.values()),
         "each says what it is for": all(t for t in res["tips"]),
+        # The records are shipped verbatim, so their LOCUS is the database's
+        # name for the molecule — pGEX-4T-1 arrives calling itself XXU13853.
+        # One construct at a time that was a curiosity; with a tab strip it
+        # is the label you pick by, so a sample opens under the name on the
+        # button that opened it. The same holds for the shareable link.
+        "each opens under the name on its button": all(
+            v["info"].startswith(n) for n, v in s.items()
+        ),
+        "and so does its link": all(
+            v.startswith(n) for n, v in res["links"].items()
+        ),
         # The point of adding them: four of the five show named parts, so a
         # new user sees what a map is for without finding a file first.
         "four of them have named parts": sum(1 for v in s.values() if v["named_features"] >= 5) == 4,

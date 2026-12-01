@@ -119,7 +119,7 @@ async def main():
         await edit()
         res["library_before"] = await library_rows()
         n = len(asked)
-        row = pg.locator(".library-list tbody tr", has_text="SYNPBR322")
+        row = pg.locator(".library-list tbody tr", has_text="pBR322")
         await row.locator("td.name").click()
         await pg.wait_for_timeout(700)
         res["library_asked"] = asked[-1] if len(asked) > n else None
@@ -158,14 +158,14 @@ async def main():
     checks = {
         "nothing edited: a sample replaces it without asking": res["clean_no_question"],
         "the edit shows": "●" in edited and "linear" in edited,
-        "sample: asks, naming both": bool(res["sample_question"]) and "SYNPUC19CV" in res["sample_question"]
-            and "SYNPBR322" in res["sample_question"],
+        "sample: asks, naming both": bool(res["sample_question"]) and "pUC19" in res["sample_question"]
+            and "pBR322" in res["sample_question"],
         "sample: refusing keeps the construct and its edit": res["sample_refused_kept"] == edited,
-        "sample: accepting replaces it": res["sample_accepted"].startswith("SYNPUC19CV"),
+        "sample: accepting replaces it": res["sample_accepted"].startswith("pUC19"),
         "Open: asks, and refusing keeps it": res["file_asked"] and res["file_refused_kept"] == edited,
         "an unreadable file: no question, an error, edits kept": res["junk_no_question"] and res["junk_error"]
             and res["junk_kept"] == edited,
-        "library: asks, and refusing keeps it": bool(res["library_asked"]) and "SYNPUC19CV" in res["library_refused_kept"]
+        "library: asks, and refusing keeps it": bool(res["library_asked"]) and "pUC19" in res["library_refused_kept"]
             and "●" in res["library_refused_kept"],
         "restore: asks, refusing keeps the screen": res["restore_asked"] and "●" in res["restore_refused_kept"],
         "restore: refusing leaves the library as it was": res["library_after_refusals"] == res["library_before"],

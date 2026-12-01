@@ -212,7 +212,7 @@ async def main():
         if q:
             answer(q, IDYES)
         res["yes_exits"] = exited(proc)
-        gb = os.path.join(saves, "SYNPBR322.gb")
+        gb = os.path.join(saves, "pBR322.gb")
         res["yes_saved"] = bio(gb) if os.path.exists(gb) else None
         await done(proc, b)
 
@@ -232,7 +232,7 @@ async def main():
     print(json.dumps(res, indent=1, default=str))
     checks = {
         "nothing edited: closes without asking": res["clean_exits"] and not res["clean_asked"],
-        "edited: asks, naming the construct": res["asked"] and "SYNPBR322" in (res["question"] or ""),
+        "edited: asks, naming the construct": res["asked"] and "pBR322" in (res["question"] or ""),
         "Cancel: still running, visible, edited": res["cancel_alive"] and res["cancel_visible"] and res["cancel_still_edited"],
         "No: exits and writes nothing": res["no_exits"] and res["no_wrote_nothing"],
         "Yes: exits after saving the edit": res["yes_exits"] and bool(res["yes_saved"]) and res["yes_saved"][0][2] == "linear",

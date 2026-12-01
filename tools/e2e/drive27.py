@@ -152,7 +152,7 @@ async def main():
         await kill(proc, b)
 
         res["files_after_first"] = sorted(os.listdir(data))
-        res["library_names_pbr322"] = os.path.exists(lib) and b"SYNPBR322" in read(lib)
+        res["library_names_pbr322"] = os.path.exists(lib) and b"pBR322" in read(lib)
         res["history_has_a_revision"] = os.path.exists(hist) and b"ori-rev|" in read(hist)
         res["author_on_disk"] = read(who).decode() if os.path.exists(who) else None
         res["biopython"] = biopython_records(lib) if os.path.exists(lib) else None
@@ -199,13 +199,12 @@ async def main():
         res["library_names_pbr322"]
         and res["history_has_a_revision"]
         and res["author_on_disk"] == "kim"
-        and res["biopython"] == [("SYNPBR322", 4361)]
+        and res["biopython"] == [("pBR322", 4361)]
         and data in res["footnote"]
-        and res["constructs_back"] == ["SYNPBR322"]
+        and res["constructs_back"] == ["pBR322"]
         and res["revisions_back"] >= 1
         and res["author_back"] == "kim"
-        # pUC19's sample file names itself SYNPUC19CV.
-        and sorted(res["constructs_now"]) == ["SYNPBR322", "SYNPUC19CV"]
+        and sorted(res["constructs_now"]) == ["pBR322", "pUC19"]
     )
     ok = ok and res["backup_is_previous"] and res["no_temp_left"]
     ok = ok and res["damage_error"] is not None and "couldn't be read" in res["damage_error"]

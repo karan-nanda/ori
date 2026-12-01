@@ -3656,10 +3656,31 @@ and the test all read, because a list the start screen offers and a list `?sampl
 are two lists, and two lists drift. `drive62.py` opens every one through its real button, counts
 the named parts on screen, and checks the link resolves for each.
 
-**Left alone deliberately:** a sample's header shows the name in its record, so `pTS2-mCherry`
-reads as `PZ747461` and `pGEX-4T-1` as `XXU13853`. That is the file's own name and Ori does not
-rename what it opens — but it is worth knowing it looks like the wrong file arrived, and
-renaming on load would be a one-line change if that ever matters more than the principle.
+**And then tabs made it matter (same day).** This section ended, for about an hour, with a
+paragraph saying a sample's header shows the name in its record — `pTS2-mCherry` as `PZ747461`,
+`pGEX-4T-1` as `XXU13853` — and that this was left alone on principle: Ori does not rename what
+it opens. Opening two constructs side by side settled it. The tab strip offered a choice between
+`XXU13853` and `SYNPUC19CV`, neither of which anybody had clicked on, and a label you have to
+decode is not a label. So `Ori::load_sample` names a bundled sample after the button that opened
+it.
+
+The principle survives intact, because it was never about the bundled samples: **a file somebody
+opens is still called what their file calls it.** Only the five constructs Ori ships, and only
+because Ori is the one that named them on screen in the first place. The records themselves are
+untouched — DEFINITION and ACCESSION still say exactly which deposit this is, and the renaming
+is one line in the app, not an edit to a public record.
+
+Worth noticing how it was found: four browser checks and 31 app tests opened those samples every
+run, and not one of them minded, because they had all been written against whatever the name
+happened to be. It took *looking at the screen* with two tabs on it. The same lesson as the blank
+pUC19 map above, a few hours later and from the opposite direction — there, a comment recorded
+the wart; here, every test agreed with it.
+
+The cost of the fix was ten browser checks that had pinned the LOCUS names, which is the honest
+price of a name appearing in save filenames and dialogue text. One of them earned its keep:
+`drive30` had been asserting *"Replace pBR322 with the other copy?"*, the wording Ori uses when
+the two names match, and the rename pushed it onto the branch that names both the incoming file
+and what it would replace. The better message, which the check had been papering over.
 
 ## Reads with nothing to check them against (`contig.rs`, 2026-11-30)
 

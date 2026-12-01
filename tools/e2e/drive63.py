@@ -158,7 +158,7 @@ async def main():
         "one construct shows no tab strip": res["one_open_has_no_strip"],
         "a second opens beside the first": len(res["tabs"]) == 2,
         "and it is the one on screen": "XXU13853" in res["after_second"],
-        "the first is still open": any("SYNPBR322" in t for t in res["tabs"]),
+        "the first is still open": any("pBR322" in t for t in res["tabs"]),
         # Two molecules, not one molecule and two labels.
         "switching changes the molecule": bp(res["back_on_first"]) == 4361
         and bp(res["back_on_second"]) == 4969,
@@ -175,7 +175,7 @@ async def main():
         "and the question names the construct": "XXU13853" in (res["refused_close"]["asked"] or [""])[0],
         "saying no keeps it": len(res["refused_close"]["tabs"]) == 2,
         "saying yes closes it": res["accepted_close"]["strip"] == 0,
-        "and leaves the other one on screen": "SYNPBR322" in res["accepted_close"]["info"],
+        "and leaves the other one on screen": "pBR322" in res["accepted_close"]["info"],
         "with nothing left to warn about": not res["guard_gone_after_close"],
         "closing a clean tab asks nothing": not res["clean_close"]["asked"],
         "no console errors": not res["errors"],

@@ -128,7 +128,7 @@ async def main():
 
     checks = {
         "the file says what it compared with what": res["file_name"]
-        == "SYNPBR322-vs-pBR322-from-vendor-comparison.txt",
+        == "pBR322-vs-pBR322-from-vendor-comparison.txt",
         # The names are the part that lies: two files both called pBR322 are
         # the normal case, not the odd one.
         "both sequences are named by fingerprint": len(prints) == 2 and prints[0] != prints[1],

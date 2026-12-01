@@ -412,22 +412,50 @@ impl Ori {
     }
 
     pub fn load(self, data: &[u8], name: &str) {
-        self.load_from(data, name, None, false);
+        self.load_from(data, name, None, false, None);
+    }
+
+    /// Open one of the bundled samples under the name on the button that
+    /// opened it.
+    ///
+    /// The records are shipped verbatim — accession, references and all — so
+    /// their LOCUS is the database's name for the molecule (`XXU13853`) and
+    /// not the one anybody asked for. That was a curiosity while one
+    /// construct was open and the button was still on screen; with a tab
+    /// strip it is the whole label, and picking between `XXU13853` and
+    /// `SYNPUC19CV` is picking between two things you did not click on.
+    ///
+    /// Only the display name changes. The file on disk is untouched, the
+    /// DEFINITION and ACCESSION lines still say which record this is, and a
+    /// file somebody opens themselves is still called what their file calls
+    /// it — Ori renames nothing it was not the one to name.
+    pub fn load_sample(self, name: &str, data: &[u8]) {
+        self.load_from(data, &format!("{name}.gb"), None, false, Some(name));
     }
 
     /// `load`, into a tab of its own. Nothing on screen is replaced, so
     /// nothing is asked.
     pub fn load_beside(self, data: &[u8], name: &str) {
-        self.load_from(data, name, None, true);
+        self.load_from(data, name, None, true, None);
     }
 
     /// `load`, remembering the file on disk it came from (`source`) when
     /// there is one. The file is read and parsed *before* anything is asked,
     /// so a file that can't be opened never costs a question — let alone the
     /// edits on screen.
-    fn load_from(mut self, data: &[u8], name: &str, from: Option<std::path::PathBuf>, beside: bool) {
+    fn load_from(
+        mut self,
+        data: &[u8],
+        name: &str,
+        from: Option<std::path::PathBuf>,
+        beside: bool,
+        call_it: Option<&str>,
+    ) {
         match Plasmid::parse(data, name) {
-            Ok(p) => {
+            Ok(mut p) => {
+                if let Some(n) = call_it {
+                    p.name = n.to_string();
+                }
                 // A SnapGene file also carries the primers the author saved,
                 // which `open` would otherwise clear.
                 let primers = snapgene::saved_primers(data);
@@ -500,7 +528,7 @@ impl Ori {
                 // `load_from` reports its own failures, asks before replacing
                 // unsaved edits, and only a file that actually opens becomes
                 // the source.
-                Ok(Some(f)) => self.load_from(&f.bytes, &f.name, Some(f.path), beside),
+                Ok(Some(f)) => self.load_from(&f.bytes, &f.name, Some(f.path), beside, None),
                 Ok(None) => {}
                 Err(e) => self.error.set(Some(format!("Couldn't open the file ({e})."))),
             }
@@ -1585,7 +1613,7 @@ fn App() -> Element {
         let Some(asked) = search.split("sample=").nth(1) else { return };
         let asked: String = asked.chars().take_while(|c| *c != '&' && *c != '#').collect();
         if let Some((name, bytes, _)) = sample_named(asked.trim()) {
-            ori.load(bytes, &format!("{name}.gb"));
+            ori.load_sample(name, bytes);
         }
     });
 
@@ -1785,8 +1813,8 @@ fn Header() -> Element {
                 if loaded {
                     OpenBesideButton {}
                 }
-                button { class: "ghost", onclick: move |_| ori.load(PUC19, "pUC19.gb"), "pUC19" }
-                button { class: "ghost", onclick: move |_| ori.load(PBR322, "pBR322.gb"), "pBR322" }
+                button { class: "ghost", onclick: move |_| ori.load_sample("pUC19", PUC19), "pUC19" }
+                button { class: "ghost", onclick: move |_| ori.load_sample("pBR322", PBR322), "pBR322" }
             }
         }
     }
@@ -1935,7 +1963,7 @@ fn Welcome() -> Element {
                         key: "{name}",
                         class: "ghost",
                         title: "{what}",
-                        onclick: move |_| ori.load(bytes, &format!("{name}.gb")),
+                        onclick: move |_| ori.load_sample(name, bytes),
                         "{name}"
                     }
                 }
