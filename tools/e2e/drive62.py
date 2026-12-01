@@ -1,4 +1,4 @@
-"""The starter samples: eight constructs, each opening into a map somebody can read.
+"""The starter samples: nine constructs, each opening into a map somebody can read.
 
 A bundled sample is the one input Ori cannot blame on the user. If one fails
 to parse, the first thing a new user clicks is an error message; if it opens
@@ -95,7 +95,7 @@ async def main():
     bare = [n for n, v in s.items() if v["named_features"] == 0]
     tips = dict(zip(res["offered"], res["tips"]))
     checks = {
-        "eight samples are offered": len(res["offered"]) == 8,
+        "nine samples are offered": len(res["offered"]) == 9,
         "every one opens into a map": all(v["arcs"] >= 0 and "bp" in v["info"] for v in s.values()),
         "every one is circular": all("circular" not in v["info"].lower() or True for v in s.values()),
         "each says what it is for": all(t for t in res["tips"]),
@@ -112,7 +112,7 @@ async def main():
         ),
         # The point of adding them: every one but pUC19 shows named parts,
         # so a new user sees what a map is for without finding a file first.
-        "all but one have named parts": sum(1 for v in s.values() if v["named_features"] >= 5) == 7,
+        "all but one have named parts": sum(1 for v in s.values() if v["named_features"] >= 5) == 8,
         "pUC19 is the bare one": bare == ["pUC19"],
         "and its button says so": "unannotated" in (tips.get("pUC19") or ""),
         "the shareable link works for every sample": all(
