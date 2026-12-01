@@ -766,3 +766,8 @@ tr.active td.tick { color: var(--accent); }
    the pane taller. See the comment in details.rs. */
 .order-fold summary { cursor: pointer; margin: 10px 0 2px; }
 .order-fold .order-verdict { margin-top: 8px; }
+
+/* The reads input with a construct already open: present for the File menu
+   to click, with nothing to say — the explanation belongs on the start
+   screen, which is where somebody meets this for the first time. */
+.join-reads.tucked-away { display: none; }

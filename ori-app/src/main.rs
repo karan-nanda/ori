@@ -101,6 +101,16 @@ const SAMPLES: &[(&str, &[u8], &str)] = &[
         "yeast: URA3 to select on, a TDH3 promoter, and GFP behind an IRES",
     ),
     (
+        // The one CRISPR vector that could be shipped at all: see NOTES for
+        // what is missing and why. It is a plant binary vector rather than
+        // the mammalian one most people picture, because that is what a
+        // database with no restrictions on reuse actually holds — and the
+        // parts of the job are all on it and all labelled.
+        "pCamH-UC9v3",
+        include_bytes!("../../samples/pCamH-UC9v3.gb"),
+        "CRISPR genome editing: SpCas9, a U6-driven guide, hygromycin, and T-DNA borders",
+    ),
+    (
         // Not a plasmid: a phage that happens to be kept like one. Worth
         // the row because the map is the densest of the eight — ten phage
         // genes end to end — and because it is what a phage display
@@ -681,6 +691,48 @@ impl Ori {
     /// Drop the highlight. A click on empty map, or Escape.
     pub fn clear_selection(mut self) {
         self.selection.set(None);
+    }
+
+    /// Ctrl+F: show the Find panel and put the cursor in its box.
+    ///
+    /// The focus is done from JS a frame later, because the input does not
+    /// exist until the panel this just switched to has rendered.
+    pub fn open_find(mut self) {
+        self.tab.set(Tab::Find);
+        document::eval(
+            r##"requestAnimationFrame(() => {
+                 const i = document.querySelector("#find-query");
+                 if (i) { i.focus(); i.select(); }
+               });"##,
+        );
+    }
+
+    /// Ctrl+A: the whole molecule as a selection.
+    ///
+    /// A region rather than a cursor, so Copy, the details card and
+    /// "add as a fragment" all work on it the way they do for anything
+    /// else that was selected by hand.
+    pub fn select_everything(self) {
+        let Some(p) = self.plasmid.peek().clone() else { return };
+        if p.is_empty() {
+            return;
+        }
+        self.select(Sel::Region { start: 0, end: p.len(), label: "whole molecule".into() });
+    }
+
+    /// Ctrl+C with nothing highlighted in the page: the selected bases,
+    /// read 5′→3′ on their own strand, which is what the details card's
+    /// Copy DNA button gives.
+    pub fn copy_selection(self) {
+        let Some(p) = self.plasmid.peek().clone() else { return };
+        let Some(sel) = self.selection.peek().clone() else { return };
+        let Some(r) = resolve(&p, &sel) else { return };
+        let top = p.subseq(r.start, r.end);
+        let seq = if r.strand == Strand::Reverse { ori_core::dna::revcomp(&top) } else { top };
+        if seq.is_empty() {
+            return;
+        }
+        copy_to_clipboard(&String::from_utf8_lossy(&seq));
     }
 
     /// Recompute "edited" by comparing the molecule with the one that was
@@ -1641,20 +1693,46 @@ fn App() -> Element {
         }
     });
 
-    // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y / Ctrl+S, except while typing in a field.
+    // The shortcuts people arrive with. Escape and Ctrl+F are let through
+    // while typing — Escape to get out of the field, Ctrl+F because the
+    // thing it focuses may already have focus — and everything else is
+    // ignored there, so Ctrl+A in the paste box still selects the text in
+    // the box rather than the whole molecule.
+    //
+    // Deliberately not bound: Ctrl+W and Ctrl+Tab. A browser takes both
+    // before the page sees them and `preventDefault` does not stop it, so
+    // binding them would work in the desktop window and quietly close the
+    // browser tab on the web. Alt+1…9 is the tab switch instead, which no
+    // browser claims on Windows or Linux.
     use_future(move || async move {
         let mut keys = document::eval(
             r#"
             document.addEventListener("keydown", e => {
                 const t = e.target;
-                if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
-                if (e.key === "Escape") { dioxus.send("clear"); return; }
-                if (!(e.ctrlKey || e.metaKey)) return;
+                const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
+                if (e.key === "Escape") { if (typing) { t.blur(); } dioxus.send("clear"); return; }
                 const k = e.key.toLowerCase();
+                if (e.altKey && !e.ctrlKey && !e.metaKey && k >= "1" && k <= "9") {
+                    e.preventDefault();
+                    dioxus.send("tab" + k);
+                    return;
+                }
+                if (!(e.ctrlKey || e.metaKey)) return;
+                if (k === "f") { e.preventDefault(); dioxus.send("find"); return; }
+                if (typing) return;
                 if (k === "z" && !e.shiftKey) { e.preventDefault(); dioxus.send("undo"); }
                 else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); dioxus.send("redo"); }
                 else if (k === "s") { e.preventDefault(); dioxus.send("save"); }
                 else if (k === "o") { e.preventDefault(); dioxus.send("open"); }
+                else if (k === "a") { e.preventDefault(); dioxus.send("all"); }
+                else if (k === "c") {
+                    // Only when nothing is selected in the page itself:
+                    // a copy of highlighted text is what the key is for.
+                    const sel = window.getSelection();
+                    if (sel && String(sel).length > 0) return;
+                    e.preventDefault();
+                    dioxus.send("copy");
+                }
             });
             await new Promise(() => {});
             "#,
@@ -1666,7 +1744,14 @@ fn App() -> Element {
                 "save" => ori.export(SaveAs::GenBank),
                 "open" => pick_a_file(ori),
                 "clear" => ori.clear_selection(),
-                _ => {}
+                "find" => ori.open_find(),
+                "all" => ori.select_everything(),
+                "copy" => ori.copy_selection(),
+                rest => {
+                    if let Some(n) = rest.strip_prefix("tab").and_then(|d| d.parse::<usize>().ok()) {
+                        ori.switch_to(n - 1);
+                    }
+                }
             }
         }
     });
@@ -1706,6 +1791,12 @@ fn App() -> Element {
             Header {}
             menu::MenuBar {}
             tabs::TabStrip {}
+            // Renders nothing visible once a construct is open: it is there
+            // so File ▸ Join sequencing reads has an input to click, the
+            // same one the start screen offers.
+            if ori.plasmid.read().is_some() {
+                JoinReads {}
+            }
             CloseGuardIfDesktop {}
             if let Some(msg) = ori.error.read().clone() {
                 div { class: "error", "{msg}" }
@@ -2052,10 +2143,16 @@ fn Welcome() -> Element {
 #[component]
 fn JoinReads() -> Element {
     let ori = use_ori();
+    // With a construct open this renders only the input, hidden, so
+    // File ▸ Join sequencing reads can click it. The words below are an
+    // introduction, and somebody who already has a molecule open has had it.
+    let welcoming = ori.plasmid.read().is_none();
     rsx! {
-        div { class: "join-reads",
+        div { class: if welcoming { "join-reads" } else { "join-reads tucked-away" },
             label { class: "linklike",
-                "…or join sequencing reads into the sequence they came from"
+                if welcoming {
+                    "…or join sequencing reads into the sequence they came from"
+                }
                 input {
                     r#type: "file",
                     accept: ".ab1,.abi,.fasta,.fa,.seq,.txt",
@@ -2081,9 +2178,11 @@ fn JoinReads() -> Element {
                     },
                 }
             }
-            p { class: "muted small-text",
-                "For a tube with no file: Ori joins the reads where they overlap and marks what only one "
-                "read reached. A contig is not a verified sequence — nothing independent has checked it."
+            if welcoming {
+                p { class: "muted small-text",
+                    "For a tube with no file: Ori joins the reads where they overlap and marks what only one "
+                    "read reached. A contig is not a verified sequence — nothing independent has checked it."
+                }
             }
         }
     }
@@ -2144,7 +2243,26 @@ fn join_reads(mut ori: Ori, reads: Vec<ori_core::verify::Read>, refused: Vec<Str
         ori.show_small.set(true);
     }
     let notice = said.join(" ");
-    ori.replace_then(&p.name.clone(), move |ori| ori.open(p, true, Some(notice)));
+    // Beside whatever is open, not over it. Joining reads used to be
+    // reachable only from the start screen, and getting back there closed
+    // every construct you had — which cost one molecule before tabs and
+    // could cost five after. A contig is a molecule arriving, same as a
+    // file arriving, so it arrives the same way and asks nothing.
+    ori.open_beside(p, true, Some(notice));
+}
+
+/// Ask for the trace files, from wherever the person is.
+///
+/// The same hidden input the start screen uses: one place that reads
+/// traces, so the menu and the start screen cannot come to disagree about
+/// what a trace file is.
+pub fn pick_reads(_ori: Ori) {
+    document::eval(
+        r#"
+        const el = document.querySelector(".join-reads input[type=file]");
+        if (el) { el.click(); }
+        "#,
+    );
 }
 
 /// How long a notice nobody needs to act on stays up.

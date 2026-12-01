@@ -100,10 +100,11 @@ dx bundle --package ori-app --platform web --release     # static site in dist/
 python tools/build_installer.py                          # Windows .msi
 ```
 
-Try it without a file: eight starter constructs on the start screen, each a different job —
+Try it without a file: nine starter constructs on the start screen, each a different job —
 `?sample=puc19`, `?sample=pbr322`, `?sample=pgex-4t-1` (GST fusion), `?sample=pts2-mcherry`
 (mammalian), `?sample=plko.1-puro` (shRNA knockdown), `?sample=pacyc184` (a second plasmid for
-the same cell), `?sample=p316-ires-gfp` (yeast), `?sample=m13ko7` (phage display).
+the same cell), `?sample=p316-ires-gfp` (yeast), `?sample=pcamh-uc9v3` (CRISPR), `?sample=m13ko7`
+(phage display). All nine are NCBI records, which carry no restrictions on reuse.
 
 ## Tests
 
@@ -113,7 +114,7 @@ cargo test -p ori-app --no-default-features   # 31 tests
 cd tools/e2e && uv run --no-project --with playwright --with biopython python runall.py
 ```
 
-The browser suite drives the real app through 63 scripts. Two habits are deliberate, and both have
+The browser suite drives the real app through 64 scripts. Two habits are deliberate, and both have
 earned their keep:
 
 - **Anything Ori writes is read back by something that is not Ori.** Cross-checking against

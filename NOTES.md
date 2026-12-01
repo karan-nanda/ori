@@ -3619,7 +3619,7 @@ invisible to every unit test. Read into a binding first.
 tab not touching the other, surviving a round trip with its undo history, the background-tab
 guard, refusing and accepting a close, and a clean tab closing without a question.
 
-## Eight starter samples, and the one that opens bare (2026-11-30)
+## Nine starter samples, and the one that opens bare (2026-11-30)
 
 The start screen offered two plasmids, both of them 1980s cloning vectors, and `?sample=` knew
 about the same two. There are five now, chosen as five *different jobs* rather than five famous
@@ -3643,14 +3643,32 @@ host (URA3 to select on, a TDH3 promoter). M13KO7 is not a plasmid at all but th
 behind phage display, and it has the densest map of the eight: ten phage genes end to end, with
 gene III running through the origin — the case `map.rs` splits and draws one arrow for.
 
-**What is not here, and why.** The obvious additions for an industry user are pET-28a(+),
-pcDNA3.1(+) and a CRISPR or AAV vector. GenBank does not carry usable records for them: it has
-*constructs* built in those backbones (`pET-28a-ZaTdT12`), not the empty vectors, and the one
-deposited pcDNA3.1(+) record (MN996867) carries a single feature — a blank map, the pUC19
-problem again. Sixty recent vector deposits were ranked by how many `/label`, `/gene` and
-`/product` qualifiers they carry, and the three above were what survived. Adding the missing
-ones means a source other than NCBI, with its own licence question, which is the same reason
-there is no built-in parts catalogue: see SECURITY.md.
+**A ninth: CRISPR, after looking at the licences (same day).** The obvious additions for an
+industry user were pET-28a(+), pcDNA3.1(+), a CRISPR vector and an AAV transfer vector, and
+the first pass said GenBank has none of them — it carries *constructs* built in those
+backbones (`pET-28a-ZaTdT12`), not the empty vectors, and the one deposited pcDNA3.1(+) record
+(MN996867) has a single feature, which is the blank-pUC19 problem again.
+
+The obvious place that does have them is Addgene, so its terms were read rather than assumed.
+They say Content "may not be reproduced, duplicated, copied, sold, resold, or otherwise
+exploited for any commercial purpose" and may be used "for your informational, noncommercial
+purposes". Ori is MIT, and MIT permits commercial use — so bundling Addgene's files would hand
+every downstream user a permission Addgene has not given. **Not a legal opinion and not a
+close call: a non-commercial source does not go into an MIT repository.** NCBI, by contrast,
+places no restrictions on the use or distribution of GenBank data, which is why every sample
+here comes from there.
+
+So the sweep was widened instead: six more queries across T7/His, AAV ITRs, Cas9, Tet
+regulation, baculovirus and shuttle vectors, ranked the same way. Ninety-eight records cleared
+six named parts and the best fit for the gap was `pCamH-UC9v3` (LC906467) — SpCas9, an AtU6-26
+promoter, an sgRNA scaffold, a 35S promoter, hygromycin and both T-DNA borders, every part of
+the job labelled. It is a plant binary vector rather than the mammalian one most people
+picture, and that is the honest state of what an unrestricted database holds.
+
+**Still missing, and the reason is the licence and not the search:** an empty pET-28a(+), an
+empty pcDNA3.1(+), and an AAV transfer plasmid — exactly one annotated ITR-bearing circular
+record turned up in forty, and it was not an AAV vector. Same wall as the parts catalogue in
+SECURITY.md: the data exists, and not under terms this repository can pass on.
 
 **The test written for this found something that had been true since the first commit: the
 `pUC19` button opens a blank map.** Its record (L09137) is deposited with nothing but a `source`
@@ -3725,14 +3743,54 @@ it and says so. It deliberately does **not** match on the file path, which the b
 tells us, and an edited tab no longer matches its own file, which is right — the thing on
 screen and the thing on disk have become two molecules and both are worth having.
 
-**Ctrl+F does nothing**, and neither does any other shortcut. Left alone: the browser's own
-find works on the sequence view, and a shortcut that half-works is worse than none. Written
-down so it is a decision rather than an oversight.
+**Ctrl+F did nothing.** (The first version of this paragraph said *no* shortcut worked, which
+was wrong — Ctrl+O, Ctrl+S, Ctrl+Z, Ctrl+Y and Escape were there all along. The probe pressed
+Ctrl+Z with nothing to undo and read the absence of a change as an absence of a binding. A
+check that cannot tell "nothing to do" from "nothing bound" is the same mistake as the four
+above.) Fixed below.
 
-**Joining sequencing reads is only reachable from the start screen**, and getting there now
-closes every open construct (with a question first). Before tabs that cost you one molecule;
-now it can cost you five. The honest fix is to let a contig open beside what is already there,
-the way a file does — not done, and the reason it is written here.
+**Joining sequencing reads was only reachable from the start screen**, and getting there closed
+every open construct. Before tabs that cost one molecule; after tabs it could cost five. Fixed
+below.
+
+## The keys people arrive with (2026-11-30)
+
+Ctrl+O, Ctrl+S, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y and Escape already worked. Added: **Ctrl+F**
+(show Find and put the cursor in its box), **Ctrl+A** (select the whole molecule — as a region,
+so the details card, Copy and "add as a fragment" all work on it the way they do for anything
+selected by hand), **Ctrl+C** (copy the selected bases, 5′→3′ on their own strand) and
+**Alt+1…9** (show that construct).
+
+Three decisions inside that:
+
+**Ctrl+W and Ctrl+Tab are deliberately not bound.** A browser takes both before the page sees
+them and `preventDefault` does not stop it, so binding them would work in the desktop window
+and close somebody's browser tab on the web — the one place where losing the window loses
+every open construct at once. Alt+1…9 is the tab switch instead; no browser claims it on
+Windows or Linux.
+
+**Ctrl+C yields to the page.** If anything is highlighted as text, the key does what it always
+does and Ori stays out of it. Only with nothing highlighted does it mean "copy the selection on
+the map", which is the only reading left.
+
+**Typing is not shortcut territory, except for Escape and Ctrl+F.** Ctrl+A in the paste box
+selects the text in the box. Escape leaves the field (and clears the selection), because a
+field you cannot get out of with Escape is a trap. Ctrl+F is let through because the box it
+focuses may be the one you are already in.
+
+The Help ▸ Keyboard shortcuts sheet lists all of them, and `drive64.py` drives every one.
+
+## A contig arrives like a file (2026-11-30)
+
+Joining reads opened the contig *over* whatever was on screen, through the start screen, which
+is where the feature was reachable from. With tabs that meant giving up every open construct to
+assemble a tube. `join_reads` now calls `open_beside`, and the hidden file input lives in the
+shell rather than only on the welcome screen so **File ▸ Join sequencing reads…** can reach it
+from anywhere.
+
+Nothing else changed: the contig is still named after the colony its own reads came from, still
+opens marked as edited because nothing has saved it, and still carries its weaknesses as
+annotations. It simply arrives the way a file arrives — beside what is there, asking nothing.
 
 ## Reads with nothing to check them against (`contig.rs`, 2026-11-30)
 

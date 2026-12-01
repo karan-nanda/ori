@@ -120,10 +120,16 @@ async def main():
     labels = lambda name: [i["label"] for i in w[name]]
     checks = {
         "all four menus have entries": all(len(w[n]) > 0 for n in ("File", "Edit", "View", "Help")),
-        "with nothing open, only Open and Help are live": (
-            not w["File"][0]["off"] and all(i["off"] for i in w["File"][1:])
+        # The two ways a molecule gets into Ori when there is none — opening
+        # a file and joining sequencing reads — are the two File items that
+        # work with nothing open. Everything else in File, Edit and View
+        # acts on a construct and has none to act on.
+        "with nothing open, only the two ways in (and Help) are live": (
+            not w["File"][0]["off"] and not w["File"][1]["off"]
+            and all(i["off"] for i in w["File"][2:])
             and all(i["off"] for i in w["Edit"]) and all(i["off"] for i in w["View"])
             and not any(i["off"] for i in w["Help"])),
+        "and the second of them is joining reads": "Join sequencing reads" in labels("File")[1],
         "shortcuts are shown beside their items": any("Ctrl+S" in l for l in labels("File")),
         "Escape closes an open menu": res["escape_closes"],
         "one open menu can be swapped for its neighbour": res["switching_menus"],

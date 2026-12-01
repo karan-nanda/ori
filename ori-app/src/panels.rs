@@ -341,6 +341,8 @@ fn FindPanel() -> Element {
             }
         }
         input {
+            // Named so Ctrl+F can put the cursor here; see `Ori::open_find`.
+            id: "find-query",
             class: "mono wide",
             placeholder: if protein { "e.g. HHHHHH, or GXGXXG (X matches anything)" } else { "e.g. GAATTC, or TATAWAW (IUPAC codes allowed)" },
             value: "{query}",

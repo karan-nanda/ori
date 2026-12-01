@@ -117,6 +117,10 @@ pub fn MenuBar() -> Element {
                                         keys: "Ctrl+O",
                                         on_pick: move |_| run(&move || crate::pick_a_file(ori)),
                                     }
+                                    MenuItem {
+                                        label: "Join sequencing reads…",
+                                        on_pick: move |_| run(&move || crate::pick_reads(ori)),
+                                    }
                                     MenuSep {}
                                     MenuItem {
                                         label: "Save as GenBank",
@@ -312,7 +316,11 @@ fn HelpSheet(which: Sheet, on_close: EventHandler<()>) -> Element {
                                 ("Ctrl+S", "Save as GenBank"),
                                 ("Ctrl+Z", "Undo"),
                                 ("Ctrl+Shift+Z, Ctrl+Y", "Redo"),
-                                ("Esc", "Clear the selection"),
+                                ("Ctrl+F", "Find a sequence"),
+                                ("Ctrl+A", "Select the whole molecule"),
+                                ("Ctrl+C", "Copy the selected bases"),
+                                ("Alt+1 … Alt+9", "Show that construct"),
+                                ("Esc", "Clear the selection, or leave the field"),
                                 ("Drag on the DNA", "Select a region"),
                                 ("Drag elsewhere", "Move the map"),
                                 ("Alt-drag, middle-drag", "Move the map from anywhere"),
