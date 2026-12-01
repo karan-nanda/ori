@@ -100,7 +100,10 @@ dx bundle --package ori-app --platform web --release     # static site in dist/
 python tools/build_installer.py                          # Windows .msi
 ```
 
-Try it without a file: `?sample=puc19`, `?sample=pbr322`.
+Try it without a file: eight starter constructs on the start screen, each a different job —
+`?sample=puc19`, `?sample=pbr322`, `?sample=pgex-4t-1` (GST fusion), `?sample=pts2-mcherry`
+(mammalian), `?sample=plko.1-puro` (shRNA knockdown), `?sample=pacyc184` (a second plasmid for
+the same cell), `?sample=p316-ires-gfp` (yeast), `?sample=m13ko7` (phage display).
 
 ## Tests
 

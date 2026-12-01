@@ -85,6 +85,30 @@ const SAMPLES: &[(&str, &[u8], &str)] = &[
         include_bytes!("../../samples/pLKO.1-puro.gb"),
         "lentiviral shRNA knockdown, puromycin selection",
     ),
+    (
+        // The one sample that is here for what it can sit *beside*. Its
+        // p15A origin does not compete with the ColE1 origin every other
+        // sample on this list carries, which is the whole point of it and
+        // is not visible from any single map — you need two constructs
+        // open to see it, which Ori can now do.
+        "pACYC184",
+        include_bytes!("../../samples/pACYC184.gb"),
+        "a second plasmid for the same cell: p15A origin, so it coexists with a ColE1 vector",
+    ),
+    (
+        "p316-IRES-GFP",
+        include_bytes!("../../samples/p316-IRES-GFP.gb"),
+        "yeast: URA3 to select on, a TDH3 promoter, and GFP behind an IRES",
+    ),
+    (
+        // Not a plasmid: a phage that happens to be kept like one. Worth
+        // the row because the map is the densest of the eight — ten phage
+        // genes end to end — and because it is what a phage display
+        // campaign actually puts in the flask.
+        "M13KO7",
+        include_bytes!("../../samples/M13KO7.gb"),
+        "the helper phage behind phage display: ten phage genes, kanamycin, and an f1 origin",
+    ),
 ];
 
 /// A sample by the name in a `?sample=` link, matched without case.
