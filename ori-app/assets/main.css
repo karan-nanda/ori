@@ -341,6 +341,12 @@ table.list tr.unique .name { color: var(--unique); }
 .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 1px;
   box-shadow: 0 0 0 1px rgba(34, 31, 26, .14); }
 
+/* One line per coding part, and the dead ones coloured. Its own class, not
+   `.verdict`: that class means the answer to the question just asked, and a
+   browser check reaching across the page for it must never find two. */
+.express-part { margin: 8px 0 12px; }
+.express-part p { margin: 2px 0; }
+.express-dead { color: var(--warn); }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chip { padding: 3px 9px; font-size: 12px; border-radius: var(--radius-sm); font-weight: 450; }
 /* The unique-site suggestions: a sentence with buttons in it, so they sit on
@@ -540,9 +546,9 @@ button.link:hover { background: none; color: var(--accent-hover); }
 /* The answer is the first thing read and is never hedged, so it gets the
    weight. The evidence under it is ordinary tables: a verdict a reviewer
    cannot check is an opinion. */
-.verdict, .order-verdict { padding: 10px 12px; border-radius: 6px; margin: 10px 0 14px;
+.verdict, .order-verdict, .express-verdict { padding: 10px 12px; border-radius: 6px; margin: 10px 0 14px;
   border-left: 4px solid var(--border); background: var(--card); }
-.verdict strong, .order-verdict strong { display: block; font-size: 15px; letter-spacing: .01em; }
+.verdict strong, .order-verdict strong, .express-verdict strong { display: block; font-size: 15px; letter-spacing: .01em; }
 /* Three answers, three colours, and amber for the one that is neither good
    nor bad: not fully read is a caution, not a failure. (--unique is the red
    used for single cutters, not a positive colour.) */
@@ -552,6 +558,12 @@ button.link:hover { background: none; color: var(--accent-hover); }
 .verdict.bad strong, .order-verdict.bad strong { color: var(--warn); }
 .verdict.unsure, .order-verdict.unsure { border-left-color: var(--amber); }
 .verdict.unsure strong, .order-verdict.unsure strong { color: var(--amber); }
+/* One line per coding part, and the dead ones coloured. Its own class, not
+   `.verdict`: that class means the answer to the question just asked, and a
+   browser check reaching across the page for it must never find two. */
+.express-part { margin: 8px 0 12px; }
+.express-part p { margin: 2px 0; }
+.express-dead { color: var(--warn); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
 .record-save { display: flex; flex-direction: column; gap: 2px; margin: 12px 0 4px; }
 .record-save button { align-self: flex-start; }

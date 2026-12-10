@@ -185,6 +185,18 @@ impl Host {
         &HOSTS[0]
     }
 
+    /// Is this host a bacterium?
+    ///
+    /// Two things hang off it, both with evidence in the sample files:
+    /// which codons translation can begin at (`rop` on pBR322 and `lacIq` on
+    /// pGEX-4T-1 both begin GTG), and whether a Shine-Dalgarno spacing or a
+    /// Kozak context is the thing worth measuring. Matched by name rather
+    /// than stored as a field because [`HOSTS`] is eight entries long and a
+    /// ninth would have to be added here anyway to mean anything.
+    pub fn prokaryote(&self) -> bool {
+        matches!(self.name, "E. coli" | "B. subtilis")
+    }
+
     pub fn by_name(name: &str) -> Option<&'static Host> {
         HOSTS.iter().find(|h| h.name.eq_ignore_ascii_case(name))
     }

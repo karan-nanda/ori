@@ -1,8 +1,17 @@
 ﻿# Where to pick up
 
-Last updated: 2026-11-30
+Last updated: 2026-12-09
 
-**2026-11-30, latest session: reads with nothing to check them against.** The instruction was
+**2026-12-09, latest session: will anything be made from this?** The instruction was to get
+cooking with the queue's top empty — tabs, the thing the last session named as next, were done —
+so the choice was made between four directions and "a new answer-shaped feature" was picked, then
+**A, the expression check**, out of three candidates. It is done: `express.rs`, 14 unit tests, a
+second fold in the "This molecule" card, and `drive65.py`. See "Will anything be made from this?"
+below. Measuring the sample files first killed the obvious design — there is no distance at which
+a promoter stops driving a gene — and reading the output as sentences killed a Kozak check that
+doubted a working selection marker. 516 core tests, 31 app tests, 65 browser scripts.
+
+**2026-11-30, the session before: reads with nothing to check them against.** The instruction was
 to pick up where we left off; of the four open items the previous session left, all four were
 decisions rather than code, so the choice offered was between them and the small technical
 leftovers. **Sanger assembly into contigs** was picked, and it is done: `contig.rs`, ten unit
@@ -260,6 +269,11 @@ Working and tested:
   on the start screen, since it is the one route into Ori that starts without a molecule. The
   contig opens as a construct carrying its own weaknesses as annotations: where each read sat,
   every stretch one read reached, and every base the reads disagreed about.
+- **Whether anything would be expressed** (`express.rs`): per coding part, what drives it and how
+  far away, no start codon, a stop codon inside it, an RBS at an impossible spacing, a tag out of
+  frame. Folded into the "This molecule" card. It says nothing at all about a file that annotates
+  no promoter, invents no ribosome binding site and recognises no promoter by name — every one of
+  those refusals is measured rather than assumed, in its section below.
 - **Naming the parts of an unannotated file** (`annotate.rs`) against the user's own library,
   reported as a measurement with its source — never a bare label. This is half of
   auto-annotation; the public-catalogue half is still a licensing decision.
@@ -3910,6 +3924,123 @@ Two things the browser check caught that no unit test would have:
   one thing that must be seen would have sat behind a checkbox nobody had a reason to tick. So
   joining reads that disagree turns `show_small` on. This is the Gateway junction lesson from the
   day before, met again in a different place: an annotation nobody can see is not an annotation.
+
+## Will anything be made from this? (2026-12-09)
+
+`express.rs`, the question after the cloning worked and the western came back blank. Everything it
+says is arithmetic on annotations the file already carries, so it needs no database, no catalogue
+and nobody's licence: the parts are the CDS features, the promoters are the `regulatory` features,
+and the answer is a translation and a distance.
+
+Per coding part, worst first: nothing drives it on its own strand; the nearest promoter upstream
+belongs to another gene; no start codon; a length that is not a whole number of codons; a stop
+codon inside it; an annotated RBS at an impossible spacing; a part that reads on past its own end.
+A molecule-wide line over the lot. Host from the codon-usage dropdown already in the pane, shared
+with domestication — not a new control and **not inferred from the promoter's name**, because
+"tac means *E. coli*" is promoter recognition and recognition is the thing `annotate.rs` is on
+hold over.
+
+### What it refuses to do, and what the data forced
+
+**There is no distance cutoff, because the measurements say one cannot exist.** Nearest promoter
+to CDS over the nine sample vectors: 0, 21, 34, 36, 41, 46, 66, 67, 83 and 118 bases for ten real
+pairs — and **637** for the eGFP of `p316-IRES-GFP`, which is genuinely driven by its TDH3
+promoter across an IRES. Any threshold admitting the 637 also admits `rop`'s 1,865, which is not
+its promoter at all. So the gap is reported as the measurement it is, and **the intervening gene
+does the discriminating**: P2 drives `tet` and not `rop` because `tet` is in the way, and nothing
+coding sits between TDH3 and that eGFP. Same shape as `pcr.rs`'s annealing temperature — the third
+feature now whose central constant turned out not to exist.
+
+**"Nothing drives it" is two different claims and only one of them is safe.** The first draft had
+one, and read "No promoter anywhere upstream on this strand — nothing transcribes it. An insert
+cloned in the other way round looks exactly like this" over `bla` in a yeast shuttle vector, whose
+promoter simply is not annotated. The split is `Undriven` versus `Unsaid`, and the evidence that
+separates them is **a promoter on the other strand reading straight over the part** — which is
+what a backwards insert is, and is found by running the same `driver` search with the strand turned
+over, so there is no second rule and still no distance cutoff. `Undriven` is fatal and names its
+promoter and gap; `Unsaid` says the file does not say and is not fatal.
+
+**It does not invent a ribosome binding site**, and that was measured rather than assumed. A
+Shine-Dalgarno search strict enough to mean anything flags pBR322's `tet` and pGEX's `lacIq`, both
+real expressed genes — the two most familiar genes in Ori's own test data. When the file annotates
+an RBS its *spacing* is checked (arithmetic: 4–14 bases, around the 5 and 7 that pBR322's two
+annotated sites actually measure); when it does not, silence. Terminators go the same way for a
+blunter reason: 2 of the 22 real files on disk carry one, so "no terminator annotated" is a fact
+about GenBank files and not about this construct.
+
+**The Kozak check was built, then deleted, and the test that replaced it holds it deleted.** The
+rule was the one position the data seemed to support — a purine three bases before the start codon,
+true of six real eukaryotic CDSs on disk. The seventh is `NeoR/KanR` on pTS2-mCherry: a C there,
+and it is the marker those cells are *selected with*. A card that opens by doubting a working
+selection marker is a card people switch off, and the module had already refused sequence
+recognition over the RBS for exactly this reason. `no_real_eukaryotic_gene_is_doubted_for_its_start_context`
+now asserts all seven come back clean and records why.
+
+**The start codon rule is the host's.** `rop` on pBR322 and `lacIq` on pGEX-4T-1 both begin **GTG**.
+An ATG-only rule calls two real bacterial genes broken, so `Host::prokaryote()` decides, and the
+browser check drives the dropdown to prove it: in *E. coli* `rop` is ordinary, in a human cell it
+will not be made, and switching back undoes it.
+
+**Promoters are read in both spellings real files use**, which is only visible because real files
+of both kinds are on disk: NCBI moved promoters to `regulatory` + `/regulatory_class` in 2015 and
+35 of the samples' 37 are that, while the SnapGene-written Tol2kit vectors in `tools/refs` use the
+bare `promoter` key. The test asserts one file of each, so the reader cannot pass by agreeing with
+itself.
+
+**The tag question is asked, not re-answered.** A part that does not end in a stop codon with
+another part behind it is `fusion.rs`'s question, so `Problem::Broken` carries a `fusion::Fusion`
+and its sentence. That is the whole second half of what this feature was scoped to do — the
+pGEX case, where the MCS sits inside the GST CDS's last 48 bases — and it needed no new panel.
+
+### What reading the output changed
+
+The unit tests were green and the card was still wrong in three ways, all found by printing the
+sentences for seven real files and reading them:
+
+- **"bla reads as 287 residues 41 bases downstream of bla"**, and worse, "the nearest promoter
+  upstream is bla, and bla sits between the two". Real files label a promoter with the gene it
+  serves and nothing else. `promoter_name` adds the word when the label does not carry it.
+- **"0 bases downstream of AmpR promoter"** for pLKO.1's `blaTEM`, where the two features abut.
+  Now "immediately downstream of".
+- **"nothing here stops it being made in Human"**. `in_host` says "a human cell", "a CHO cell",
+  "Sf9 cells", "yeast".
+
+`reads_as_english` asserts four of those sentences whole, because every one of these was a clause
+that was individually true.
+
+### Two mistakes in the tests themselves, both worth remembering
+
+**Flipping only the annotation is not a backwards insert.** The first version of the
+wrong-way-round test set `strand = Reverse` on a real gene and got "the annotated start is TCA" —
+true of that molecule, and not the failure anybody means. A real backwards insert is a whole gene,
+intact, pointing the wrong way: the fixture has to reverse-complement the **bases** too, and then
+the only thing wrong with it is that nothing transcribes it.
+
+**The off-by-one that came from the probe, not the code.** The gaps were first measured with a
+throwaway Python script computing `cds_start - promoter_end` on 1-based GenBank coordinates, which
+is one more than the number of bases between the two. Three tests were written against the
+probe's number and failed against the right one. The probe's arithmetic is now in the module's own
+documentation, corrected.
+
+### Where it lives
+
+A second fold in the "This molecule" card, beside the ordering check, for the reason written there:
+expression is a property of the whole molecule and **there is no way to select one**, and an
+always-on card of this size in that pane changes its height enough to cancel a click on a base.
+Each part offers "Show it" and "Show the promoter"; an internal stop offers "Show the stop".
+`drive65.py` checks that each selects exactly the bases it names, read back from the details pane's
+own base counts.
+
+The card's class is `express-verdict`, **not** `.verdict` — it borrows the CSS and not the name,
+because `.verdict` means *the* answer to the question just asked and a page-wide selector must
+never find two. `drive65.py` asserts `document.querySelectorAll('.verdict').length === 0` on a page
+showing this card, which is the regression guard for the lesson that broke fourteen checks in
+November.
+
+The host dropdown was extracted into one `HostPicker` component rather than copied, since three
+cards now turn on it.
+
+516 core tests, 31 app tests, 65 browser scripts.
 
 ## Editing polish
 

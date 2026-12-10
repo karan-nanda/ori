@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use ori_core::dna;
 use ori_core::enzymes::Enzyme;
+use ori_core::express;
 use ori_core::optimize;
 use ori_core::plasmid::{Feature, Strand};
 use ori_core::primer::{self, TmConditions};
@@ -90,7 +91,7 @@ fn CompositionBlock(seq: Vec<u8>) -> Element {
 /// `feature_positions` rather than arithmetic done here.
 #[component]
 fn CodonBlock(feature: Feature, seq: Vec<u8>) -> Element {
-    let mut ori = use_ori();
+    let ori = use_ori();
     let host = ori.host();
     let offset = feature.codon_offset();
     let coding = &seq[offset.min(seq.len())..];
@@ -104,24 +105,7 @@ fn CodonBlock(feature: Feature, seq: Vec<u8>) -> Element {
     rsx! {
         h3 { "Codon usage" }
         div { class: "form-row",
-            label {
-                "Host "
-                select {
-                    onchange: move |e| {
-                        if let Some(h) = ori_core::dna::Host::by_name(&e.value()) {
-                            ori.host.set(h.name);
-                        }
-                    },
-                    for h in ori_core::dna::HOSTS {
-                        option {
-                            value: "{h.name}",
-                            selected: h.name == host.name,
-                            title: "{h.latin} — Kazusa codon usage, {h.codons} codons counted",
-                            "{h.name}"
-                        }
-                    }
-                }
-            }
+            HostPicker {}
             span { class: "muted small-text", "Shared with domestication in the Assembly tab." }
         }
         match &rewrite {
@@ -357,6 +341,104 @@ fn SilentSiteBlock(feature: Feature, seq: Vec<u8>) -> Element {
     }
 }
 
+
+/// The host dropdown, in one place.
+///
+/// Three cards now turn on the chosen host — codon usage, domestication and
+/// whether anything would be expressed — and a second copy of this `select`
+/// would be a second place for the signal's name to drift from `Ori::host`.
+#[component]
+fn HostPicker() -> Element {
+    let mut ori = use_ori();
+    let host = ori.host();
+    rsx! {
+        label {
+            "Host "
+            select {
+                onchange: move |e| {
+                    if let Some(h) = ori_core::dna::Host::by_name(&e.value()) {
+                        ori.host.set(h.name);
+                    }
+                },
+                for h in ori_core::dna::HOSTS {
+                    option {
+                        value: "{h.name}",
+                        selected: h.name == host.name,
+                        title: "{h.latin} — Kazusa codon usage, {h.codons} codons counted",
+                        "{h.name}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Will anything be made from this molecule?
+///
+/// One entry per coding part, worst first, each with the bases to look at.
+/// The verdict names the promoter and the gap it measured because that is the
+/// evidence a reader needs to disagree with it — see `ori_core::express` for
+/// why no distance threshold is applied to that number here or anywhere.
+#[component]
+fn ExpressBlock() -> Element {
+    let ori = use_ori();
+    let Some(p) = ori.plasmid.read().clone() else { return rsx! {} };
+    let all = express::survey(&p, ori.host());
+
+    rsx! {
+        div { class: "form-row", HostPicker {} }
+        p { class: "express-verdict", strong { "{express::headline(&all)}" } }
+        for e in all {
+            div { class: "express-part",
+                p {
+                    class: if e.dead() { "express-dead" } else { "" },
+                    "{e.verdict()} "
+                    button {
+                        class: "link",
+                        onclick: {
+                            let (at, name) = (e.at, e.name.clone());
+                            move |_| ori.select(Sel::Region { start: at.0, end: at.1, label: name.clone() })
+                        },
+                        "Show it"
+                    }
+                    if let Some(d) = e.driver.clone() {
+                        " "
+                        button {
+                            class: "link",
+                            onclick: {
+                                let label = d.label.clone();
+                                move |_| ori.select(Sel::Region {
+                                    start: d.at.0,
+                                    end: d.at.1,
+                                    label: label.clone(),
+                                })
+                            },
+                            "Show the promoter"
+                        }
+                    }
+                }
+                for q in e.problems.iter() {
+                    p { class: "muted small-text",
+                        "{q.line()}"
+                        if let express::Problem::InternalStop { at, .. } = *q {
+                            " "
+                            button {
+                                class: "link",
+                                onclick: move |_| ori.select(Sel::Region {
+                                    start: at,
+                                    end: at + 3,
+                                    label: "stop codon".into(),
+                                }),
+                                "Show the stop"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Whole-molecule composition, shown when nothing is selected.
 #[component]
 fn MoleculeStats() -> Element {
@@ -390,6 +472,13 @@ fn MoleculeStats() -> Element {
         details { class: "order-fold",
             summary { class: "muted small-text", "Will a vendor make this?" }
             OrderBlock { seq: p.seq.to_vec(), start: 0 }
+        }
+        // Folded for the same reason as the card above it, and in the same
+        // place for the same reason: expression is a property of the whole
+        // molecule, and there is no way to select one.
+        details { class: "express-fold",
+            summary { class: "muted small-text", "Will anything be made?" }
+            ExpressBlock {}
         }
         if let Some((lo, hi)) = extremes {
             p { class: "muted small-text",
